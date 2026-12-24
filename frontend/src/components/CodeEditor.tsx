@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { createContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { createContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { colour, languageOf, MAX_COLOURED, numberedLines, type Language } from '../highlight'
 import { REVEAL_LINES, type LineRange } from '../router'
-import { spanOfLines, textareaHandle, type EditorHandle } from '../editor/handle'
+import { spanOfLines, type EditorHandle } from '../editor/handle'
 import { ErrorNote } from './common'
 import { useInFront } from '../keptTabs'
 import './CodeEditor.css'
 
-/** The editor's right margin (CodeEditor's `margin`), for comments on passages (FileQuote.tsx): `wide` holds them
+/** The editor's right margin (EditorProps `margin`), for comments on passages (FileQuote.tsx): `wide` holds them
  * written out, `narrow` only a marker each; null, no margin. */
 export type MarginMode = 'wide' | 'narrow' | null
 export const EditorMargin = createContext<MarginMode>(null)
@@ -40,23 +40,16 @@ export function colourLines(text: string, language: Language | null, from: numbe
     .filter((part) => part !== null).join('\n')
 }
 
-function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, always = false, errors?: ReadonlySet<number>) {
+function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language) {
   const start = lines?.start, end = lines?.end
-  // `always`: numbered whatever its size (passages are selected on the numbered lines); a large file then stays plain.
-  const language = always && !lines && !syntax && text.length > MAX_COLOURED ? null : syntax ?? languageOf(name)
-  const enabled = !!lines || !!syntax || text.length <= MAX_COLOURED || always
-  // The editable overlay is rebuilt on each keystroke. For a large source, tokenize only the cited passage.
-  const rangeOnly = editable && text.length > MAX_COLOURED && language
-  const from = rangeOnly && start, to = rangeOnly && end
-  const coloured = useMemo(() => {
-    if (!enabled) return null
-    return from && to ? colourLines(text, language, from, to) : colour(text, language)
-  }, [enabled, text, language, from, to])
+  const language = syntax ?? languageOf(name)
+  const enabled = !!lines || !!syntax || text.length <= MAX_COLOURED
+  const coloured = useMemo(() => enabled ? colour(text, language) : null, [enabled, text, language])
   return useMemo(() => {
     if (coloured === null) return null
-    const { html, count } = numberedLines(coloured, start, end, errors)
+    const { html, count } = numberedLines(coloured, start, end)
     return { html, count, style: { '--gutter': Math.max(2, String(count).length) + 'ch' } as CSSProperties }
-  }, [coloured, start, end, errors])
+  }, [coloured, start, end])
 }
 
 /** Brings the cited lines of `box` into view, selected when they are in an `editor`. */
@@ -123,12 +116,8 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
   </>
 }
 
-/**
- * A text file to edit, numbered by line and coloured for its language (TeX, BibTeX, Python, Julia, Rust and other
- * code; other text stays plain). The coloured copy lies under a transparent textarea with the same metrics: the
- * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
- * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
- */
+/** A text file to edit (editor/FileEditor.tsx), numbered by line and coloured for its language (TeX, BibTeX, Python,
+ * Julia, Rust and other code; other text stays plain). */
 export type EditorProps = {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
   /** Lines the last compile of this source stopped at, marked in red. */
@@ -143,46 +132,4 @@ export type EditorProps = {
   margin?: boolean
   /** Lets the viewer read the text, its selection and its places, and scroll to them. */
   handle?: RefObject<EditorHandle | null>
-}
-
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle }: EditorProps) {
-  const numbered = useNumbered(name, value, lines, undefined, true, !!overlay || margin, errorLines)
-  const box = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), copy = useRef<HTMLPreElement>(null)
-  const drawn = useRef(value)
-  drawn.current = value
-  const [editor] = useState(() => textareaHandle({ box, input, copy, drawn }))
-  useImperativeHandle(handle, () => editor, [editor])
-  useRevealLines(box, lines, editor)
-  const marginMode = useMarginMode(box, margin && !!numbered)
-  useEffect(() => { if (autoFocus) editor.focus() }, [autoFocus, editor])
-  useLayoutEffect(() => {
-    const area = input.current
-    if (!caret || !area) return
-    const offset = area.value.split('\n').slice(0, caret.line - 1).reduce((total, line) => total + line.length + 1, 0)
-    area.focus({ preventScroll: true })
-    area.setSelectionRange(offset, offset)
-    const scroller = box.current
-    const row = scroller?.querySelector<HTMLElement>(`.code-line[data-line="${caret.line}"]`)
-    if (scroller && row) scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3
-  }, [caret])  // once per double-click: `caret` is a new object each time
-  const textarea = <textarea ref={input} className={numbered ? 'code-editor-input' : 'file-view-editor'} value={value} spellCheck={false}
-    autoCapitalize="off" autoCorrect="off" aria-label={`Edit ${name}`}
-    onChange={(event) => onChange(event.target.value)}
-    onClick={onSyncClick && ((event) => {
-      if (!(event.metaKey || event.ctrlKey)) return
-      const area = event.currentTarget  // the click has put the caret where it landed
-      onSyncClick(area.value.slice(0, area.selectionStart).split('\n').length)
-    })} />
-  if (!numbered) return textarea
-  return <>
-    {lines && lines.end > numbered.count && <ErrorNote>The citation extends past the end of this file.</ErrorNote>}
-    <div ref={box} className={'code-editor' + (marginMode ? ' code-editor-margin-' + marginMode : '')}
-      style={numbered.style}>
-      <div className="code-editor-layer">
-        <pre ref={copy} className="code-editor-highlight code-numbered" aria-hidden="true" dangerouslySetInnerHTML={{ __html: numbered.html }} />
-        {textarea}
-        <EditorMargin.Provider value={marginMode}>{overlay}</EditorMargin.Provider>
-      </div>
-    </div>
-  </>
 }

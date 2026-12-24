@@ -167,7 +167,7 @@ export function QuoteMargin({ editor, lines, quotes, editing, onOpen }: {
     }).sort((a, b) => a.top - b.top))
   }, [editor, own, quotes, lines, size, mode])
   const any = quotes.length > 0
-  useEffect(() => any ? editor.current?.onDrawn?.(() => setSize((n) => n + 1)) : undefined, [editor, own, any])
+  useEffect(() => any ? editor.current?.onDrawn(() => setSize((n) => n + 1)) : undefined, [editor, own, any])
   // The comments in the margin, each at its passage's first line or just under the one above it.
   useLayoutEffect(() => {
     const notes = own ? Array.from(own.querySelectorAll<HTMLElement>('.quote-margin-note')) : []

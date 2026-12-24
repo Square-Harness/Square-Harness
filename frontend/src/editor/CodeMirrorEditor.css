@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
-/* CodeMirror inside the frame of CodeEditor.css: the same font, line height, margins and line numbers, and the same
-   tok- colours. Three classes, because CodeMirror's own rules, added after these, have two. */
+/* CodeMirror inside the frame of CodeEditor.css, with the look of its read-only text (CodeView) and the same tok-
+   colours. Three classes, because CodeMirror's own rules, added after these, have two. */
 .code-editor.code-editor-cm { display: flex; flex-direction: column; overflow: hidden; }
 .code-editor.code-editor-cm .cm-editor { flex: 1 1 0; min-height: 0; outline: none; }
 /* CodeMirror reads a height back as soon as it sets it; under reduced motion, theme.css gives every element a short

@@ -491,17 +491,15 @@ export function withMarks(html: string, ranges: [number, number][], className: s
 
 /**
  * Coloured HTML cut into one block per line of the text (`<span class="code-line">`), which the viewer numbers.
- * The newlines themselves become the blocks' ends, so the copy keeps exactly the textarea's characters, and an empty
- * line keeps its height with a zero-width space.
+ * The newlines themselves become the blocks' ends, and an empty line keeps its height with a zero-width space.
  */
-/** `errors`: lines a compile stopped at, marked in the margin. */
-export function numberedLines(html: string, start?: number, end?: number, errors?: ReadonlySet<number>): { html: string; count: number } {
+export function numberedLines(html: string, start?: number, end?: number): { html: string; count: number } {
   const lines = splitLines(html)
   return {
     html: lines.map((text, index) => {
       const line = index + 1
       const cited = start && end && line >= start && line <= end
-      const marks = (cited ? ' cited-source-selected' : '') + (errors?.has(line) ? ' code-line-error' : '')
+      const marks = cited ? ' cited-source-selected' : ''
       return `<span class="code-line${marks}" data-line="${line}">${text || '\u200b'}</span>`
     }).join(''),
     count: lines.length,

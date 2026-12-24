@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { lazy } from 'react'
-import { CodeEditor, type EditorProps } from '../components/CodeEditor'
+import { CodeView, type EditorProps } from '../components/CodeEditor'
+import { ErrorNote } from '../components/common'
 
-const CodeMirrorEditor = lazy(() => import('./CodeMirrorEditor'))
+let Editor: typeof import('./CodeMirrorEditor').default | undefined
 
-/** While the two editors are compared: `localStorage['square-editor'] = 'codemirror'` opens files in the new one. */
-function useCodeMirror() {
-  try { return localStorage.getItem('square-editor') === 'codemirror' } catch { return false }
+/** Loads the editor's code, with the first text file opened and not with the page. The viewer waits for it before it shows
+ * the file: a <Suspense> would hold the editor back for the 300 ms React keeps a placeholder on screen. */
+export async function loadEditor() {
+  if (Editor) return
+  try { Editor = (await import('./CodeMirrorEditor')).default } catch { /* FileEditor says so; the next file tries again */ }
 }
 
-/** The editor of a text file, under a <Suspense> that also holds what reads it (Reply), so that both come together; `file` tells one file from another of the same name. */
+/** The editor of a text file (`file` tells one file from another of the same name), once `loadEditor` is done. */
 export function FileEditor({ file, ...props }: EditorProps & { file: string }) {
-  return useCodeMirror() ? <CodeMirrorEditor key={file} {...props} /> : <CodeEditor {...props} />
+  if (Editor) return <Editor key={file} {...props} />
+  // The page is older than the server (Square was updated) or the server is stopped.
+  return <>
+    <ErrorNote>The editor could not be loaded, so this file is shown read-only. Reload the page to edit it.</ErrorNote>
+    <CodeView name={props.name} text={props.value} lines={props.lines} />
+  </>
 }

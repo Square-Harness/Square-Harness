@@ -757,9 +757,6 @@ select {
 .file-view-frame { flex: 1 1 0; width: 100%; min-height: 320px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .file-view-image { flex: 1; display: grid; place-items: start center; }
 .file-view-image img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
-.file-view-editor { flex: 1 1 0; width: 100%; min-height: 240px; box-sizing: border-box; padding: 14px 16px; resize: none;
-  border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); color: var(--text); font: 14px/20px var(--font-mono); tab-size: 4; }
-.file-view-editor:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
 .file-view-markdown { max-width: var(--measure); padding: 12px 16px; border: 1px solid transparent; border-radius: 6px; cursor: text; }
 .file-view-markdown:hover { border-color: var(--line); background: var(--sheet); }
 .file-view-markdown:focus-visible { outline: 2px solid var(--focus); }

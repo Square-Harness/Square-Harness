@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
 /* Syntax colours after VS Code's Light+ and Dark+ themes, in the file viewer, in the chat's code blocks and in a
-   write-up's source on its page (same background). Colour only, never weight or slant: the coloured copy must keep exactly the textarea's glyph widths. */
+   write-up's source on its page (same background). Colour only, never weight or slant. */
 .code-editor, .md-code, .source.tex {
   --tok-comment: #008000; --tok-keyword: #af00db; --tok-storage: #0000ff; --tok-constant: #0000ff;
   --tok-string: #a31515; --tok-number: #098658; --tok-function: #795e26; --tok-type: #267f99;
@@ -24,47 +24,34 @@
   }
 }
 
-/* The box scrolls; inside it the textarea is exactly as tall as the coloured copy beneath it. */
+/* The frame of a text: the editor's (CodeMirrorEditor.css) and a read-only one (CodeView), which scrolls it. */
 .code-editor {
   flex: 1 1 0; min-height: 240px; display: grid; grid-template-columns: minmax(0, 1fr); overflow: auto;
   border: 1px solid var(--line); border-radius: 6px; background: var(--sheet);
 }
 .code-editor:focus-within { outline: 2px solid var(--focus); outline-offset: -1px; }
 .code-editor-layer { position: relative; min-width: 0; }
-.code-editor-highlight, .code-editor-input {
-  margin: 0; padding: 14px 16px; border: 0; border-radius: 0; box-sizing: border-box;
+.code-editor-highlight {
+  margin: 0; padding: 14px 16px 14px var(--gutter-room); border: 0; border-radius: 0; box-sizing: border-box; min-height: 100%; color: var(--text);
   font: 14px/20px var(--font-mono); font-variant-ligatures: none; letter-spacing: normal; word-spacing: normal;
   text-indent: 0; text-transform: none; tab-size: 4;
   white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
 }
-.code-editor-highlight { min-height: 100%; color: var(--text); pointer-events: none; }
-/* Line numbers: each line of the copy is a block numbered in the left margin, which the textarea leaves empty
-   (the same padding on both), so a wrapped line keeps one number and the text never moves. */
+/* Line numbers: each line is a block numbered in the left margin, so a wrapped line keeps one number. */
 .code-editor { --gutter-room: calc(var(--gutter, 2ch) + 26px); }
-.code-editor .code-editor-highlight, .code-editor .code-editor-input { padding-left: var(--gutter-room); }
 /* A margin right of the text for comments on passages (FileQuote.tsx): written out when the editor is wide, a marker
-   each when it is narrow (CodeEditor's WIDE_FROM). The same padding on both keeps them lined up. */
+   each when it is narrow (CodeEditor.tsx's WIDE_FROM). */
 .code-editor-margin-wide { --quote-margin: 232px; }
 .code-editor-margin-narrow { --quote-margin: 30px; }
-.code-editor:is(.code-editor-margin-wide, .code-editor-margin-narrow) :is(.code-editor-highlight, .code-editor-input) {
-  padding-right: calc(16px + var(--quote-margin)); }
 .code-numbered { counter-reset: code-line;
   background: linear-gradient(to right, var(--paper-2) calc(var(--gutter-room) - 10px), transparent 0); }
 .code-line { display: block; position: relative; counter-increment: code-line; }
 .code-line.cited-source-selected { background: var(--ink-soft); }
 .code-line.cited-source-selected::before { color: var(--ink); font-weight: 700; }
-.code-line.code-line-error { background: var(--red-soft); }
-.code-line.code-line-error::before { color: var(--red); font-weight: 700; }
 .code-line::before {
   content: counter(code-line); position: absolute; right: calc(100% + 18px); width: var(--gutter, 2ch);
   text-align: right; color: var(--text-3); font-variant-numeric: tabular-nums; user-select: none;
 }
-.code-view .code-editor-highlight { pointer-events: auto; }
-.code-editor-input {
-  position: absolute; inset: 0; width: 100%; height: 100%; resize: none; overflow: hidden; outline: none;
-  background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--text);
-}
-.code-editor-input::selection { background: color-mix(in srgb, var(--ink) 28%, transparent); }
 
 .tok-comment { color: var(--tok-comment); }
 .tok-keyword, .tok-math-delimiter { color: var(--tok-keyword); }

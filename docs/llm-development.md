@@ -4987,7 +4987,7 @@ or Shift+Enter. **Save** (or Ctrl+S) saves without leaving. **Ask** stays on the
 other blocks: it leaves the block first, and `ask` saves unsaved edits before
 sending; the question box is keyed by the block's first line, since closing the
 edited block renumbers the list. **Edit** opens the whole source
-(`CodeEditor` `caret`, at the open block's line), **Save and view** saves before
+(`FileEditor` `caret`, at the open block's line), **Save and view** saves before
 going back, and a task box is ticked in the file text (`toggleTask`) and saved
 at once.
 
@@ -5130,15 +5130,20 @@ An investigation the message starts (`_carry_investigation`) gets the same query
 
 Reply in a file (`components/FileQuote.tsx`) uses the same button, bubble and
 chips for a passage of a text file open beside an Assistant conversation
-(`router.assistantChat`): selected in the editor's textarea (`fileSource`), or
+(`router.assistantChat`): selected in the editor (`fileSource`), or
 among the context and added lines of View changes (`diffSource`, on the line
 numbers of the file as it is now). Rendered Markdown notes have no Reply: they
 keep their block's Ask, which goes to their own conversation; their source in
 the editor is quoted like any text file. A
 file quote is `{file, start, end, text, comment}`, with `[line, column]`
 bounds as `selections.selectionsOf` gives them; `passageShapes.ts` draws the
-passages quoted over the numbered lines, and `QuoteMargin` their comments in
-the editor's margin (`CodeEditor`'s `margin`). Quotes are kept per
+passages quoted over the lines, and `QuoteMargin` their comments in the
+editor's margin (`FileEditor`'s `margin`). The editor is CodeMirror
+(`editor/CodeMirrorEditor.tsx`), loaded with the first text file
+(`loadEditor`). It draws only the lines shown: read its text, selection and
+places through `EditorHandle` (`editor/handle.ts`), never from its elements.
+Its text has `\n` line breaks only; `store.save_text` puts the file's own back
+(`revisions.line_breaks`). Quotes are kept per
 conversation (`quoteDrafts.ts`). `FileView`'s `quotedFile` runs before a
 quote is added or sent: unsaved changes are saved first, since
 `quotes.request` locates each passage in the file as saved

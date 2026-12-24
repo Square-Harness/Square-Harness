@@ -32,6 +32,8 @@ function bar(view: EditorView): Panel {
     const element = document.createElement('button')
     Object.assign(element, { type: 'button', textContent: text, title: label })
     if (text !== label) element.setAttribute('aria-label', label)
+    // The keyboard stays in the field: Safari gives a clicked button no focus, and Escape or Enter would then go nowhere.
+    element.addEventListener('mousedown', (event) => event.preventDefault())
     element.addEventListener('click', run)
     return element
   }

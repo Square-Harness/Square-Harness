@@ -138,6 +138,27 @@ def mixed_endings(text, original):
     return ''.join(out[:-1]) + b[-1]
 
 
+def line_breaks(text, original):
+    """`text`, a new version of the decoded file `original` typed in a page (which reads \\r\\n, \\r and \\n alike and
+    gives \\n back), with the line breaks of the file: a line kept or rewritten in place has its own, an added line that
+    of the line before it. A file without any leaves `text` as it is."""
+    breaks = re.findall(r'\r\n?|\n', original)
+    if not breaks:
+        return text
+    plain = lambda value: value.replace('\r\n', '\n').replace('\r', '\n')
+    text = plain(text)
+    if len(set(breaks)) == 1:
+        return text.replace('\n', breaks[0])
+    _, lines, ops = _ops(plain(original), text)
+    out, last = [], len(breaks) - 1  # the last line has no break of its own: when one follows it, that of the line before
+    for tag, i1, i2, j1, j2 in ops:
+        for j in range(j1, j2):
+            # Lines rewritten as fewer or more: the last one is followed by the break that was not touched.
+            i = i1 - 1 if tag == 'insert' else i2 - 1 if tag == 'replace' and j == j2 - 1 else min(i1 + j - j1, i2 - 1)
+            out += lines[j], breaks[max(0, min(i, last))]
+    return ''.join(out[:-1])
+
+
 def encode_as(text, original, name):
     """`text` (with \\n line breaks) as the bytes of the file's new version: the original's encoding (saved_codec),
     byte-order mark and line breaks."""

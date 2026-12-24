@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { createContext, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { api, apiFetch, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFRESH_CITATIONS, type CitedDocument, type FileQuote, type ReplyQuote, type CompileError, type FileCompile, type FilePlacement, type NotesAnchor, type PlacementChoice, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeView } from '../components/CodeEditor'
-import { FileEditor } from '../editor/FileEditor'
+import { FileEditor, loadEditor } from '../editor/FileEditor'
 import { fileSource, QuoteMargin } from '../components/FileQuote'
 import type { EditorHandle } from '../editor/handle'
 import { QUOTE_SEND, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
@@ -71,6 +71,15 @@ export type WriteupSource = {
 /** The name the viewer keeps a write-up's file under while it is not in the folder (its drafts, its tab): no path of
  * the folder starts this way. */
 export const writeupPath = (job: string, name: string) => 'writeup:' + job + '/' + name
+
+/** A file ready to be shown: the editor of a text is loaded, and its lines end as the editor gives them back, so that a
+ * text typed back to what it was is not an unsaved change. The server puts the file's own line breaks back (save_text). */
+async function openable(value: ViewedFile): Promise<ViewedFile> {
+  if (value.text === undefined) return value
+  await loadEditor()
+  return { ...value, text: value.text.replace(/\r\n?/g, '\n') }
+}
+const readFile = async (path: string) => openable(await api.viewFile(path))
 
 /** The viewer page (#/file?path=…), for a file opened where no conversation is open; the bar above leads back. */
 export function FileView({ target }: { target?: ViewerTarget }) {
@@ -261,13 +270,14 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         const response = await apiFetch(writeup.texUrl)
         if (!response.ok) throw new Error('The source file could not be opened.')
         const text = await response.text()
-        if (active) showFile({ path: requestedPath, name: writeup.texName, kind: 'text', size: new Blob([text]).size, updated_at: writeup.updated,
+        const value = await openable({ path: requestedPath, name: writeup.texName, kind: 'text', size: new Blob([text]).size, updated_at: writeup.updated,
           text, sha256: 'writeup:' + writeup.updated, editable: true, compilable: true,
           ...(writeup.pdfUrl && { pair: writeupPath(writeup.job, writeup.pdfName || 'writeup.pdf') }) })
+        if (active) showFile(value)
         return
       }
       if (!docId) {
-        const value = await api.viewFile(requestedPath)
+        const value = await readFile(requestedPath)
         if (active) showFile(value)
         return
       }
@@ -275,7 +285,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         const source = await api.document(docId, chat, cited).then(info => info.source, () => undefined)
         if (!active) return
         if (source) {
-          const value = await api.viewFile(source.path).catch(() => null)
+          const value = await readFile(source.path).catch(() => null)
           if (!active) return
           if (value?.editable && value.sha256 === source.sha256) {
             // Old document URLs and bookmarks whose TeX line numbers moved resolve to the current file URL.
@@ -298,7 +308,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       if (!active) return
       // A local text originally cited on its own lines may still be identical to the archived edition.
       if (kind === 'document' && doc.workspace_path && doc.sha256) {
-        const value = await api.viewFile(doc.workspace_path).catch(() => null)
+        const value = await readFile(doc.workspace_path).catch(() => null)
         if (!active) return
         if (value?.editable && value.sha256 === doc.sha256 && showFile(value)) return
       }
@@ -328,7 +338,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     if (!open) return
     if (writeup) { setRecheck((n) => n + 1); return }  // its copy may have come into the folder
     let active = true
-    api.viewFile(open).then((value) => { if (active) refreshFile(value) }, () => { /* a file that is gone stays as it is shown */ })
+    readFile(open).then((value) => { if (active) refreshFile(value) }, () => { /* a file that is gone stays as it is shown */ })
     return () => { active = false }
   }, [filesChanged])
 
@@ -810,7 +820,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const reload = () => {
     setError('')
     drafts.delete(path)
-    api.viewFile(path).then((value) => {
+    readFile(path).then((value) => {
       setFile(value); setDraft(value.text ?? ''); setSaved('')
       if (docId) setRecheck((n) => n + 1)
     }, (reason: Error) => setError(reason.message))
@@ -915,7 +925,6 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
             if (!result.office) throw new Error(result.note || 'This part of the file could not be opened.')
             return result.office
           }} />}
-        <Suspense fallback={null}>
         {file?.kind === 'markdown' && (editing
           ? <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret}
               overlay={quoteMargin} margin={!!quoteMargin} />
@@ -928,7 +937,6 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           : <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}
-        </Suspense>
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
         {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
       </div>

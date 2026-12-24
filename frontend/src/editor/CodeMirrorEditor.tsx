@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// The text file editor on CodeMirror 6, with CodeEditor's properties and look. It draws only the lines shown, so
+// The text file editor, on CodeMirror 6 (FileEditor.tsx loads it). It draws only the lines shown, so
 // nothing may read the text or a place from its elements: EditorHandle answers instead.
 
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'

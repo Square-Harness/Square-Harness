@@ -5015,8 +5015,8 @@ def raw_file(base, relative, download=False):
 
 
 def save_text(base, relative, content, sha256, *, root=None):
-    """Save the viewer's edit of a text file, in the encoding it was read in, if nobody changed it since
-    (`sha256` is the digest the viewer read). The replacement is atomic and keeps the file's permissions."""
+    """Save the viewer's edit of a text file, in the encoding and with the line breaks it was read in, if nobody
+    changed it since (`sha256` is the digest the viewer read). The replacement is atomic and keeps the file's permissions."""
     path = root_file(base, relative)
     if view_kind(path, base=base) not in ('text', 'markdown'):
         if generic_source_name(path):
@@ -5028,6 +5028,7 @@ def save_text(base, relative, content, sha256, *, root=None):
     current = _file_bytes(base, path, VIEW_TEXT_BYTES, viewer=True)
     if not isinstance(sha256, str) or hashlib.sha256(current).hexdigest() != sha256:
         raise FileExistsError('The file changed since it was opened; reload it before saving')
+    from ..revisions import line_breaks, replace_file, replace_source
     old, encoding = decode_text(current, path.name)
     prefix = b''
     if encoding == 'utf-16':
@@ -5039,13 +5040,12 @@ def save_text(base, relative, content, sha256, *, root=None):
     elif current.startswith(codecs.BOM_UTF8):
         prefix = codecs.BOM_UTF8
     try:
-        data = prefix + content.encode(encoding or 'utf-8')
+        data = prefix + line_breaks(content, old).encode(encoding or 'utf-8')
     except UnicodeEncodeError:
         raise ValueError(f'The text has characters that {encoding} cannot store; '
                          'remove them or save the file as UTF-8 elsewhere') from None
     if len(data) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
-    from ..revisions import replace_file, replace_source
     try:
         if path.suffix.lower() in MARKDOWN and not admitted_source(base, path, data=current):
             # The viewer already edits .markdown even when it is outside the planner's text types.
