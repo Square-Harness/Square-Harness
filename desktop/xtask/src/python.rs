@@ -354,6 +354,7 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
         "square_git.py",
         "square_files.py",
         "square_changes.py",
+        "square_folder.py",
         "square_journal.py",
         "square_review.py",
         "square_events.py",
