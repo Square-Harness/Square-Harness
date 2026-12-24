@@ -270,9 +270,10 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const beforeNow = useRef(before)
   beforeNow.current = before
   useEffect(() => { setCompared(null) }, [stale, before, original?.sha256])
-  /** The text on screen now, before React has drawn it. */
+  /** The text on screen now, before React has drawn it. The editor of a tab behind another keeps the text it had when it
+   * left: the file itself has what was typed since. */
   const textNow = useRef(() => draft)
-  textNow.current = () => textEditor.current?.text() ?? draft
+  textNow.current = () => inFront && textEditor.current ? textEditor.current.text() : now.current.state.text
   const following = useRef<(write: Promise<FolderSaved>, sent: string) => Promise<string>>(null!)
   const viewed = useRef({ text: () => textNow.current(), follow: (write: Promise<FolderSaved>, sent: string) => following.current(write, sent) }).current
   useLayoutEffect(() => linked ? showLinked(requestedPath, viewed) : undefined, [requestedPath])
@@ -285,7 +286,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     // As it is now, not as last drawn: a key may have been typed while the disk was read.
     const { file: known, text: typed, saving } = now.current.state, disk = change?.disk
     if (linked && disk?.text !== undefined && known?.text !== undefined && disk.path === known.path && disk.sha256 !== known.sha256
-      && !saving && !writes.current && typed === known.text && (textEditor.current?.text() ?? typed) === typed) {
+      && !saving && !writes.current && typed === known.text && textNow.current() === typed) {
       const from = beforeNow.current ?? known.text, same = !!changes || from === disk.text  // the changes to review are coloured already
       setBefore(same ? undefined : from)
       show(disk, disk.text); put({ saved: same ? '' : 'Updated from disk' })
@@ -605,7 +606,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
         const got = await write
         if (!('refused' in got)) {
           const { file } = now.current.state
-          put({ file: file && { ...file, text: got.text, sha256: got.sha256, size: got.size, updated_at: got.modified_at }, saved: 'Saved' })
+          if (file) now.current.wrote({ ...file, text: got.text, sha256: got.sha256, size: got.size, updated_at: got.modified_at }, 'Saved')
           setChange((now) => now?.left ? now : null)
           window.dispatchEvent(new Event(FOLDER_SAVED))
           return ''
@@ -620,7 +621,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       // The file changed, or the answer was lost, perhaps after the text was written: the disk says which.
       const disk = await readLinkedFile(linkedNow.current!).then(openable, () => null)
       if (disk?.text === sent) {
-        put({ file: disk, error: '', saved: 'Saved' }); setStale(null)
+        put({ error: '' }); now.current.wrote(disk, 'Saved'); setStale(null)
         return ''
       }
       if (disk && failed) setError(unsaved + failed)
@@ -1238,7 +1239,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
             return result.office
           }} />}
         {file?.kind === 'markdown' && (editing
-          ? <FileEditor file={path} id={open.id} before={before} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret} readOnly={fixed}
+          ? <FileEditor file={path} id={open.id} before={before} disk={original?.text} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret} readOnly={fixed}
               overlay={quoteMargin} margin={!!quoteMargin} />
           : <FolderBase.Provider value={linked?.folder ?? null}><NotesDocument text={draft} linkBase={folderOf(linked?.path ?? file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={fixed ? undefined : tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
@@ -1246,7 +1247,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
               onAsk={notesPath ? ask : undefined} asked={asked}
               onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} /></FolderBase.Provider>)}
         {file?.kind === 'text' && (jupyter && !editing ? <FolderBase.Provider value={linked?.folder ?? null}><NotebookDocument text={draft} linkBase={folderOf(linked?.path ?? file.path)} /></FolderBase.Provider>
-          : <FileEditor file={path} id={open.id} before={before} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines} readOnly={fixed}
+          : <FileEditor file={path} id={open.id} before={before} disk={original?.text} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines} readOnly={fixed}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}

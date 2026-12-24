@@ -175,25 +175,25 @@ function placeIn(changes: ChangeSet, was: Text, doc: Text, at: number) {
 /** Replaces the text by `next` where the two differ only, so that the caret, the scroll and the undo history stay.
  * `scanLimit` (CodeMirror's own for its diffs) bounds the search on texts with little in common: the pieces replaced
  * are then larger, the result is the same. A selection whose text is replaced becomes a caret: what comes in its place
- * was not selected by anyone. `before`: the file was read again
- * by itself, and was this. Undo then takes back what was typed here, and never gives an older file in silence. */
-function replaceText(view: EditorView, next: string, before?: string) {
+ * was not selected by anyone. `reread`: nothing was unsaved and the file changed on the disk. Undo then takes back what was
+ * typed here, and never gives an older file in silence. `before`: what it was, to mark the lines that changed. */
+function replaceText(view: EditorView, next: string, reread: boolean, before?: string) {
   const now = textOf(view.state.doc)
   if (now === next) return
   const changes = changesTo(now, next)
   const { from, to, head } = view.state.selection.main
-  const doc = Text.of(next.split('\n')), auto = before !== undefined
-  const caret = auto ? placeIn(changes, view.state.doc, doc, head) : undefined
+  const doc = Text.of(next.split('\n'))
+  const caret = reread ? placeIn(changes, view.state.doc, doc, head) : undefined
   // Marked in the same step: another one, before the lines are measured, would lose the place shown.
-  const effects: StateEffect<unknown>[] = auto ? [setUpdated.of(linesUpdated(before, doc))] : []
-  if (auto && view.scrollDOM.clientHeight) {
+  const effects: StateEffect<unknown>[] = before === undefined ? [] : [setUpdated.of(linesUpdated(before, doc))]
+  if (reread && view.scrollDOM.clientHeight) {
     const top = view.scrollDOM.getBoundingClientRect().top - view.documentTop, first = view.lineBlockAtHeight(top)
     const at = placeIn(changes, view.state.doc, doc, first.from)
     if (at !== undefined) effects.push(EditorView.scrollIntoView(at, { y: 'start', yMargin: first.top - top }))
   }
   view.dispatch({ changes, effects,
     selection: caret !== undefined ? { anchor: caret } : from < to && changes.touchesRange(from, to) ? { anchor: changes.mapPos(head) } : undefined,
-    annotations: [External.of(true), isolateHistory.of('full'), ...before === undefined ? [] : [Transaction.addToHistory.of(false)]] })
+    annotations: [External.of(true), isolateHistory.of('full'), ...reread ? [Transaction.addToHistory.of(false)] : []] })
 }
 
 /** The lines that another program added or changed: marked from the text before, until the next edit. */
@@ -426,7 +426,7 @@ export const takeOver = (handle: RefObject<EditorHandle | null> | undefined, tex
   if (left.text === text) return left
   // The file changed in the same drawing: as when it does under one editor (replaceText).
   const from = EditorState.create({ doc: left.text, selection: left.selection, extensions: [history(), historyField.init(() => left.history), EditorState.allowMultipleSelections.of(true)] })
-  const { doc } = from, { state, changes } = from.update({ changes: changesTo(left.text, text), annotations: isolateHistory.of('full') })
+  const { doc } = from, { state, changes } = from.update({ changes: changesTo(left.text, text), annotations: [isolateHistory.of('full'), Transaction.addToHistory.of(false)] })
   const line = doc.line(Math.min(left.line, doc.lines)).from
   return { ...left, text, history: state.field(historyField), selection: state.selection, line: state.doc.lineAt(changes.mapPos(line)).number }
 }
@@ -438,7 +438,7 @@ const alone: Mount = (parent, state) => {
   return { view, scroller: view.scrollDOM, destroy: () => view.destroy() }
 }
 
-export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false, mount = alone, className = '', rows = 0, texPath, before }: EditorProps & { mount?: Mount; className?: string
+export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false, mount = alone, className = '', rows = 0, texPath, before, disk }: EditorProps & { mount?: Mount; className?: string
   /** Leave room for the numbers of this many lines at least. */
   rows?: number
   /** A LaTeX file of the workspace, by its path, or of the linked folder, by its key: \cite and \ref are completed. */
@@ -520,14 +520,19 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   useLayoutEffect(() => { view.current?.dispatch({ effects: setMarks.of({ start, end, errors: errorLines }) }) }, [start, end, errorLines])
   /** The version before that the marked lines are told from. */
   const marked = useRef<string | undefined>(undefined)
+  /** The text shown and that of the disk, when last drawn. */
+  const drawn = useRef({ value, disk })
   useLayoutEffect(() => {
+    const was = drawn.current
+    drawn.current = { value, disk }
+    if (value === was.value) return
     const late = sent.current.indexOf(value)
     if (late >= 0) { sent.current.splice(0, late); return }
     sent.current = [value]
     if (!view.current) return
-    replaceText(view.current, value.replace(/\r\n?/g, '\n'), before)
+    replaceText(view.current, value.replace(/\r\n?/g, '\n'), was.value === was.disk && value === disk, before)
     marked.current = before
-  }, [value])
+  }, [value, disk])
   useLayoutEffect(() => {
     const editor = view.current
     if (!editor || marked.current === before) return

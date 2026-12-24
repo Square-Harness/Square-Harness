@@ -90,6 +90,15 @@ export class OpenFile {
     if (file.sha256) { if (dirty) drafts.set(this.path, { base: file, text }); else drafts.delete(this.path) }
     setUnsavedFile(this.path, dirty ? this.#discard : null)
   }
+  /** `file` is what a save of this file just wrote. The viewers may be gone meanwhile (another conversation): the text kept
+   * for its reopening then starts from it, or is no longer unsaved. */
+  wrote(file: ViewedFile, saved = this.state.saved) {
+    this.put({ file, saved })
+    const left = drafts.get(this.path)
+    if (this.#viewers || !left || (opened.get(this.path) ?? this) !== this) return
+    if (left.text === file.text) drafts.delete(this.path)
+    else if (left.text === this.state.text) drafts.set(this.path, { base: file, text: left.text })
+  }
   /** Save `content` in the workspace, over the version on screen, or over `known`: the one on the disk, which the reader
    * was shown and chose to replace. If another save arrives during a write, its text is saved next, over the version the
    * first one wrote. Typing alone never adds a save to the queue. */
@@ -109,7 +118,7 @@ export class OpenFile {
           text = this.requested
           const result = await api.saveFile(this.path, text, file.sha256!)
           file = { ...file, text, sha256: result.sha256, size: result.size, updated_at: new Date().toISOString() }
-          this.put({ file })
+          this.wrote(file)
           window.dispatchEvent(new Event(REFRESH_CITATIONS))
         } while (text !== this.requested)
         this.put({ saved: 'Saved' })

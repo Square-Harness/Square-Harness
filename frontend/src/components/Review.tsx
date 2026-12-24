@@ -7,7 +7,7 @@
 // not here (toReview.ts).
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { showWritten } from '../fileDrafts'
+import { moveDrafts, showWritten } from '../fileDrafts'
 import type { ViewedFile } from '../api'
 import { FOLDER_SAVED } from '../folder'
 import { plural } from '../format'
@@ -55,7 +55,9 @@ function useActs(chat: string, folder: string, next: () => HTMLElement | null | 
         if (verb !== 'Kept') {
           for (const { id, path } of ok) {
             const was = paths.get(id)
-            if (was && was !== path) moveTabs({ folder, from: was, to: path! })
+            if (!was || was === path) continue
+            moveDrafts(folder, was, path!)  // typed since the click
+            moveTabs({ folder, from: was, to: path! })
           }
           await Promise.all(ok.map(({ path }) => showWritten(linkedKey(folder, path!), () => readLinkedFile({ kind: 'folder', folder, path: path! }).then(openable)).catch(() => { /* its viewer says so */ })))
           window.dispatchEvent(new Event(FOLDER_SAVED))
@@ -312,7 +314,7 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
         {view.notices}
         {!row && !own && <p className="changes-state">Nothing left to review in this file.</p>}
         {row && both && !!both.blocks.length && both.before === both.now && <p className="changes-state">Only the line breaks changed (Windows or Unix), or the mark at the start of the file.</p>}
-        {file && file.text === undefined ? <p className="muted">{file.note}</p> : file && compared ? <DiffEditor split={split} name={file.name} value={text} readOnly={!file.editable} handle={view.editor} diff={diff}
+        {file && file.text === undefined ? <p className="muted">{file.note}</p> : file && compared ? <DiffEditor split={split} name={file.name} value={text} disk={file.text} readOnly={!file.editable} handle={view.editor} diff={diff}
             compared={compared} server={matched && row ? compared.blocks : null} onBlocks={setBlocks} acts={acts} onAct={onAct} onChange={view.onText}
             texPath={texPathOf(linkedKey(folder, path))} {...own && { file: linkedKey(folder, path), lines: view.lines }} />
           : !error && <Loading />}

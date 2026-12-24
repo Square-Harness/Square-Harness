@@ -134,6 +134,8 @@ export type EditorProps = {
   handle?: RefObject<EditorHandle | null>
   /** The text before it was read again from the disk by itself: the lines that differ are marked until the next edit. */
   before?: string
+  /** The text on the disk as last read or saved, to tell a file read again from an edit. */
+  disk?: string
   /** The text can be selected and searched, not changed. */
   readOnly?: boolean
 }
