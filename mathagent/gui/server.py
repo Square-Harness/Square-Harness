@@ -1568,6 +1568,15 @@ def files_compare(h, body):
     return {'sha256': found['sha256'], 'rows': rows, 'truncated': truncated}
 
 
+@route('POST', '/api/files/tex-names', body_limit=VIEW_SAVE_BODY)
+def files_tex_names(h, body):
+    """The labels and bibliography entries a LaTeX file can name, read with the unsaved texts of the page; writes nothing."""
+    path, drafts = body.get('path'), body.get('drafts')
+    if not isinstance(drafts, dict) or any(not isinstance(text, str) for text in drafts.values()):
+        raise ValueError('drafts gives the unsaved text of each file by its path')
+    return store.tex_names(h.server.hub.base, path, drafts, publication=h.server.hub.uploads.publication)
+
+
 @route('POST', '/api/files/delete')
 def files_delete(h, body):
     """Delete the files selected in My files (paths relative to the interface root); each one is reported."""

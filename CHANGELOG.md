@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a LaTeX file of the workspace, `\cite{` lists the bibliography, searched by key, author,
+  title or year, and `\ref{` the labels of the document. Unsaved changes count.
 - In Square Desktop, go to a definition in Python and Julia files, follow
   `\input`, `\ref` and `\cite` in LaTeX, and go back and forward between places.
 - In Square Desktop, repositories inside the linked folder are listed, marked **Not

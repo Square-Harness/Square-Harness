@@ -25,7 +25,7 @@ export async function loadDiffEditor() {
 
 /** The editor of a text file (`file` tells one file from another of the same name), once `loadEditor` is done. */
 export function FileEditor({ file, ...props }: EditorProps & { file: string }) {
-  if (Editor) return <><Editor key={file} {...props} />{Follow && props.handle && <Follow key={file + ' '} file={file} name={props.name} handle={props.handle} />}</>
+  if (Editor) return <><Editor key={file} {...props} texPath={/\.tex$/i.test(file) && !/^(?:folder|writeup):/.test(file) ? file : undefined} />{Follow && props.handle && <Follow key={file + ' '} file={file} name={props.name} handle={props.handle} />}</>
   // The page is older than the server (Square was updated) or the server is stopped.
   return <>
     <ErrorNote>The editor could not be loaded, so this file is shown read-only. Reload the page to edit it.</ErrorNote>

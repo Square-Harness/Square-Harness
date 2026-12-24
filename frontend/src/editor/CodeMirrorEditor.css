@@ -46,3 +46,14 @@
 .file-search button[aria-pressed=true] { background: var(--ink-soft); color: var(--ink); }
 .code-editor.code-editor-cm .cm-searchMatch { background: var(--ochre-soft); box-shadow: inset 0 -1px 0 var(--ochre); }
 .code-editor.code-editor-cm .cm-searchMatch-selected { background: color-mix(in srgb, var(--ochre) 38%, transparent); }
+/* The keys and labels a LaTeX file can name (texComplete.ts), and what could not be read of them. */
+.code-editor.code-editor-cm .cm-tooltip.tex-names, .code-editor.code-editor-cm .cm-tooltip.tex-names-note { z-index: 20; box-sizing: border-box;
+  width: min(420px, 95vw); border: 1px solid var(--line-strong); border-radius: 10px; background: var(--sheet); color: var(--text);
+  box-shadow: var(--shadow-lg); font: var(--ui); overflow: hidden; }
+.code-editor.code-editor-cm .cm-tooltip.tex-names > ul { max-width: none; max-height: min(290px, 40vh); font: var(--ui); }
+.code-editor.code-editor-cm .cm-tooltip.tex-names > ul > li { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; padding: 6px 12px; color: var(--text); line-height: 1.35; }
+.code-editor.code-editor-cm .cm-tooltip.tex-names > ul > li[aria-selected] { background: var(--ink-soft); color: var(--text); }
+.tex-names .cm-completionLabel { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.code-editor-cm .tex-names .cm-completionDetail { max-width: 60%; margin: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font: var(--small); font-style: normal; }
+.tex-names .tex-names-about { flex: 1 0 100%; width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font: var(--small); }
+.code-editor.code-editor-cm .cm-tooltip.tex-names-note { max-height: 7em; padding: 7px 12px; overflow: auto; color: var(--text-2); font: var(--small); white-space: normal; overflow-wrap: anywhere; }

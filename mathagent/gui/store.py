@@ -4857,6 +4857,39 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
     return {**result, 'office': preview}
 
 
+def tex_names(base, relative, drafts, *, publication=nullcontext()):
+    """What \\ref and \\cite can name in a LaTeX file (texproject.names): every file is opened as the viewer opens it, or
+    named as missing. `drafts`: the unsaved texts of the page, by path, read in place of the files they belong to."""
+    from .. import texproject
+    def identity(path):
+        with publication:
+            info = root_file(base, path).stat()
+        return info.st_dev, info.st_ino
+    known = {}  # one path for one file, however it is spelled
+    for path in drafts:
+        try:
+            known[identity(path)] = path
+        except (LookupError, ValueError, OSError):
+            continue  # not a file the viewer opens: it is not read either
+    def read(path):
+        path = known.setdefault(identity(path), path)
+        if path in drafts:
+            return path, drafts[path]
+        found = view_file(base, path, publication=publication)
+        if 'text' not in found:
+            raise ValueError(found.get('note') or 'This kind of file cannot be read here.')
+        return path, found['text']
+    def folder(path):
+        try:
+            with publication, os.scandir(resolve_folder(base, path)) as entries:
+                names = sorted(entry.name for entry in entries if not entry.name.startswith('.') and text_name(entry.name)
+                               and Path(entry.name).suffix.lower() in READ_GROUPS['tex'] and entry.is_file(follow_symlinks=False))
+        except (LookupError, ValueError, OSError):
+            return []
+        return [f'{path}/{name}' if path else name for name in names]
+    return texproject.names(relative, read, folder)
+
+
 def _ordinary_view(base, path, kind, size, result):
     """Pin text edits and PDF fetches to the content the viewer inspected."""
     if kind == 'pdf' and size <= LOCAL_PDF_BYTES:

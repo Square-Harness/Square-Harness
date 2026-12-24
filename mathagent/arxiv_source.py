@@ -348,8 +348,9 @@ def main_document(members):
     return candidates[0], candidates[1:]
 
 
-def _member_name(directory, name, members):
-    """The archive member an include names, resolved lexically among the members only (never on disk)."""
+def member_path(directory, name):
+    """Where a name written in a TeX file leads from `directory`, resolved lexically (never on disk); None when a macro
+    computes it, or it leaves the root."""
     name = name.strip().strip('"')
     if not name or '\\' in name or ':' in name or name.startswith('/') or '\0' in name:
         return None
@@ -363,7 +364,14 @@ def _member_name(directory, name, members):
             parts.pop()
             continue
         parts.append(part)
-    path = '/'.join(parts)
+    return '/'.join(parts)
+
+
+def _member_name(directory, name, members):
+    """The archive member an include names, among the members only."""
+    path = member_path(directory, name)
+    if path is None:
+        return None
     suffix = PurePosixPath(path).suffix.lower()
     for candidate in ((path,) if suffix in _INCLUDABLE else (path + '.tex', path)):
         if candidate in members and PurePosixPath(candidate).suffix.lower() in _INCLUDABLE:

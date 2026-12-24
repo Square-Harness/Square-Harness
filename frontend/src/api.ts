@@ -1142,6 +1142,14 @@ async function zip(path: string, body: unknown): Promise<Blob> {
   return response.blob()
 }
 
+/** The names a LaTeX document defines (mathagent/texproject.py). `mains`: the documents the file is part of; `missing`: what was not read. */
+export type TexNames = {
+  mains: string[]; bibliography: 'document' | 'folder'
+  citations: { key: string; title: string; authors: string[]; year: string; file: string; damaged?: boolean }[]
+  labels: { name: string; kind: string; text: string; file: string; line: number }[]
+  missing: { name: string; why: string; file: string; kind: 'tex' | 'bib' }[]
+}
+
 export type StartResult = { task: TaskSummary; id: string | null }
 
 function officeWindow({ sheet, offset, column_offset }: OfficePage) {
@@ -1220,6 +1228,8 @@ export const api = {
   saveFile,
   /** The file on the disk beside `text`, as the changes from the first to the second. */
   compareFile: (path: string, text: string) => post<{ sha256: string; rows: DiffRow[]; truncated: boolean }>('/api/files/compare', { path, text }),
+  /** What \ref and \cite can name in a LaTeX file, read with the unsaved texts of the page (`drafts`, by path). */
+  texNames: (path: string, drafts: Record<string, string>) => post<TexNames>('/api/files/tex-names', { path, drafts }),
   /** One entry per file, in order: its snapshot, or null when it was refused (`errors` then says why, naming it). */
   previewImages: (files: string[]) => post<{ images: (ImageRef | null)[]; errors?: string[] }>('/api/images/preview', { files }),
   imageUrl: (sha256: string) => `/api/images/${encodeURIComponent(sha256)}`,
