@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
-import { MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
+import { FILES_WIDTH, filesShown, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
@@ -22,11 +22,14 @@ import { api } from '../api'
 import { useTick } from '../store'
 import { modalOpen, useLoad } from './common'
 import { ContentsTab } from './ContentsTab'
+import { FilesMenu, FolderPanel, type FilesAsked } from './FolderPanel'
+import { hasFolder } from '../folder'
+import { actionOf, keysShown, useShortcuts } from '../shortcuts'
 import { ScrollThumb } from './ScrollThumb'
 import { PlanTab } from './PlanTab'
 import { RecordTab } from './RecordTab'
 import { CloseIcon, ExpandIcon, NotebookIcon, RestoreIcon } from './Icons'
-import { PanelGrip, useFittedNotebook, useListFolds, useNotebookBeside, usePanelWidth, usePublishedWidth } from './PanelResize'
+import { clampPanel, PANEL_MIN, PanelGrip, useFittedNotebook, useListFolds, useNotebookBeside, usePanelWidth, usePublishedWidth } from './PanelResize'
 import './WorkPanel.css'
 
 const DEFAULT_WIDTH = 500
@@ -36,7 +39,7 @@ const LABELS: Record<FixedTab, string> = { contents: 'Contents', record: 'Findin
 /** The tab the notebook opens on: the one last read, else what is happening in the conversation. */
 function defaultTab(chat: Chat, active: boolean): WorkTab {
   const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
-  const tabs = WORK_TABS.filter((tab) => tab !== 'plan' || !!investigation)
+  const tabs: WorkTab[] = WORK_TABS.filter((tab) => tab !== 'plan' || !!investigation)
   const last = workPreferences().tab
   return active ? 'contents' : last && tabs.includes(last) ? last
     : investigation ? 'plan' : (chat.agents || []).length ? 'contents' : 'record'
@@ -177,7 +180,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   // React's Activity hid tabs with display: none, which threw their layout away and ran their effects again on the
   // way back (every request again, a PDF opened again); a tab kept here is only made invisible, and the hooks in it
   // hold still until it comes back (keptTabs.ts).
-  const shown = frontKey || tab
+  const allFiles = !frontKey && selection?.tab === 'files'
+  const shown = frontKey || (allFiles ? 'files' : tab)
   const [kept, setKept] = useState<string[]>([])
   useEffect(() => { if (shown && !kept.includes(shown)) setKept([...kept, shown]) }, [shown, kept])
   useEffect(() => { if (!open) setKept([]) }, [open])  // reopened, the notebook mounts only the tab it shows
@@ -189,6 +193,78 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   if (fileKey) targets.current.set(fileKey, route.viewer ?? route.result!)
   const live = [...kept, ...(!kept.includes(shown) ? [shown] : [])]
     .filter((key) => (tabs as string[]).includes(key) || shownPages.includes(key) && (!!parsePage(key) || targets.current.has(key)))
+  // The files of the linked folder (FolderPanel), in the desktop app: beside the tab in front, over the whole notebook
+  // (panel=files), or as a menu, under the open file's name or where there is no room beside it.
+  const explorable = hasFolder() && chat.mode === 'free' && !chat.notes
+  const [tree, setTree] = useState(() => explorable && filesShown(chat.id))
+  const [menu, setMenu] = useState<{ left: number; top: number } | null>(null)
+  const [filesAsked, askFiles] = useState<FilesAsked | null>(null)
+  const row = useRef<HTMLDivElement>(null)
+  const [roomy, setRoomy] = useState(true)
+  const filesForm = allFiles ? 'full' : tree && roomy ? 'column' : menu ? 'menu' : null
+  const showTree = (value: boolean) => { setTree(value); rememberFilesShown(chat.id, value) }
+  const showFiles = (what: FilesAsked['what'] = null, text?: string) => {
+    askFiles({ what, text })
+    if (filesForm) return
+    showTree(true)
+    if (!open) setNotebookExpanded(false)
+    if (!open || !shownPages.length) openWorkPanel('files')
+    else setMenu({ left: 0, top: 0 })  // unless there is room for the column (below)
+  }
+  const hideFiles = () => {
+    setMenu(null)
+    askFiles((now) => now ?? { what: null })  // stays mounted: shown again, it is as it was left
+    if (filesForm === 'menu') return
+    showTree(false)
+    if (allFiles) openWorkPanel(defaultTab(chat, false))
+  }
+  const closeMenu = (focus: boolean) => {
+    setMenu(null)
+    if (!focus) return
+    const from = pane.current?.querySelector<HTMLElement>('.work-panel-body > :not(.work-panel-kept) [data-files-menu]')
+    ;(from ?? pane.current?.querySelector<HTMLElement>('.work-files-toggle'))?.focus()
+  }
+  useLayoutEffect(() => {
+    if (!row.current || !tree) return
+    const measure = () => {
+      if (!row.current) return
+      const fits = row.current.clientWidth >= FILES_WIDTH + PANEL_MIN
+      setRoomy(fits)
+      if (fits) setMenu(null)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(row.current)
+    return () => observer.disconnect()
+  }, [tree, open])
+  useEffect(() => setMenu(null), [shown])  // the menu belongs to the tab it was opened over
+  const nameMenu = useMemo<FilesMenu | null>(() => !explorable || filesForm === 'column' ? null : {
+    open: filesForm === 'menu',
+    toggle: (button) => setMenu((now) => {
+      if (now || !row.current) return null
+      const from = row.current.getBoundingClientRect(), at = button.getBoundingClientRect()
+      askFiles({ what: null })
+      return { left: at.left - from.left, top: at.bottom - from.top + 4 }
+    }),
+  }, [explorable, filesForm])
+  useEffect(() => {
+    if (!explorable) return
+    const keys = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || modalOpen() || route.id !== chat.id) return
+      const action = actionOf(event)
+      if (action !== 'openFile' && action !== 'searchFiles') return
+      event.preventDefault()
+      // What is selected in the open file is what to search for.
+      const selection = document.getSelection(), from = selection?.anchorNode?.parentElement?.closest('.cm-content')
+      const text = action === 'searchFiles' && from ? selection!.toString() : ''
+      showFiles(action === 'openFile' ? 'names' : 'text', text && !/[\n\r]/.test(text) ? text : undefined)
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  })
+  const fileKeys = useShortcuts().openFile
+  const openFile = (key: string) => { const target = targets.current.get(key); openFileTab(key, typeof target === 'object' ? target : undefined) }
+  const openTab = (key: string) => { const page = parsePage(key); if (page) openNotebookPage(page); else openFile(key) }
   const closePage = (key: string) => {
     // A file with unsaved edits asks first, in front or not; nothing is lost silently.
     const target = targets.current.get(key)
@@ -198,7 +274,13 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     rememberNotebookPages(chat.id, next)
     setKept(kept.filter((item) => item !== key))
     targets.current.delete(key)
-    if (key === fileKey) closeFile()  // back to the tab that was in front before the file
+    if (key === frontKey && tree && (!next.length || selection?.tab === 'files')) {
+      // Beside the folder's files, the tab last in front comes back; with none left, the files take the whole notebook.
+      const last = [...next].sort((a, b) => (leftFront.current.get(b) ?? 0) - (leftFront.current.get(a) ?? 0))[0]
+      if (last) openTab(last)
+      else openWorkPanel('files')
+    }
+    else if (key === fileKey) closeFile()  // back to the tab that was in front before the file
     else if (key === frontKey) openWorkPanel('contents')
   }
   // A deleted file's or proof's tab closes with it, in front or not, even with the notebook closed (a file's changes
@@ -235,7 +317,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const [notebookWidth, setNotebookWidth] = usePanelWidth(() => workPreferences().width ?? DEFAULT_WIDTH)
   // One width for every tab, a file's too: changing tab never moves the conversation beside it.
   const [dragging, setDragging] = useState(false)
-  const width = useFittedNotebook(notebookWidth)
+  const beside = tree ? FILES_WIDTH : 0
+  const width = useFittedNotebook(beside ? clampPanel(notebookWidth + beside) : notebookWidth)
   const pane = useRef<HTMLElement>(null)
   const tablist = useRef<HTMLDivElement>(null)
   const initialized = useRef(false)
@@ -342,8 +425,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   if (!open) return <span aria-live="polite" className="sr-only">{announcement}</span>
   const choose = (key: FixedTab) => openWorkPanel(key)
   // Arrow keys move across every tab, fixed and open pages alike.
-  const openFile = (key: string) => { const target = targets.current.get(key); openFileTab(key, typeof target === 'object' ? target : undefined) }
-  const all = [...tabs.map((key) => () => choose(key)), ...shownPages.map((key) => () => { const page = parsePage(key); if (page) openNotebookPage(page); else openFile(key) })]
+  const all = [...tabs.map((key) => () => choose(key)), ...shownPages.map((key) => () => openTab(key))]
   const keys = (event: KeyboardEvent, index: number) => {
     const target = event.key === 'ArrowRight' ? (index + 1) % all.length : event.key === 'ArrowLeft'
       ? (index + all.length - 1) % all.length : event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : -1
@@ -352,21 +434,46 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     all[target]()
     tablist.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus()
   }
+  const body = <div className="work-panel-body">
+    {live.map((key) => {
+      const page = parsePage(key), active = key === shown, target = page ? undefined : targets.current.get(key)
+      return <div key={key} role="tabpanel" id={active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
+        tabIndex={active ? 0 : -1} className={'work-panel-scroll' + (page ? ' work-panel-page' : target ? ' work-panel-file' : '')
+          + (active ? '' : ' work-panel-kept')}>
+        {target === undefined && <ScrollThumb />}
+        <KeptTab.Provider value={key}>
+          {page ? <Kept active={active} deps={[key]}><SkillPage page={page} /></Kept>
+            : target !== undefined ? <Kept active={active} deps={[chat, typeof target === 'string' ? target : JSON.stringify(target)]}>
+              <InNotebookTab.Provider value={true}>
+                {typeof target === 'string' ? <ResultPanel chat={chat} id={target} /> : <FilePanel target={target} />}
+              </InNotebookTab.Provider></Kept>
+            : key === 'contents' ? <Kept active={active} deps={[chat, index.data, index.error, selection?.tab, selection?.selected]}>
+              <ContentsTab chat={chat} selection={active && selection || { tab: 'contents', selected: null }} index={index} /></Kept>
+            : key === 'record' ? <Kept active={active} deps={[chat, index.data, index.error]}>
+              <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} /></Kept>
+            : <Kept active={active} deps={[chat]}><PlanTab chat={chat} /></Kept>}
+        </KeptTab.Provider>
+      </div>
+    })}
+  </div>
   return <>
     {!wide && !expanded && <div className="work-panel-scrim" onClick={closeNotebook} aria-hidden="true" />}
     {/* Expanded, the notebook covers the conversation, which stays mounted (and keeps its width) underneath. */}
     {wide && expanded && <div className="work-panel-space" style={{ width }} aria-hidden="true" />}
     <aside className={'work-panel' + (steady.current ? ' work-panel-steady' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
-      {wide && !expanded && !folds && <PanelGrip label="Notebook width" width={notebookWidth} onWidth={setNotebookWidth}
-        onCommit={(value) => rememberWorkPanel({ width: value })} onDragging={setDragging} />}
+      {wide && !expanded && !folds && <PanelGrip label="Notebook width" width={beside ? width : notebookWidth} onWidth={(value) => setNotebookWidth(clampPanel(value - beside))}
+        onCommit={(value) => rememberWorkPanel({ width: clampPanel(value - beside) })} onDragging={setDragging} />}
       {/* One bar: the notebook's tabs on its title row, then its two buttons. The name stays for assistive technology. */}
       <header className="work-panel-head work-panel-bar">
         <h2 id="work-panel-title" className="sr-only">Notebook</h2>
         <span aria-live="polite" className="sr-only">{announcement}</span>
+        {explorable && <button type="button" className="icon-btn work-files-toggle" aria-pressed={!!filesForm} aria-label="Files of the linked folder"
+          title={(filesForm ? 'Hide' : 'Show') + ' the files of the linked folder' + (fileKeys && ` (${keysShown(fileKeys)} opens one by name)`)}
+          onClick={() => filesForm ? hideFiles() : showFiles()}><FolderIcon size={17} /></button>}
         <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs">
           {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
-            role="tab" tabIndex={!frontKey && key === tab ? 0 : -1} aria-selected={!frontKey && key === tab} aria-controls="work-panel-content"
+            role="tab" tabIndex={key === shown || allFiles && !i ? 0 : -1} aria-selected={key === shown} aria-controls="work-panel-content"
             onKeyDown={(event) => keys(event, i)} onClick={() => choose(key)}>{LABELS[key]}
             {key === 'contents' && !!running && <Square variant="running" size={14} />}
             {key === 'record' && !!index.data?.entries.length && <span className="work-tab-count">{index.data.entries.length}</span>}</button>)}
@@ -389,28 +496,10 @@ export function WorkPanel({ chat }: { chat: Chat }) {
           onClick={() => setNotebookExpanded(!expanded)}>{expanded ? <RestoreIcon size={18} /> : <ExpandIcon size={18} />}</button>
         <button type="button" className="icon-btn" aria-label="Close the notebook" title="Close the notebook" onClick={closeNotebook}><CloseIcon size={18} /></button>
       </header>
-      <div className="work-panel-body">
-        {live.map((key) => {
-          const page = parsePage(key), active = key === shown, target = page ? undefined : targets.current.get(key)
-          return <div key={key} role="tabpanel" id={active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
-            tabIndex={active ? 0 : -1} className={'work-panel-scroll' + (page ? ' work-panel-page' : target ? ' work-panel-file' : '')
-              + (active ? '' : ' work-panel-kept')}>
-            {target === undefined && <ScrollThumb />}
-            <KeptTab.Provider value={key}>
-              {page ? <Kept active={active} deps={[key]}><SkillPage page={page} /></Kept>
-                : target !== undefined ? <Kept active={active} deps={[chat, typeof target === 'string' ? target : JSON.stringify(target)]}>
-                  <InNotebookTab.Provider value={true}>
-                    {typeof target === 'string' ? <ResultPanel chat={chat} id={target} /> : <FilePanel target={target} />}
-                  </InNotebookTab.Provider></Kept>
-                : key === 'contents' ? <Kept active={active} deps={[chat, index.data, index.error, selection?.tab, selection?.selected]}>
-                  <ContentsTab chat={chat} selection={active && selection || { tab: 'contents', selected: null }} index={index} /></Kept>
-                : key === 'record' ? <Kept active={active} deps={[chat, index.data, index.error]}>
-                  <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} /></Kept>
-                : <Kept active={active} deps={[chat]}><PlanTab chat={chat} /></Kept>}
-            </KeptTab.Provider>
-          </div>
-        })}
-      </div>
+      {explorable ? <div ref={row} className={'work-panel-row work-files-' + (filesForm ?? 'none')}>
+        {(filesForm || filesAsked) && <FolderPanel chat={chat.id} form={filesForm} asked={filesAsked} at={menu} front={fileKey ? route.viewer : undefined} onClose={closeMenu} />}
+        <FilesMenu.Provider value={nameMenu}>{body}</FilesMenu.Provider>
+      </div> : body}
     </aside>
   </>
 }

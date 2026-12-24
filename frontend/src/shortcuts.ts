@@ -9,17 +9,22 @@
 
 import { useSyncExternalStore } from 'react'
 import { base } from 'w3c-keyname'
+import { hasFolder } from './folder'
 
 export const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 
-/** Each action: its name, then its original keys (Mod is Cmd on a Mac, Ctrl elsewhere). */
+/** Each action: its name, its original keys (Mod is Cmd on a Mac, Ctrl elsewhere), and 'desktop' when only the desktop
+ * app has it: on the web it is not listed, and its keys keep what the browser does with them. */
 const ACTIONS = {
   find: ['Find in this file', 'Mod+F'],
   save: ['Save (and compile a LaTeX file)', 'Mod+S'],
   search: ['Search conversations', 'Mod+K'],
+  openFile: ['Open a file of the linked folder', 'Mod+P', 'desktop'],
+  searchFiles: ['Search in all files of the linked folder', 'Shift+Mod+F', 'desktop'],
 } as const
 export type ActionId = keyof typeof ACTIONS
-export const ACTION_IDS = Object.keys(ACTIONS) as ActionId[]
+const desktopOnly = (id: ActionId) => ACTIONS[id].length > 2
+export const ACTION_IDS = (Object.keys(ACTIONS) as ActionId[]).filter((id) => !desktopOnly(id) || hasFolder())
 export const actionName = (id: ActionId) => ACTIONS[id][0]
 
 const HELD = ['Ctrl', 'Alt', 'Shift', 'Meta']
@@ -145,7 +150,9 @@ export function actionOf(event: KeyboardEvent): ActionId | undefined {
     if (id) return id
   }
   // On a Mac, Ctrl also stands for Cmd in a shortcut left as it was, unless Ctrl has a use of its own there.
-  return MAC ? ACTION_IDS.find((id) => now[id] === original(id) && now[id].startsWith('Meta+') && combos.includes(now[id].replace('Meta', 'Ctrl'))) : undefined
+  const withCtrl = (id: ActionId) => now[id].replace('Meta', 'Ctrl')
+  return MAC ? ACTION_IDS.find((id) => now[id] === original(id) && now[id].startsWith('Meta+') && combos.includes(withCtrl(id))
+    && !(desktopOnly(id) && USED.has(withCtrl(id)))) : undefined  // Ctrl+P moves the cursor up, in the message too
 }
 
 export const isChanged = (id: ActionId) => now[id] !== original(id) && now[id] !== ''

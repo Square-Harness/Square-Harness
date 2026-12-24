@@ -11,7 +11,7 @@ import type { EditorHandle } from '../editor/handle'
 import { QUOTE_SEND, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
 import { FilePlacementDialog } from '../components/FileProject'
 import { CopyButton, ErrorNote, Loading, Modal, modalOpen } from '../components/common'
-import { CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
+import { ChevronIcon, CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
 import { NotebookDocument } from '../components/Notebook'
 import { NotesDocument, updateAsked, useAsked, type AskedQuestion, type NotesCell } from '../components/Notes'
 import { OfficeFilePreview } from '../components/OfficeFiles'
@@ -29,6 +29,7 @@ import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
 import { dataUrl, FolderBase, linkedChange, readLinkedFile } from '../linkedFile'
 import { readFolderFile } from '../folder'
+import { FilesMenu } from '../components/FolderPanel'
 import { filePagesUrl } from '../api'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
@@ -146,15 +147,18 @@ function BlobImage({ blob, name }: { blob: Blob; name: string }) {
 
 /** The viewer panel's header, for a file or a document: its name and facts, its tools (Edit, Save), then Download
  * and Close on the same line, so that the document below keeps the height. */
-export function ViewerHead({ name, title, meta, tools, download, downloadName, downloadTitle, onClose }: {
+export function ViewerHead({ name, title, meta, tools, download, downloadName, downloadTitle, onClose, files }: {
   name: string; title?: string; meta: ReactNode; tools?: ReactNode
+  /** The name opens the files of the linked folder. */
+  files?: FilesMenu | null
   download?: string; downloadName?: string; downloadTitle?: string; onClose: () => void
 }) {
   const inTab = useContext(InNotebookTab)
   return <header className="work-panel-head file-panel-head">
     <span className="notebook-header-mark" aria-hidden="true"><FileIcon size={17} /></span>
     <div className="notebook-heading">
-      <h2 title={title || name}>{name}</h2>
+      <h2 title={title || name}>{files ? <button type="button" className="file-name-menu" data-files-menu aria-haspopup="dialog" aria-expanded={files.open}
+        onClick={(event) => files.toggle(event.currentTarget)}><span>{name}</span><ChevronIcon size={13} /></button> : name}</h2>
       <span className="notebook-head-status">{meta}</span>
     </div>
     {tools}
@@ -203,6 +207,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // In a notebook tab not in front, the file keeps its state but answers no shortcut, link or reveal.
   const inFront = useInFront()
   const inTab = useContext(InNotebookTab)
+  const filesMenu = useContext(FilesMenu)
   const filesChanged = useTick('files')
   const [lines, setLines] = useState<LineRange>()
   const dirty = !!original && original.text !== undefined && draft !== original.text
@@ -955,7 +960,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   </>
   return (
     <>
-      {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · linked folder ${original?.folderName || ''}` : displayPath(path))} onClose={onClose!}
+      {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · linked folder ${original?.folderName || ''}` : displayPath(path))} onClose={onClose!} files={linked && filesMenu}
         meta={<>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}<span className="sr-only" role="status">{state}</span></>}
         tools={<>
           {readOnly}

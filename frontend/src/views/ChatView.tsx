@@ -23,7 +23,7 @@ import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAtta
 import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
-import { workPreferences } from '../panels'
+import { FILES_WIDTH, filesShown, workPreferences } from '../panels'
 import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, SourceLink, sourceLink, StreamingMarkdown } from '../components/Markdown'
@@ -994,7 +994,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={fileTabKey(route)} target={viewing} />
       // The notebook's place is kept while the conversation is read, so that nothing changes width when it arrives.
       : id && route.panel && window.matchMedia(NOTEBOOK_BESIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
-        style={{ width: clampPanel(workPreferences().width ?? 500) }} /> : null}
+        style={{ width: clampPanel(clampPanel(workPreferences().width ?? 500) + (filesShown(id) ? FILES_WIDTH : 0)) }} /> : null}
     </div>
     </LaterRevisions.Provider>
     </MathMacrosProvider>

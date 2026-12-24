@@ -4815,6 +4815,17 @@ Images are `data:` addresses because the Content-Security-Policy allows no
 into later prompts, sharing and memory. A reply's links use the
 revision saved with its message (`ReplyFolder`).
 
+`FolderPanel` is the only explorer of the linked folder: the same component
+is a column, the whole panel (`panel=files` in the address) or a menu under
+the file's name, as `WorkPanel` decides (`filesForm`). It renders only when
+`explorable` is true, so the web keeps its markup. It loads one level at a
+time and reads again when it is shown, after a turn and on return to the
+window. A search page can be empty and still have a `next`; keep **More**
+and the `omitted` and `skipped` lines, so that nothing is cut silently.
+Every answer is dropped when the text, folder or conversation has changed.
+Opening or folding it must keep the draft and the position in the editor.
+Its classes start with `explorer-`; `folder-` belongs to `FolderBrowser`.
+
 Exercise both a linked and an unlinked chat. Check out-of-scope paths,
 stale links, changes between pages, distinct working, index and committed
 versions, and withdrawal during a provider retry. Check the actual model
@@ -5165,7 +5176,8 @@ editor's margin (`FileEditor`'s `margin`). The editor is CodeMirror
 (`loadEditor`). It draws only the lines shown: read its text, selection and
 places through `EditorHandle` (`editor/handle.ts`), never from its elements.
 The keys a user can change are the `ACTIONS` of `shortcuts.ts`: a new one is a line
-there, answered with `actionOf(event)`. A key added to the editor's keymap goes
+there, answered with `actionOf(event)`; `'desktop'` as its third element keeps it
+out of the web, where its keys stay the browser's. A key added to the editor's keymap goes
 into its `USED` table, so that no shortcut takes it.
 Its text has `\n` line breaks only; `store.save_text` puts the file's own back
 (`revisions.line_breaks`). Quotes are kept per

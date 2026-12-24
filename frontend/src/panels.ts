@@ -4,6 +4,7 @@
 // The side panel the reader can slide away on wide screens: the conversation list on the left. Remembered per
 // browser; phones and narrow windows ignore it. Then what the notebook remembers: open, width, tabs.
 import { useSyncExternalStore } from 'react'
+import { hasFolder } from './folder'
 import type { WorkTab } from './router'
 
 export type Panel = 'sidebar'
@@ -88,14 +89,32 @@ export function notebookPages(chat: string): string[] {
   } catch { return [] }
 }
 
+/** The width of the linked folder's files beside a notebook tab (FolderPanel). The notebook grows by as much, so that
+ * showing them moves nothing in the open file. */
+export const FILES_WIDTH = 216
+const filesOpen = (): string[] => {
+  try {
+    const value = JSON.parse(localStorage.getItem('square-folder-files') || '[]')
+    return Array.isArray(value) ? value : []
+  } catch { return [] }
+}
+/** Whether a conversation shows the files of its linked folder in its notebook. Always false on the web. */
+export const filesShown = (chat: string) => hasFolder() && filesOpen().includes(chat)
+export function rememberFilesShown(chat: string, shown: boolean) {
+  // The conversations most recently changed, as many as for the notebook's pages below.
+  const chats = [...filesOpen().filter((item) => item !== chat), ...(shown ? [chat] : [])].slice(-KEPT_CHATS)
+  try { localStorage.setItem('square-folder-files', JSON.stringify(chats)) } catch { /* The files still show for this page. */ }
+}
+
+const KEPT_CHATS = 40
 export function rememberNotebookPages(chat: string, pages: string[]) {
   try {
     const all = JSON.parse(localStorage.getItem('square-notebook-pages') || '{}') || {}
     delete all[chat]
     if (pages.length) all[chat] = pages.slice(-MAX_NOTEBOOK_TABS)
-    // Keep the pages of the 40 conversations most recently changed.
+    // Keep the pages of the conversations most recently changed.
     const keys = Object.keys(all)
-    for (const key of keys.slice(0, Math.max(0, keys.length - 40))) delete all[key]
+    for (const key of keys.slice(0, Math.max(0, keys.length - KEPT_CHATS))) delete all[key]
     localStorage.setItem('square-notebook-pages', JSON.stringify(all))
   } catch { /* The tabs still work for this page. */ }
 }

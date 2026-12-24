@@ -886,6 +886,18 @@ Assistant. If the file changes on disk, the page keeps what you were
 reading and offers **Reload**. If you link another folder, tabs opened
 from the previous one say so and never show the new folder's file instead.
 
+**Browsing and searching the linked folder.** Open the notebook and click
+the folder button at the left of its tabs. The list takes the whole panel
+when no file is open and a column beside the file otherwise; click the
+button again to fold it. When it is folded or the window is narrow, click
+the file's name to open the same list as a menu. **M** marks a file
+modified since the last commit, **N** a new one and **!** a conflict; files ignored
+by Git are grey. Press **⌘P** (Ctrl+P on Windows and Linux) to find a file
+by name, and **⇧⌘F** (Ctrl+Shift+F) or the magnifier to search the text of
+all files; a result opens the file at its line. Long results continue
+with **More**, and the end of the list says what was left out: ignored
+files, files that are not text, files too large or closed to Square.
+
 **Plans, progress and reviews.** In ordinary Desktop chats, the Assistant
 can show a plan, update a checklist or group review findings on any topic.
 You can ask for a card without linking a folder and refer to its steps
@@ -1606,7 +1618,8 @@ refused with a short message and the buttons redraw to the current state.
     If you disable Memory or change a note during a check, the worker drops its previous copy.
     Requests already sent cannot be recalled.
     The **Shortcuts** tab of Personalization changes the keys of three actions: find in
-    the open file, save, and search conversations. Click one and press the new keys; keys that
+    the open file, save, and search conversations. Square Desktop adds two: open a file of the
+    linked folder, and search in all its files. Click one and press the new keys; keys that
     already do something are refused, and **Reset** brings the original ones back.
     The choice is kept in this browser.
   - **About** lists the skills with their `@` commands, explains which ones the

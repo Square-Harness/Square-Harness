@@ -45,6 +45,10 @@
 - In Square Desktop, a reply's links open files of the linked folder beside
   the chat, read-only, and its images appear in the reply. If a file changes
   on disk, choose **Reload** to see the new version.
+- In Square Desktop, browse the linked folder beside the chat: the folder
+  button of the notebook lists its files, with a mark on those changed or
+  new since the last commit. **⌘P** finds a file by name and **⇧⌘F**
+  searches the text of all files (Ctrl on Windows and Linux).
 - Change the keys for finding in a file, saving and searching conversations
   in **Personalization** → **Shortcuts**. Saving a file again while a save
   is still under way now saves your latest text.
