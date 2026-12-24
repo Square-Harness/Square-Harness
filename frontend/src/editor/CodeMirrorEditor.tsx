@@ -16,7 +16,7 @@ import { createPortal } from 'react-dom'
 import { colourLines, EditorMargin, useMarginMode, useRevealLines, type EditorProps } from '../components/CodeEditor'
 import { ErrorNote, modalOpen } from '../components/common'
 import { shapeOf } from '../components/passageShapes'
-import { colour, languageOf, MAX_COLOURED, tokensOf, type Token } from '../highlight'
+import { languageOf, MAX_COLOURED, tokensIn, tokensOf, type Token } from '../highlight'
 import { useInFront } from '../keptTabs'
 import type { EditorHandle } from './handle'
 import { centre } from './place'
@@ -74,20 +74,41 @@ const tokenMark = (kind: string) => {
   return mark
 }
 
-/** highlight.ts's colours: found in the whole text when it changes, drawn for the lines shown. */
+const recolour = StateEffect.define<null>()
+/** Longer than this (ms, half a frame), finding the colours waits for a pause in the typing (`PAUSE`). */
+const SLOW = 8, PAUSE = 150
+
+/** highlight.ts's colours: found in the whole text when it changes, drawn for the lines shown. In a text where that is
+ * slow, the colours drawn follow the text as it is typed, and are found again at the next pause. */
 const colours = (name: string) => ViewPlugin.fromClass(class {
   tokens: Token[]
   decorations: DecorationSet
-  constructor(view: EditorView) { this.tokens = this.find(view.state); this.decorations = this.draw(view) }
+  cost = 0
+  waiting = 0
+  constructor(view: EditorView) { this.tokens = this.timed(view.state); this.decorations = this.draw(view) }
+  destroy() { window.clearTimeout(this.waiting) }
   update(update: ViewUpdate) {
-    const again = update.docChanged || update.startState.field(marks) !== update.state.field(marks)
-    if (again) this.tokens = this.find(update.state)
-    if (again || update.viewportChanged) this.decorations = this.draw(update.view)
+    const now = update.startState.field(marks) !== update.state.field(marks)
+      || update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(recolour)))
+    if (update.docChanged && !now && this.cost > SLOW) {
+      window.clearTimeout(this.waiting)
+      this.waiting = window.setTimeout(() => update.view.dispatch({ effects: recolour.of(null) }), PAUSE)
+      this.tokens = this.tokens.map((token) => ({ ...token, from: update.changes.mapPos(token.from, 1), to: update.changes.mapPos(token.to, -1) })).filter((token) => token.from < token.to)
+      this.decorations = this.draw(update.view)
+      return
+    }
+    if (now || update.docChanged) { window.clearTimeout(this.waiting); this.tokens = this.timed(update.state) }
+    if (now || update.docChanged || update.viewportChanged) this.decorations = this.draw(update.view)
+  }
+  timed(state: EditorState) {
+    const start = performance.now(), tokens = this.find(state)
+    this.cost = performance.now() - start
+    return tokens
   }
   find(state: EditorState) {
     const text = textOf(state.doc), language = languageOf(name), { start, end } = state.field(marks)
     if (!language) return []
-    if (text.length <= MAX_COLOURED) return tokensOf(colour(text, language))
+    if (text.length <= MAX_COLOURED) return tokensIn(text, language)
     return start ? tokensOf(colourLines(text, language, start, end)) : []  // a large source: its cited passage only
   }
   draw(view: EditorView) {
@@ -285,8 +306,15 @@ const openDefinition = indentService.of((context, pos) => {
   return open ? context.lineIndent(pos, -1) + context.unit : undefined
 })
 
-/** `(`, `[` and `{` bring what closes them, in every language; `$` and the quotes do not (an apostrophe, a prime). */
-const pairs = EditorState.languageData.of(() => [{ closeBrackets: { brackets: ['(', '[', '{'] } }])
+/** What brings its closing half when typed: brackets and `"` everywhere, never `$`. `'` too in code, but not where it is
+ * also written alone: an apostrophe in prose, a transpose in Julia (`(A * B)'`), a lifetime in Rust. */
+const pairsOf = (name: string) => {
+  const language = languageOf(name), brackets = ['(', '[', '{', '"']
+  if (language === 'python') brackets.push("'", '"""', "'''")
+  else if (language === 'julia') brackets.push('"""')
+  else if (language && !['latex', 'paper', 'bibtex', 'rust'].includes(language)) brackets.push("'")
+  return EditorState.languageData.of(() => [{ closeBrackets: { brackets } }])
+}
 
 /** The bracket at the caret and the one that goes with it, while the caret is in the text. */
 const framed = new Compartment()
@@ -321,13 +349,13 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   const [count, setCount] = useState(() => value.split(/\r\n?|\n/).length)
   const [editor, setEditor] = useState<EditorHandle>()
 
-  const namedAs = (name: string) => [colours(name), EditorView.contentAttributes.of({ 'aria-label': `Edit ${name}` })]
+  const namedAs = (name: string) => [colours(name), pairsOf(name), EditorView.contentAttributes.of({ 'aria-label': `Edit ${name}` })]
   useLayoutEffect(() => {
     const listeners = new Set<() => void>()
     let pressed: EditorSelection | null = null  // the selection when the pointer went down
     const made = new EditorView({ parent: box.current!, state: EditorState.create({ doc: value, extensions: [
       history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
-      unit.of(indentUnit.of('    ')), grammar.of([]), pairs, closeBrackets(), framed.of([]), indentOnInput(), fileSearch,
+      unit.of(indentUnit.of('    ')), grammar.of([]), closeBrackets(), framed.of([]), indentOnInput(), fileSearch,
       EditorView.focusChangeEffect.of((_, focusing) => framed.reconfigure(focusing ? bracketMatching() : [])),
       // Cmd+click goes to the PDF.
       EditorState.allowMultipleSelections.of(true), EditorView.clickAddsSelectionRange.of((event) => event.altKey), otherSelections,
@@ -341,6 +369,8 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
         ...defaultKeymap.filter((binding) => !unbound.has(binding.key ?? '')).map((binding) => binding.key === 'Escape' ? { ...binding, stopPropagation: true } : binding),
       ]),
       EditorView.domEventHandlers({
+        // What was redrawn without the focus (colours, a reload) may have moved the browser's caret: the editor's own is put back.
+        focus: (_, view) => { view.focus() },
         click: (event, view) => {
           const go = live.current.onSyncClick
           if (go && (event.metaKey || event.ctrlKey)) go(view.state.doc.lineAt(view.state.selection.main.from).number)

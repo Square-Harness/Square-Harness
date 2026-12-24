@@ -21,7 +21,7 @@ const EXTENSIONS: Record<string, Language> = {
 
 /** Longer texts stay plain: colouring them would make typing (or a streamed reply) lag. */
 export const MAX_COLOURED = 400_000
-// A dense array can fit the text limit yet produce tens of thousands of spans. Bound the markup too.
+// A dense array can fit the text limit yet produce tens of thousands of spans. Bound the markup of a page too.
 const MAX_MARKUP = 200_000
 
 // A map's own entries only: a name such as `constructor` must not find Object's.
@@ -56,7 +56,7 @@ type Spec = { rules: Rule[]; compiled?: RegExp }
 /** True when `sticky` matches right after the current token. */
 const next = (context: Context, sticky: RegExp) => { sticky.lastIndex = context.end; return sticky.test(context.text) }
 
-function run(text: string, spec: Spec): string {
+function run(text: string, spec: Spec, limit = MAX_MARKUP): string {
   // Several languages look back through indentation at each position.
   if (/[ \t]{512}/.test(text)) return escape(text)
   const re = spec.compiled ??= new RegExp(spec.rules.map((rule, index) => `(?<r${index}>${rule.re})`).join('|'), 'g')
@@ -73,7 +73,7 @@ function run(text: string, spec: Spec): string {
     const previous = context.previous
     context.previous = ''
     out += rule.render ? rule.render(match, context, previous) : span(rule.kind!, match[0])
-    if (out.length - context.end > MAX_MARKUP) return escape(text)
+    if (out.length - context.end > limit) return escape(text)
     last = context.end
   }
   return out + escape(text.slice(last))
@@ -416,7 +416,13 @@ export function colour(text: string, language: Language | null): string {
 /** A coloured piece of a text: its characters `from`–`to`, drawn with the class `tok-` + `kind`. */
 export type Token = { from: number; to: number; kind: string }
 
-/** The coloured pieces of a text, from its HTML as `colour` gives it: the same colours, for an editor that draws them itself. */
+/** The coloured pieces of a text, with the colours of `colour`, for an editor that draws those of the lines shown: the
+ * markup is not put in the page, so it is not bounded. */
+export function tokensIn(text: string, language: Language): Token[] {
+  return tokensOf(run(text, SPECS[language], Infinity))
+}
+
+/** The coloured pieces of a text, from its HTML as `colour` gives it. */
 export function tokensOf(html: string): Token[] {
   const tokens: Token[] = []
   let at = 0, open: { from: number; kind: string } | null = null
