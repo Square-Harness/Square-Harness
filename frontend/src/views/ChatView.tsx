@@ -44,7 +44,8 @@ import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { go, goStart, href, openFile, openResult, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
+import { ReplyFolder } from '../linkedFile'
+import { fileTabKey, go, goStart, href, openFile, openResult, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
 import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
@@ -990,7 +991,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <SkillShowcase key="below" paused={!!draft.trim()} />)}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
-    {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} />
+    {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={fileTabKey(route)} target={viewing} />
       // The notebook's place is kept while the conversation is read, so that nothing changes width when it arrives.
       : id && route.panel && window.matchMedia(NOTEBOOK_BESIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
         style={{ width: clampPanel(workPreferences().width ?? 500) }} /> : null}
@@ -1159,6 +1160,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
     const words = (user.content || '').replace(/\s+/g, ' ').trim()
     return `For your message “${words.length > 80 ? words.slice(0, 80) + '…' : words}”`
   }
+  const folderOf = (chain?: string, user?: TranscriptItem) => ((chain && users.get(chain)) || user)?.desktop_folder_revision || ''
   const officeByTurn = new Map<number, OfficeOutput[]>()
   for (const output of office || []) {
     if (output.message_index === undefined) continue
@@ -1207,7 +1209,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
                 call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
-            turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
+            turnChain={turn.user?.chain} folderOf={mode === 'free' ? (chain) => folderOf(chain, turn.user) : undefined} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
             hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
             onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend}
             openCard={open} returned={returned} onCard={onCard} />
@@ -1439,7 +1441,7 @@ function DesktopCommand({ chat, turn, call, result }: {
   </Collapse>)
 }
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers, openCard, returned, onCard }: {
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, folderOf, forMessage, reviewOffers, openCard, returned, onCard }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** The transcript index of the reply whose card of questions is open, if any, and what sends its answers. */
   openCard?: number; returned?: TranscriptItem; onCard?: (answers: CardAnswers) => Promise<string | null>
@@ -1447,6 +1449,8 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   onSend?: (text: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
   turnChain?: string; forMessage?: (chain: string) => string
+  /** The folder linked when a chain's message was sent (linkedFile.ts): where the links of its replies lead first. */
+  folderOf?: (chain?: string) => string
   /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
   reviewOffers?: Map<number, string[]>
 }) {
@@ -1584,7 +1588,8 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           {item.content && (() => {
             const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
               : <Markdown className={final ? 'answer' : 'interim'} fromEnd ticks={!!item.typo_rows} tickRows={item.typo_rows} onSendTicked={final && !item.discarded ? onSend : undefined}>{item.content}</Markdown>
-            return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
+            const drawn = <ReplyFolder.Provider value={folderOf?.(item.chain) ?? null}>{body}</ReplyFolder.Provider>
+            return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{drawn}</div> : drawn
           })()}
           {item.questions && (index === openCard && onCard && !item.discarded
             ? <QuestionCard key={cardDraft} draft={cardDraft} reply={index} questions={item.questions} returned={returned?.answers?.items} onSend={onCard} />
@@ -1932,7 +1937,7 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
           {steps.map((step, index) => step.type === 'call' ? (!step.thinking && !step.text ? null :
             <div key={index} className="step">
               <Thinking text={step.thinking} live={!step.text} />
-              {step.text && <StreamingMarkdown text={step.text} className="answer" />}
+              {step.text && <ReplyFolder.Provider value={mode === 'free' ? '' : null}><StreamingMarkdown text={step.text} className="answer" /></ReplyFolder.Provider>}
             </div>
           ) : step.type === 'code' ? (() => {
             const event = trace && presentation(step.code_event)

@@ -481,7 +481,8 @@ export const showFileQuote = (quote: FileQuote) =>
 /** Opens a quoted file to edit its quote, when the viewer does not show it already: the Reply bubble of the file then
  * brings the passage into view (no lines given: they would be selected in the editor, and become the passage). */
 export const openFileQuote = (quote: FileQuote) => {
-  if (parse(window.location.hash).viewer?.path !== quote.file) openViewer({ kind: 'file', path: quote.file })
+  const shown = parse(window.location.hash).viewer
+  if (shown?.kind !== 'file' || shown.path !== quote.file) openViewer({ kind: 'file', path: quote.file })
 }
 
 /** "name.tex, line 12", "name.tex, lines 12–14": where a quoted passage of a file is. */

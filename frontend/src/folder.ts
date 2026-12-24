@@ -7,18 +7,19 @@
 
 /** Why something stays closed. `note` says it in a sentence. */
 export interface FolderRefusal { path: string; refused: string; note: string }
-/** The folder an answer comes from. Give it back as `folder` and the answer is refused once another one is linked. */
-interface Answer { folder: string }
+/** The folder an answer comes from. Give it back as `folder` and the answer is refused once another one is linked.
+ * `folder_name` is for display. */
+interface Answer { folder: string; folder_name: string }
 export interface FolderEntry { path: string; kind: 'tree' | 'file'; ignored: boolean }
 /** `omitted` holds `ignore_rules` when Git's rules could not be read: `ignored` is then false everywhere. */
 export type FolderListing = Answer & { entries: FolderEntry[]; omitted: string[] } & Partial<FolderRefusal>
 /** `text` is the file as decoded, with its own line breaks, as for a file of the workspace. */
 export interface FolderText {
   path: string; name: string; kind: 'text' | 'markdown'; size: number
-  text: string; encoding: string; line_breaks: 'lf' | 'crlf' | 'cr' | 'mixed' | null; sha256: string
+  modified_at: string; text: string; encoding: string; line_breaks: 'lf' | 'crlf' | 'cr' | 'mixed' | null; sha256: string
 }
 /** An image or a PDF: its bytes come with readFolderBytes. */
-export interface FolderMedia { path: string; name: string; kind: 'image' | 'pdf'; size: number }
+export interface FolderMedia { path: string; name: string; kind: 'image' | 'pdf'; size: number; modified_at: string }
 export type FolderFile = Answer & (FolderText | FolderMedia | FolderRefusal)
 export type FolderBytes = Answer & ({ path: string; blob: Blob; sha256: string } | FolderRefusal)
 export type FolderState = 'modified' | 'new' | 'deleted' | 'ignored' | 'conflicted'
@@ -68,7 +69,7 @@ export async function readFolderBytes(path: string, folder?: string): Promise<Fo
   if (answer.refused) return answer
   const text = atob(data), bytes = new Uint8Array(text.length)
   for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i)
-  return { path: answer.path, sha256: answer.sha256, folder: answer.folder, blob: new Blob([bytes], { type }) }
+  return { path: answer.path, sha256: answer.sha256, folder: answer.folder, folder_name: answer.folder_name, blob: new Blob([bytes], { type }) }
 }
 
 /** One search box. A newer question, or stop(), drops whatever the last one still answers: its promise then gives
@@ -86,7 +87,7 @@ function folderQuery<T>(verb: 'find' | 'search') {
         // Each answer covers a short stretch of work: go on until there is something to show.
         if (cursor && !got.items.length) continue
         const following = { ...question, folder: got.folder, cursor }
-        return { items: got.items, skipped, omitted: got.omitted, folder: got.folder,
+        return { items: got.items, skipped, omitted: got.omitted, folder: got.folder, folder_name: got.folder_name,
           next: cursor ? () => mine === latest ? page(mine, following) : Promise.resolve(undefined) : null }
       }
     } catch (error) {

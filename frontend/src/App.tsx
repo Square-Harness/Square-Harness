@@ -15,7 +15,7 @@ import { MODES } from './modes'
 import { chatViewKey } from './pageMotion'
 import { usePanelHidden } from './panels'
 import { useListFolds } from './components/PanelResize'
-import { href, PAGE_MODES, useRoute, type Route } from './router'
+import { fileTabKey, href, PAGE_MODES, useRoute, type Route } from './router'
 import { setPageSection } from './panels'
 import { dismissFolderNotice, getState, setProjectFilter, useApp } from './store'
 import { CloseIcon } from './components/Icons'
@@ -32,7 +32,7 @@ import { StyleNew, StyleView } from './views/Style'
 
 function View({ route, actions, onMenu }: { route: Route; actions?: ReactNode; onMenu: () => void }) {
   if (route.mode === 'about') return <AboutView actions={actions} onMenu={onMenu} />
-  if (route.mode === 'file') return <FileView key={route.viewer && route.viewer.kind + route.viewer.path} target={route.viewer} />
+  if (route.mode === 'file') return <FileView key={fileTabKey(route)} target={route.viewer} />
   const info = MODES[route.mode]
   if (info.kind === 'proof') return route.id ? <ProofView key={route.id} id={route.id} tab={route.tab} /> : <ProofNew />
   if (info.kind === 'chat' || info.kind === 'free') {
@@ -146,7 +146,7 @@ export function App() {
         {pageChat || awaitingChats ? <div className="sheet paper" /> : route.id && ['prove', 'referee', 'literature', 'style', 'writeup'].includes(route.mode) ? (
           <div className="job-source-workspace">
             <View route={route} onMenu={openMenu} />
-            {route.viewer && <FilePanel key={route.viewer.kind + route.viewer.path} target={route.viewer} />}
+            {route.viewer && <FilePanel key={fileTabKey(route)} target={route.viewer} />}
           </div>
         ) : <View route={route} actions={actions} onMenu={openMenu} />}
       </main>

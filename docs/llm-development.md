@@ -4803,6 +4803,18 @@ Find and search stop after a page or a short slice of work and continue
 from `next_cursor`. A newer one replaces the last. `frontend/src/folder.ts`
 is the typed client and refuses every call on the web.
 
+In the viewer, a file of the linked folder is a target of kind `folder`,
+with the folder's revision (`router.ts`). `file` always means the
+workspace. `FileView` reads the first through `linkedFile.ts`, and its
+`path` is the tab's key (`linkedKey`), so a draft, note, quote or compile
+can never reach the workspace file of the same name. Keep it read-only and
+never replace its text without **Reload**: `compare` only sets the banner.
+A read with an old revision is refused; do not retry it without one.
+Images are `data:` addresses because the Content-Security-Policy allows no
+`blob:`. No Reply button there: a quote would carry private folder text
+into later prompts, sharing and memory. A reply's links use the
+revision saved with its message (`ReplyFolder`).
+
 Exercise both a linked and an unlinked chat. Check out-of-scope paths,
 stale links, changes between pages, distinct working, index and committed
 versions, and withdrawal during a provider retry. Check the actual model

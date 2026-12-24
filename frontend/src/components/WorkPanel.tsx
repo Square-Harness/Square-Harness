@@ -11,7 +11,7 @@ import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
 import { FilePanel, hasDraft, InNotebookTab } from '../views/FileView'
 import { ResultPanel } from './ResultPanel'
-import { FileIcon } from './Icons'
+import { FileIcon, FolderIcon } from './Icons'
 import { researchModeName } from '../outputs'
 import { useApp } from '../store'
 import { ProofView } from '../views/ProofView'
@@ -91,18 +91,20 @@ function FileName({ name }: { name: string }) {
 function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; tabKey: string; front: boolean; onOpen: () => void; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
   const { proofs, research } = useApp()
   const at = tabKey.indexOf(':'), kind = tabKey.slice(0, at), path = tabKey.slice(at + 1)
+  const linked = kind === 'folder' ? path.slice(path.indexOf(':') + 1) : ''
   const name = useMemo(() => {
+    if (linked) return linked.split('/').pop() || linked
     if (kind === 'file') return path.split('/').pop() || path
     if (kind === 'document') return 'Cited document'
     if (path.startsWith('changes:')) return 'Changes'
     const output = chatOutputs(chat, proofs || [], research || []).find((item) => item.id === path || item.aliases.includes(path))
     return output?.fileName || output?.name || 'Document'
-  }, [kind, path, chat, proofs, research])
+  }, [kind, path, linked, chat, proofs, research])
   return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}
     onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) onOpen() }}>
-    <span className="work-file-mark" aria-hidden="true"><FileIcon size={15} /></span>
+    <span className="work-file-mark" aria-hidden="true">{linked ? <FolderIcon size={15} /> : <FileIcon size={15} />}</span>
     <button type="button" role="tab" id={'work-tab-' + tabKey} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
-      className="work-page-name" title={kind === 'file' ? path : name} onKeyDown={onKey}><FileName name={name} /></button>
+      className="work-page-name" title={linked ? linked + ' · linked folder' : kind === 'file' ? path : name} onKeyDown={onKey}><FileName name={name} /></button>
     <button type="button" className="work-page-close" aria-label={`Close the ${name} tab`} title={`Close the ${name} tab`} onClick={onClose}>
       <CloseIcon size={13} /></button>
   </div>
@@ -137,7 +139,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const requested = selection?.tab === 'agents' || selection?.tab === 'outputs' ? 'contents' : selection?.tab
   const tab: FixedTab = requested && (tabs as string[]).includes(requested) ? requested as FixedTab : 'contents'
   // Skill pages and files open as closable tabs after the fixed ones, like a browser's. A file's tab is in front
-  // when the address names the file (file=, document=, result=), as the viewer's links always have.
+  // when the address names the file (file=, folder=, document=, result=), as the viewer's links always have.
   const fileKey = route.id === chat.id ? fileTabKey(route) : null
   const open = !!selection || !!fileKey
   // Open from its first drawing (it came with the conversation): no arrival movement. Closed once, it arrives as usual.

@@ -132,4 +132,6 @@ export type EditorProps = {
   margin?: boolean
   /** Lets the viewer read the text, its selection and its places, and scroll to them. */
   handle?: RefObject<EditorHandle | null>
+  /** The text can be selected and searched, not changed. */
+  readOnly?: boolean
 }

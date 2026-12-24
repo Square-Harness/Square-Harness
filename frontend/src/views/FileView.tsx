@@ -23,10 +23,12 @@ import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
 import { fileLines } from '../selections'
 import { useDraftQuotes } from '../quoteDrafts'
 import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
-import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, filesDeleted, href, leaveFile, openResult, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type ViewerTarget } from '../router'
+import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, fileTabKey, filesDeleted, href, leaveFile, openResult, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
+import { dataUrl, FolderBase, linkedChange, readLinkedFile } from '../linkedFile'
+import { readFolderFile } from '../folder'
 import { filePagesUrl } from '../api'
 
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
@@ -88,7 +90,7 @@ export function FileView({ target }: { target?: ViewerTarget }) {
   return <FileViewer target={target} />
 }
 
-/** A workspace file in the viewer beside a conversation. */
+/** A file of the workspace or of the linked folder in the viewer beside a conversation. */
 export function FilePanel({ target }: { target: ViewerTarget }) {
   const label = target.kind === 'document' ? 'Cited document' : 'File ' + target.path.split('/').pop()
   return <ViewerPanel label={label}><FileViewer target={target} onClose={closeFile} /></ViewerPanel>
@@ -131,6 +133,17 @@ function SidePanel({ label, children }: { label: string; children: ReactNode }) 
   </>
 }
 
+/** An image of the linked folder. */
+function BlobImage({ blob, name }: { blob: Blob; name: string }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    let active = true
+    dataUrl(blob).then((value) => { if (active) setUrl(value) }, () => { /* a blob in memory can always be read */ })
+    return () => { active = false }
+  }, [blob])
+  return url ? <img src={url} alt={name} /> : <Loading />
+}
+
 /** The viewer panel's header, for a file or a document: its name and facts, its tools (Edit, Save), then Download
  * and Close on the same line, so that the document below keeps the height. */
 export function ViewerHead({ name, title, meta, tools, download, downloadName, downloadTitle, onClose }: {
@@ -157,6 +170,7 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
  * text, coloured for TeX and code; an image as it is. Markdown and text files are edited in place: click in the
  * text, write, save (Ctrl/Cmd+S). A save is refused if the file changed since it was opened. While changes are
  * unsaved, whatever replaces the viewer (another file, the notebook, a link) asks first (router.leaveFile).
+ * A file of the linked folder (`target.kind` 'folder') is read-only, and changes on screen only with Reload.
  * `onClose` makes it the panel's content, with the notebook's header; without it, the page's. `writeup`: the file is a
  * write-up kept with its job (WriteupSource), named by `target.path`; `note`, what the switch that showed it says.
  */
@@ -178,8 +192,11 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // A kept tab can still hold an older PDF when switching from a verified build.
   const changedPdf = target.pdfSha && original?.kind === 'pdf' && original.sha256 !== target.pdfSha
   const file = snapshot || changedPdf ? null : original
-  const path = original?.path || target.path
-  const { kind, path: requestedPath } = target
+  // A file of the linked folder goes by its tab's key instead of its path: whatever is kept or asked by path (drafts,
+  // quotes, notes, a compile) never meets the file of the same name in the workspace.
+  const linked = target.kind === 'folder' ? target : null
+  const { kind } = target, requestedPath = linked ? fileTabKey({ viewer: linked })! : target.path
+  const path = original?.path || requestedPath
   const docId = kind === 'document' ? requestedPath : target.citation?.id
   const cited = kind === 'document' ? target.lines : target.citation?.lines
   const chat = useRouteValue(citationChat)
@@ -197,21 +214,32 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const textEditor = useRef<EditorHandle>(null)
   const pdfHandle = useRef<PdfHandle | null>(null)
   const [switching, setSwitching] = useState('')
-  const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(target.path))
+  const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(requestedPath))
   useEffect(() => {
-    if (inFront && switchNotes.has(target.path)) {
-      setNote(switchNotes.get(target.path))
-      switchNotes.delete(target.path)
+    if (inFront && switchNotes.has(requestedPath)) {
+      setNote(switchNotes.get(requestedPath))
+      switchNotes.delete(requestedPath)
     }
-  }, [target.path, inFront])
+  }, [requestedPath, inFront])
   useEffect(() => { if (shown) setNote(shown.note ? { text: shown.note } : undefined) }, [shown])
   // A write-up kept with its job: whether its copy in the folder holds an earlier version, and the copy under way.
   const [outdated, setOutdated] = useState(false)
   const copying = useRef<Promise<{ tex: string; compiled: boolean } | null> | null>(null)
   const copied = useRef(false)
 
+  // The linked folder: why what is shown is no longer the file on the disk (`apart`: this folder cannot be read now, for
+  // instance because another one is linked).
+  const [stale, setStale] = useState<{ text: string; apart?: boolean } | null>(null)
+  const read = (path = requestedPath) => linked ? readLinkedFile(linked).then(openable) : readFile(path)
+
   // An in-flight source lookup or a second citation in this file must preserve the reader's live draft.
   const showFile = useEffectEvent((value: ViewedFile) => {
+    // Asked for again at other lines: only Reload changes the text the reader has in front.
+    if (linked && original && original.sha256 !== value.sha256) {
+      setStale({ text: value.note || 'This file changed on disk.' }); setLines(target.lines)
+      return true
+    }
+    setStale(null)
     const kept = drafts.get(value.path)
     const current = dirty && original?.path === value.path ? { base: original, text: draft } : kept
     if (current && current.base.sha256 !== value.sha256 && current.text !== value.text) {
@@ -278,7 +306,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         return
       }
       if (!docId) {
-        const value = await readFile(requestedPath)
+        const value = await read()
         if (active) showFile(value)
         return
       }
@@ -317,7 +345,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       if (!panel) document.title = doc.title + ' · Square Harness'
     }
     setError(''); setLines(undefined)
-    load().catch((reason: Error) => { if (active) setError(reason.message) })
+    load().catch((reason: Error) => { if (active) { if (linked) setStale({ text: reason.message, apart: true }); else setError(reason.message) } })
     return () => { active = false }
   }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, target.pdfSha, panel, recheck, writeup?.job, writeup?.part, writeup?.updated])
 
@@ -336,12 +364,47 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   })
   useEffect(() => {
     const open = openPath()
-    if (!open) return
+    if (!open || linked) return
     if (writeup) { setRecheck((n) => n + 1); return }  // its copy may have come into the folder
     let active = true
     readFile(open).then((value) => { if (active) refreshFile(value) }, () => { /* a file that is gone stays as it is shown */ })
     return () => { active = false }
   }, [filesChanged])
+
+  // The linked folder announces nothing: the file is compared with the disk when the reader comes back to the window, to
+  // this tab or to this panel, and each time the conversation moves on (a command or a reply ends).
+  const moves = useTick(linked ? chat : null)
+  const shownFile = useRef(original)
+  shownFile.current = original
+  const comparing = useRef<'once' | 'again' | null>(null)
+  const compare = useEffectEvent(async () => {
+    if (!linked || document.visibilityState !== 'visible') return
+    if (!original) { if (stale) setRecheck((n) => n + 1); return }
+    if (comparing.current) { comparing.current = 'again'; return }
+    do {
+      comparing.current = 'once'
+      const shown = shownFile.current!
+      // A permission changed meanwhile refuses one answer: ask twice before saying anything.
+      const found = await linkedChange(linked, shown).catch(() => linkedChange(linked, shown))
+        .then((text) => text ? { text } : null, (reason: Error) => ({ text: reason.message, apart: true }))
+      if (shownFile.current === shown) setStale(found)
+    } while ((comparing.current as string) === 'again')
+    comparing.current = null
+  })
+  useEffect(() => { if (inFront) void compare() }, [inFront, moves])
+  useEffect(() => {
+    if (!linked || !inFront) return
+    const back = () => { void compare() }
+    window.addEventListener('focus', back)
+    document.addEventListener('visibilitychange', back)
+    view.current?.addEventListener('pointerenter', back)
+    const box = view.current
+    return () => {
+      window.removeEventListener('focus', back)
+      document.removeEventListener('visibilitychange', back)
+      box?.removeEventListener('pointerenter', back)
+    }
+  }, [requestedPath, inFront])
 
   useEffect(() => {
     if (!docId || !inFront) return
@@ -503,10 +566,11 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       // A LaTeX source that compiles: Save, like Ctrl+Enter, saves and compiles; elsewhere it only saves.
       if ((saves || command && event.key === 'Enter') && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
       else if (saves && file?.editable) { event.preventDefault(); void save() }
+      else if (saves && linked) event.preventDefault()  // nothing to save, and not the browser's "save the page"
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [save, compile, file?.editable, file?.compilable, inFront])
+  }, [save, compile, file?.editable, file?.compilable, inFront, kind])
   useEffect(() => { if (dirty) setSaved('') }, [dirty])
   // Unsaved changes: kept for a reopening, announced to whatever would replace the viewer.
   useEffect(() => {
@@ -527,7 +591,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null
       if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
       const route = parse(link.getAttribute('href') || '')
-      const same = route.viewer?.kind === kind && route.viewer.path === requestedPath
+      const same = fileTabKey(route) === fileTabKey({ viewer: target })
       if (same || inTab && route.id && route.id === parse(window.location.hash).id) return
       if (!leaveFile()) { event.preventDefault(); event.stopPropagation() }
     }
@@ -699,7 +763,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const quoteChat = useRouteValue(assistantChat)
   const { quotes: chatQuotes, editing: chatEditing, setQuotes, setEditing: setQuoteEditing } = useDraftQuotes(quoteChat ?? null)
   const jupyter = isJupyter(file)
-  const quotable = quoteChat != null && !snapshot && (file?.kind === 'text' && (!jupyter || editing) || file?.kind === 'markdown' && editing)
+  // Not from the linked folder: what comes from it stays out of later prompts, shares and memory, and a quoted passage
+  // would enter them all with the message.
+  const quotable = quoteChat != null && !snapshot && !linked && (file?.kind === 'text' && (!jupyter || editing) || file?.kind === 'markdown' && editing)
   const fileQuotes = useMemo(() => chatQuotes.filter((quote): quote is FileQuote => isFileQuote(quote) && quote.file === path), [chatQuotes, path])
   const editingHere = quotable && chatEditing && fileQuotes.includes(chatEditing as FileQuote) ? chatEditing : null
   const quoteSource = useMemo(() => fileSource(path, textEditor), [path])
@@ -821,13 +887,21 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const reload = () => {
     setError('')
     drafts.delete(path)
-    readFile(path).then((value) => {
-      setFile(value); setDraft(value.text ?? ''); setSaved('')
+    read(path).then((value) => {
+      setFile(value); setDraft(value.text ?? ''); setSaved(''); setStale(null)
       if (docId) setRecheck((n) => n + 1)
-    }, (reason: Error) => setError(reason.message))
+    }, (reason: Error) => linked ? setStale({ text: reason.message, apart: true }) : setError(reason.message))
   }
-  const name = file?.name || snapshot?.title || (kind === 'document' ? 'Cited document' : path.split('/').pop() || 'File')
-  const folder = !snapshot && !writeup && path.includes('/') ? displayPath(path.slice(0, path.lastIndexOf('/'))) : ''
+  /** The same path in the folder linked now, in a tab of its own. */
+  const openInCurrent = () => {
+    const from = window.location.hash
+    readFolderFile(linked!.path).then((value) => {
+      if (value.folder === linked!.folder) reload()
+      else if (window.location.hash === from) openViewer({ kind: 'folder', path: linked!.path, folder: value.folder, lines: linked!.lines })
+    }, (reason: Error) => setStale({ text: reason.message, apart: true }))
+  }
+  const name = file?.name || snapshot?.title || (kind === 'document' ? 'Cited document' : target.path.split('/').pop() || 'File')
+  const folder = linked ? ['Linked folder ' + (original?.folderName || ''), folderOf(linked.path)].filter(Boolean).join(' · ') : !snapshot && !writeup && path.includes('/') ? displayPath(path.slice(0, path.lastIndexOf('/'))) : ''
   const lineLabel = lines && (lines.start === lines.end ? 'Line ' + lines.start : `Lines ${lines.start}–${lines.end}`)
   // The source's draft parked by the switch to this PDF: said here, since nothing else on screen shows it.
   const parked = file?.kind === 'pdf' && file.pair && drafts.has(file.pair) ? file.pair.split('/').pop() : ''
@@ -835,10 +909,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const kept = writeup && (file?.kind === 'pdf' ? 'Write-up · not in your folder'
     : outdated ? 'Write-up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
     : 'Write-up · not in your folder yet: Save, Compile or Reply copies it there')
-  const download = !file ? undefined : !writeup ? fileDownloadUrl(path, file.kind === 'pdf' ? file.sha256 : undefined)
+  const download = !file || linked ? undefined : !writeup ? fileDownloadUrl(path, file.kind === 'pdf' ? file.sha256 : undefined)
     : file.kind === 'pdf' ? writeup.pdfDownload || writeup.pdfUrl : writeup.texUrl
-  const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + ' · ' : '')
-    + (kept ? `${kept} · written ${ago(writeup.updated)}` : file ? `${bytes(file.size)} · modified ${ago(file.updated_at)}` : '')
+  const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + (linked && !file?.updated_at ? '' : ' · ') : '')
+    + (kept ? `${kept} · written ${ago(writeup.updated)}` : file && file.updated_at ? `${bytes(file.size)} · modified ${ago(file.updated_at)}` : '')
     + (lineLabel ? ' · ' + lineLabel : '')
     + (parked ? ` · Unsaved changes in ${parked}` : '')
     + (file?.encoding && file.encoding !== 'utf-8' ? ` · ${file.encoding}` : '')
@@ -850,23 +924,24 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // alone). On the rendering, a block double-clicked is edited in place: Save writes the notes and shows it again.
   const markdownMode = file?.kind === 'markdown' && (editing
     ? <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={saving} onClick={() => void saveAndView()}
-        title="Save and go back to the rendered notes">{dirty ? 'Save and view' : 'View'}</button>
+        title={linked ? 'Go back to the rendered notes' : 'Save and go back to the rendered notes'}>{dirty ? 'Save and view' : 'View'}</button>
     : <>
       {(cell || dirty) && <button type="button" className="btn btn-primary btn-small file-view-mode" disabled={!dirty || saving}
         onClick={() => void Promise.resolve(save()).then((ok) => { if (ok) setCell(null) })} title={'Save the notes' + (saveKeys && ` (${saveKeys})`)}>Save</button>}
       <button type="button" className="btn btn-quiet btn-small file-view-mode"
         onClick={() => { if (cell) setCaret({ line: cell.caret ?? cell.start }); setCell(null); setEditing(true) }}
-        title="Edit the whole source (double-click a block to edit it alone)">Edit</button>
+        title={linked ? 'Show the source of these notes' : 'Edit the whole source (double-click a block to edit it alone)'}>{linked ? 'Source' : 'Edit'}</button>
     </>)
   // A notebook: Edit opens its JSON in the editor, View draws its cells again (unsaved changes drawn too).
   const notebookMode = jupyter && <button type="button" className="btn btn-quiet btn-small file-view-mode" onClick={() => setEditing(!editing)}
-    title={editing ? 'Show the notebook as cells' : 'Edit the notebook\'s text (its JSON)'}>{editing ? 'View' : 'Edit'}</button>
+    title={editing ? 'Show the notebook as cells' : linked ? 'Show the notebook\'s text (its JSON)' : 'Edit the notebook\'s text (its JSON)'}>{editing ? 'View' : linked ? 'Source' : 'Edit'}</button>
+  const readOnly = linked && <span className="file-view-readonly" title="Square shows the files of the linked folder without changing them. Edit this one in your own editor, or ask the Assistant.">Read-only</span>
   const saveButton = file?.editable && file.kind !== 'markdown' && <button type="button" className="btn btn-primary btn-small"
     disabled={!dirty || saving} onClick={() => void save()} title={saveTitle}>Save</button>
   const actions = <>
     {workingFile}
     {copyText}
-    {file && <a className="btn btn-quiet btn-small" href={download} download={file.name}
+    {file && download && <a className="btn btn-quiet btn-small" href={download} download={file.name}
       title={dirty ? (writeup ? 'Download the write-up as it was written, without your changes' : 'Download the file as last saved; save first to include your changes') : 'Download this file'}>
       <DownloadIcon size={14} /> Download</a>}
     {compileButton}
@@ -880,9 +955,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   </>
   return (
     <>
-      {panel && <ViewerHead name={name} title={snapshot?.title || displayPath(path)} onClose={onClose!}
+      {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · linked folder ${original?.folderName || ''}` : displayPath(path))} onClose={onClose!}
         meta={<>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}<span className="sr-only" role="status">{state}</span></>}
         tools={<>
+          {readOnly}
           {workingFile}
           {copyText}
           {compileButton}
@@ -914,11 +990,13 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
           <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
-        {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && <Loading />}
+        {stale && <p className="warning-note" role="alert">{stale.text}{' '}
+          <button type="button" className="btn btn-small" onClick={stale.apart ? openInCurrent : reload}>{stale.apart ? 'Open it in the folder linked now' : 'Reload'}</button></p>}
+        {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && !stale && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
-        {file?.kind === 'pdf' && <PdfView {...(writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256, size: file.size })} name={file.name} version={file.updated_at} place={target.place}
+        {file?.kind === 'pdf' && <PdfView {...(file.blob ? { blob: file.blob } : writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256, size: file.size })} name={file.name} version={file.updated_at} place={target.place}
           handle={file.pair ? pdfHandle : undefined} onSource={file.pair ? (point) => void toSource(point) : undefined} />}
-        {file?.kind === 'image' && <div className="file-view-image"><img src={fileRawUrl(path)} alt={file.name} /></div>}
+        {file?.kind === 'image' && <div className="file-view-image">{file.blob ? <BlobImage blob={file.blob} name={file.name} /> : <img src={fileRawUrl(path)} alt={file.name} />}</div>}
         {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}
           key={file.path + ':' + file.updated_at} preview={file.office} pagesUrl={filePagesUrl(path) + '&v=' + encodeURIComponent(file.updated_at)} warnings={file.note ? [file.note] : undefined}
           load={async page => {
@@ -927,15 +1005,15 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
             return result.office
           }} />}
         {file?.kind === 'markdown' && (editing
-          ? <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret}
+          ? <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret} readOnly={!!linked}
               overlay={quoteMargin} margin={!!quoteMargin} />
-          : <NotesDocument text={draft} linkBase={folderOf(file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
+          : <FolderBase.Provider value={linked?.folder ?? null}><NotesDocument text={draft} linkBase={folderOf(linked?.path ?? file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={linked ? undefined : tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
               onCellText={editCell} onCellClose={leaveCell}
               onAsk={notesPath ? ask : undefined} asked={asked}
-              onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
-        {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} linkBase={folderOf(file.path)} />
-          : <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines}
+              onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} /></FolderBase.Provider>)}
+        {file?.kind === 'text' && (jupyter && !editing ? <FolderBase.Provider value={linked?.folder ?? null}><NotebookDocument text={draft} linkBase={folderOf(linked?.path ?? file.path)} /></FolderBase.Provider>
+          : <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines} readOnly={!!linked}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}

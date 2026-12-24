@@ -486,7 +486,7 @@ class Changes:
                 result = self._browse(chat, scope, request, panel=True)
             else:
                 result = self.folder.answer(chat, scope, request, self._journal(chat, scope))
-            return dict(result, folder=scope['revision'])
+            return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name)
         if verb == 'browse':
             return self._browse(chat, scope, request)
         if verb == 'list':

@@ -335,7 +335,7 @@ function insertUnit(view: EditorView) {
 
 const unbound = new Set(['Mod-Enter'])  // saves and compiles (FileView)
 
-export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle }: EditorProps) {
+export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false }: EditorProps) {
   const box = useRef<HTMLDivElement>(null)
   const [parts] = useState(() => {
     const over = document.createElement('div')
@@ -350,7 +350,7 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   const [count, setCount] = useState(() => value.split(/\r\n?|\n/).length)
   const [editor, setEditor] = useState<EditorHandle>()
 
-  const namedAs = (name: string) => [colours(name), pairsOf(name), EditorView.contentAttributes.of({ 'aria-label': `Edit ${name}` })]
+  const namedAs = (name: string) => [colours(name), pairsOf(name), EditorView.contentAttributes.of({ 'aria-label': readOnly ? name : `Edit ${name}`, ...(readOnly && { 'aria-readonly': 'true' }) }), EditorState.readOnly.of(readOnly)]
   useLayoutEffect(() => {
     const listeners = new Set<() => void>()
     let pressed: EditorSelection | null = null  // the selection when the pointer went down
@@ -362,7 +362,7 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
       EditorState.allowMultipleSelections.of(true), EditorView.clickAddsSelectionRange.of((event) => event.altKey), otherSelections,
       keymap.of([
         // Escape, then Tab, leaves the editor (CodeMirror's own rule).
-        { key: 'Tab', run: (view) => { fileUnit(view); return view.state.selection.main.empty ? insertUnit(view) : indentMore(view) },
+        { key: 'Tab', run: (view) => { if (view.state.readOnly) return false; fileUnit(view); return view.state.selection.main.empty ? insertUnit(view) : indentMore(view) },
           shift: (view) => { fileUnit(view); return indentLess(view) } },
         { key: 'Enter', run: (view) => { fileUnit(view); return insertNewlineAndIndent(view) }, shift: insertNewlineAndIndent },
         ...searchKeys, ...closeBracketsKeymap, ...historyKeymap,
@@ -415,7 +415,7 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   }, [value])
   const start = lines?.start ?? 0, end = lines?.end ?? 0
   useLayoutEffect(() => { view.current?.dispatch({ effects: setMarks.of({ start, end, errors: errorLines }) }) }, [start, end, errorLines])
-  useLayoutEffect(() => { view.current?.dispatch({ effects: named.reconfigure(namedAs(name)) }) }, [name])
+  useLayoutEffect(() => { view.current?.dispatch({ effects: named.reconfigure(namedAs(name)) }) }, [name, readOnly])
   useEffect(() => {
     let wanted = true
     const load = GRAMMARS[languageOf(name) ?? '']

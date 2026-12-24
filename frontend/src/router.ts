@@ -4,6 +4,7 @@
 import { setRise } from './pageMotion'
 import { useKeptStore } from './keptTabs'
 import { rememberWorkPanel, workPreferences } from './panels'
+import { hasFolder } from './folder'
 
 export type Mode = 'free' | 'prove' | 'critic' | 'explore' | 'literature' | 'referee' | 'writeup' | 'style'
 export const MODE_ORDER: Mode[] = ['free', 'prove', 'critic', 'explore', 'literature', 'referee', 'writeup', 'style']
@@ -14,15 +15,20 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 export const WORK_TABS = ['contents', 'agents', 'outputs', 'record', 'plan', 'page'] as const
 export type WorkTab = typeof WORK_TABS[number]
 export type WorkSelection = { tab: WorkTab; selected: string | null }
-/** A file open as a notebook tab: a workspace file or cited document (the viewer), or a document an agent
- * produced (a result). The tab in front is the one the address names (file=, document=, result=). */
+/** The key of a file of the linked folder: the folder's revision, then the file's path there. */
+export const linkedKey = (folder: string, path: string) => `folder:${folder}:${path}`
+/** A file open as a notebook tab: a workspace file, a file of the linked folder or a cited document (the viewer), or a
+ * document an agent produced (a result). The tab in front is the one the address names (file=, folder=, document=, result=). */
 export const fileTabKey = (route: Pick<Route, 'viewer' | 'result'>) =>
-  route.viewer ? route.viewer.kind + ':' + route.viewer.path : route.result ? 'result:' + route.result : null
+  route.viewer?.kind === 'folder' ? linkedKey(route.viewer.folder!, route.viewer.path)
+    : route.viewer ? route.viewer.kind + ':' + route.viewer.path : route.result ? 'result:' + route.result : null
 /** `target`: the place the tab showed when it was last in front (its lines, its PDF place), so that coming back to it
  * changes nothing in it. */
 export function openFileTab(key: string, target?: ViewerTarget) {
   const at = key.indexOf(':'), kind = key.slice(0, at), path = key.slice(at + 1)
   if (kind === 'result') openResult(path)
+  else if (kind === 'folder') openViewer(target && fileTabKey({ viewer: target }) === key ? target
+    : { kind, folder: path.slice(0, path.indexOf(':')), path: path.slice(path.indexOf(':') + 1) })
   else if (kind === 'file' || kind === 'document') openViewer(target?.kind === kind && target.path === path ? target : { kind, path })
 }
 
@@ -40,7 +46,8 @@ export type DocumentPassage = { id: string; lines: LineRange }
 /** A place in a PDF: a SyncTeX box (page, then PDF points from the page's top left: the point's height and the box
  * [left, top, width, height]), or an estimate as a fraction of the whole document. */
 export type PdfPlace = { page: number; y: number; box?: [number, number, number, number] } | { fraction: number }
-export type ViewerTarget = { kind: 'file' | 'document'; path: string; lines?: LineRange; citation?: DocumentPassage; place?: PdfPlace; pdfSha?: string }
+/** 'file' is a file of the workspace, never of the linked folder ('folder': `folder` is the revision it was opened from). */
+export type ViewerTarget = { kind: 'file' | 'document' | 'folder'; path: string; folder?: string; lines?: LineRange; citation?: DocumentPassage; place?: PdfPlace; pdfSha?: string }
 /** `project`: a project's page, the start page of a new conversation in that project (#/free?project=<id>). */
 export type Route = { mode: Mode | 'about' | 'file'; id: string | null; tab: string | null; from: string | null; panel?: WorkSelection; viewer?: ViewerTarget; result?: string; project?: string }
 
@@ -84,11 +91,14 @@ function placeParam(place: PdfPlace) {
   return 'fraction' in place ? 'f' + place.fraction.toFixed(4) : [place.page, place.y, ...(place.box || [])].map(round).join(':')
 }
 
-function readViewer(params: URLSearchParams, fileKey: string): ViewerTarget | undefined {
+/** `linked`: a conversation of the desktop app, whose linked folder can be read. Elsewhere that address names nothing. */
+function readViewer(params: URLSearchParams, fileKey: string, linked = false): ViewerTarget | undefined {
   const document = params.get('document')
+  const inFolder = params.get('folder'), folder = params.get('root')
   const file = params.get(fileKey)
   const target: ViewerTarget | undefined = document && DOCUMENT_ID.test(document)
-    ? { kind: 'document', path: document } : file ? { kind: 'file', path: file } : undefined
+    ? { kind: 'document', path: document } : linked && inFolder && folder && !folder.includes(':')
+    ? { kind: 'folder', path: inFolder, folder } : file ? { kind: 'file', path: file } : undefined
   if (!target) return
   const range = readLines(params.get('lines'))
   if (range) target.lines = range
@@ -105,7 +115,8 @@ function readViewer(params: URLSearchParams, fileKey: string): ViewerTarget | un
 }
 
 function setViewer(params: URLSearchParams, target: ViewerTarget, fileKey: string) {
-  params.set(target.kind === 'document' ? 'document' : fileKey, target.path)
+  params.set(target.kind === 'file' ? fileKey : target.kind, target.path)
+  if (target.kind === 'folder') params.set('root', target.folder!)
   if (target.lines) params.set('lines', lineParam(target.lines))
   if (target.kind === 'file' && target.citation) params.set('cite', target.citation.id + ':' + lineParam(target.citation.lines))
   if (target.kind === 'file' && target.place) params.set('at', placeParam(target.place))
@@ -137,7 +148,7 @@ export function parse(hash: string): Route {
   const selected = params.get('selected')
   const panel = id && CHAT_MODES.includes(mode) && panelTab
     ? { tab: panelTab, selected: selected && selected.length <= 400 ? selected : null } : undefined
-  const viewer = readViewer(params, 'file')
+  const viewer = readViewer(params, 'file', mode === 'free' && !!id && hasFolder())
   const result = id && CHAT_MODES.includes(mode) && (!viewer || viewer.lines) ? params.get('result') || undefined : undefined
   const asked = params.get('project')
   const project = mode === 'free' && !id && asked && UUID.test(asked) ? asked : undefined
@@ -271,7 +282,7 @@ export function openViewer(target: ViewerTarget, { replace = false, keep = false
     if (target.lines) window.dispatchEvent(new Event(REVEAL_LINES))
     return
   }
-  if (!keep && route.viewer && (route.viewer.kind !== target.kind || route.viewer.path !== target.path) && !leaveViewer()) return
+  if (!keep && route.viewer && fileTabKey(route) !== fileTabKey({ viewer: target }) && !leaveViewer()) return
   if (replace) {
     window.history.replaceState(null, '', url)
     window.dispatchEvent(new HashChangeEvent('hashchange'))

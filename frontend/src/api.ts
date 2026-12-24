@@ -799,6 +799,8 @@ export type TranscriptItem = AgentOrigin & {
   chain?: string
   /** The live task this saved Assistant step replaces. A chain can contain several steps. */
   stream_task?: string
+  /** Desktop app, on a user's message: the revision of the folder linked when it was sent (linkedFile.ts). */
+  desktop_folder_revision?: string | null
   /** A message sent while another reply of the conversation was being written. */
   during_step?: boolean
   /** A tool item that brought a run's end to its chain (a work update): the run's id. */
@@ -974,6 +976,8 @@ export type DocumentCitation = Pick<CitedDocument, 'id' | 'title'> & {
 export const REFRESH_CITATIONS = 'square-refresh-citations'
 export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
   size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
+  /** A file of the linked folder (linkedFile.ts): the folder's name, and the bytes of an image or a PDF. */
+  folderName?: string; blob?: Blob
   /** Source and PDF linked by a recorded build. A name match alone is offered separately. */
   pair?: string
   existing_pdf?: string

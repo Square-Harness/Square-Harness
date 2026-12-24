@@ -55,7 +55,7 @@ function bar(view: EditorView): Panel {
   const group = (...children: HTMLElement[]) => { const row = document.createElement('div'); row.append(...children); return row }
   dom.append(
     group(find, exact, word, count, button('↑', 'Previous match', () => findPrevious(view)), button('↓', 'Next match', () => findNext(view))),
-    group(replace, button('Replace', 'Replace', () => replaceNext(view)), button('Replace all', 'Replace all', () => replaceAll(view)),
+    group(...view.state.readOnly ? [] : [replace, button('Replace', 'Replace', () => replaceNext(view)), button('Replace all', 'Replace all', () => replaceAll(view))],
       button('×', 'Close', () => closeSearchPanel(view))))
 
   let origin = view.state.selection.main.from  // where typing in Find searches from

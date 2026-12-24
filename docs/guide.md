@@ -876,6 +876,16 @@ new message to request work there. Queued and paused messages cannot run
 commands in the new folder, even after a restart. Deleting a conversation
 removes its link and leaves the checkout in place.
 
+**Reading the linked folder.** Click a file link in a reply to open that
+file beside the chat. A reply's link leads to the linked folder when the
+file is there, and to the Square workspace otherwise. The line under the
+file's name and the folder icon on its tab tell you which one you see.
+Images of the linked folder appear in the replies that show them. These
+files are read-only in Square: edit them in your own editor or ask the
+Assistant. If the file changes on disk, the page keeps what you were
+reading and offers **Reload**. If you link another folder, tabs opened
+from the previous one say so and never show the new folder's file instead.
+
 **Plans, progress and reviews.** In ordinary Desktop chats, the Assistant
 can show a plan, update a checklist or group review findings on any topic.
 You can ask for a card without linking a folder and refer to its steps

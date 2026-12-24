@@ -49,10 +49,12 @@ function pdfjs() {
  * the reader scrolls; then the point a third of the way down the panel. If pdf.js cannot open the file, the
  * browser's own viewer shows it instead.
  */
-export function PdfView({ path, sha256, size, url, name, version, place, onSource, handle, onFailure }: {
+export function PdfView({ path, sha256, size, url, blob, name, version, place, onSource, handle, onFailure }: {
   /** A workspace file (with its size in bytes), or `url`: a PDF the harness serves (a job's result, an uploaded or
    * converted file). */
-  path?: string; sha256?: string; size?: number; url?: string; name: string; version: string; place?: PdfPlace
+  path?: string; sha256?: string; size?: number; url?: string
+  /** Or the PDF itself: a file of the linked folder, which no address serves. */
+  blob?: Blob; name: string; version: string; place?: PdfPlace
   onSource?: (point: PdfPoint) => void; handle?: RefObject<PdfHandle | null>
   /** Converted documents have a structured preview instead of retrying the same conversion in an iframe. */
   onFailure?: (message: string) => void
@@ -120,8 +122,8 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
         const first = (await pdf.getPage(1)).getViewport({ scale: 1 })
         for (let n = 1; n <= pdf.numPages; n++) measured.push({ width: first.width, height: first.height })
       } else {
-        const response = await apiFetch(source, { signal: controller.signal })
-        if (!response.ok) throw await refused(response)
+        const response = blob ?? await apiFetch(source, { signal: controller.signal })
+        if ('ok' in response && !response.ok) throw await refused(response)
         const bytes = new Uint8Array(await response.arrayBuffer())
         if (controller.signal.aborted) return
         task = lib.getDocument({ data: bytes, useWasm: false, wasmUrl: DECODERS })
@@ -138,7 +140,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       }
     })().catch(fail)
     return () => { controller.abort(); void task?.destroy() }
-  }, [source, version, onFailure, path, size])
+  }, [source, version, onFailure, path, size, blob])
 
   // The panel's width, for the fit-to-width scale.
   useLayoutEffect(() => {
@@ -409,6 +411,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
   }
 
   if (failed instanceof ApiError && failed.status === 409) return <ErrorNote>{failed.message}</ErrorNote>
+  if (failed && blob) return <ErrorNote>{`pdf.js could not show this PDF (${failed.message}).`}</ErrorNote>
   if (failed) return <>
     <ErrorNote>{`pdf.js could not show this PDF (${failed.message}): the browser's viewer shows it instead, without the switch to the source at the same place.`}</ErrorNote>
     <iframe className="file-view-frame" title={name} src={source + PDF_FIT} />

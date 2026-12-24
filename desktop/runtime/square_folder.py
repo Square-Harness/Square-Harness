@@ -7,6 +7,7 @@ The page asks through `squareFolder` in command_bridge.js, which signs these ver
 as everywhere apply (square_files.py). A file that stays closed is an answer that says why, not a failure.
 """
 from base64 import b64encode
+from datetime import datetime, timezone
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -57,6 +58,13 @@ def _text(request, key):
     if not isinstance(value, str):
         raise FilesError('invalid')
     return value
+
+
+def _date(ns):
+    try:
+        return datetime.fromtimestamp(ns / 1e9, timezone.utc).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return ''  # A date no calendar holds. The file opens all the same.
 
 
 def _sha(data):
@@ -133,8 +141,9 @@ class Folder:
         try:
             if kind in ('image', 'pdf'):  # its bytes come with `raw`
                 with journal.files._open(path, directory=False) as fd:
-                    return dict(head, size=os.fstat(fd).st_size)
-            data, _ = journal.files.read_bytes(path, MAX_BYTES)
+                    info = os.fstat(fd)
+                    return dict(head, size=info.st_size, modified_at=_date(info.st_mtime_ns))
+            data, version = journal.files.read_bytes(path, MAX_BYTES)
         except FilesError as error:
             if error.code not in OF_FILE:
                 raise
@@ -143,8 +152,8 @@ class Folder:
             text, encoding = decode_text(data, head['name'])
         except (ValueError, LookupError):
             return refusal(path, 'binary' if b'\0' in data else 'encoding')
-        return dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), text=text,
-                    encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data))
+        return dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), modified_at=_date(version[4]),
+                    text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data))
 
     def _raw(self, journal, request):
         path = _text(request, 'path')
