@@ -6,7 +6,7 @@
 
 import { createContext } from 'react'
 import { api, type ViewedFile } from './api'
-import { hasFolder, readFolderBytes, readFolderFile } from './folder'
+import { hasFolder, readFolderBytes, readFolderFile, type FolderFile } from './folder'
 import { linkedKey, type ViewerTarget } from './router'
 
 /** The reply being drawn: the revision of the folder linked when its message was sent, '' when unknown (a reply being
@@ -25,40 +25,56 @@ export async function readLinkedFile({ path, folder }: ViewerTarget): Promise<Vi
   const value = await readFolderFile(path, folder)
   const file = { path: linkedKey(folder!, path), name: path.split('/').pop()!, folderName: value.folder_name }
   const closed = (note: string): ViewedFile => ({ ...file, kind: 'unsupported', size: 0, updated_at: '', note })
-  if ('refused' in value) return closed(value.note)
+  if ('refused' in value) return { ...closed(value.note), gone: value.refused === 'missing' }
   const facts = { ...file, size: value.size, updated_at: value.modified_at }
   if ('text' in value) return { ...facts, kind: value.kind, text: value.text, encoding: value.encoding, sha256: value.sha256,
-    editable: !value.fixed, ...(value.fixed && { note: value.fixed }) }
+    line_breaks: value.line_breaks, editable: !value.fixed, ...(value.fixed && { note: value.fixed }) }
   const bytes = await readFolderBytes(path, folder)
   return 'refused' in bytes ? closed(bytes.note) : { ...facts, kind: value.kind, blob: bytes.blob, sha256: bytes.sha256 }
 }
 
-/** Why a file is no longer as it is shown. `disk`: the file as it is now; `apart`: its folder cannot be read now, for
- * instance because another one is linked; `again`: it changed once more since the reader was told. */
-export type LinkedChange = { text: string; disk?: ViewedFile; apart?: boolean; again?: boolean }
+/** Why a file is no longer as it is shown. `disk`: the file as it is now; `gone`: there is none any more; `again`: it
+ * changed once more since the reader was told; `apart`: its folder cannot be read now. `left`: because the conversation is
+ * not linked to it any more. `there`: the folder linked now, when it has a file at this path too. */
+export type LinkedChange = { text: string; disk?: ViewedFile; gone?: boolean; again?: boolean; apart?: boolean; left?: boolean; there?: string }
+export const sameChange = (a: LinkedChange | null, b: LinkedChange | null) => !!a && !!b && a.text === b.text && a.there === b.there
+  && a.left === b.left && a.gone === b.gone && a.disk?.sha256 === b.disk?.sha256
+
+/** An excluded name is refused whether or not there is such a file. */
+const has = (value: FolderFile) => !('refused' in value) || value.refused !== 'missing' && value.refused !== 'denied'
+/** The folder linked now, null for none, undefined when that could not be asked. */
+const inFolderNow = (path: string) => readFolderFile(path).catch((why: { unlinked?: boolean }) => why.unlinked ? null : undefined)
+
+/** Reading a file of a linked folder failed for `reason`: what to say of it. */
+export async function unreadable({ path, folder }: ViewerTarget, reason: Error): Promise<LinkedChange> {
+  const now = await inFolderNow(path)
+  if (now === undefined || now?.folder === folder) return { text: reason.message, apart: true }
+  return { text: now ? 'This conversation is now linked to another folder.' : 'The folder of this file is no longer linked to this conversation.',
+    apart: true, left: true, there: now && has(now) ? now.folder : undefined }
+}
 /** Null while `shown` is the file on the disk. The bytes of an image or a PDF are read again only when its date or its
  * size changed. */
 export async function linkedChange({ path, folder }: ViewerTarget, shown: ViewedFile): Promise<LinkedChange | null> {
   const value = await readFolderFile(path, folder)
-  if ('refused' in value) return value.note === shown.note ? null : { text: value.note }
+  if ('refused' in value) return value.note === shown.note ? null : { text: value.note, gone: value.refused === 'missing' }
   if ('text' in value ? value.sha256 === shown.sha256 : value.size === shown.size && value.modified_at === shown.updated_at) return null
   const disk = await readLinkedFile({ kind: 'folder', path, folder })
   return disk.sha256 === shown.sha256 ? null : { text: disk.sha256 ? 'This file changed on disk.' : disk.note!, disk }
 }
 
 /** Where a link of a reply leads: the linked folder when it has the file, since the Assistant works there; otherwise the
- * workspace. `folder`: the reply's own (ReplyFolder). A folder linked since is never read in its place. */
-export async function linkedTarget(path: string, folder: string): Promise<ViewerTarget> {
-  const workspace: ViewerTarget = { kind: 'file', path }
+ * workspace. `folder`: the reply's own (ReplyFolder). A folder linked since is never read in its place. `note`: the file
+ * opened is not the one the reply was about. */
+export async function linkedTarget(path: string, folder: string): Promise<{ target: ViewerTarget; note?: string }> {
+  const workspace: ViewerTarget = { kind: 'file', path }, linked = (folder: string) => ({ target: { kind: 'folder' as const, path, folder } })
   const found = await readFolderFile(path, folder || undefined).catch(() => null)
-  const refused = found && 'refused' in found ? found.refused : ''
-  // An excluded name is refused whether or not there is such a file.
-  if (found && refused !== 'missing' && refused !== 'denied') return { kind: 'folder', path, folder: found.folder }
-  if (await api.viewFile(path).then(() => true, () => false)) return workspace
-  if (refused === 'denied') return { kind: 'folder', path, folder: found!.folder }
+  if (found && has(found)) return linked(found.folder)
+  const now = !found && folder ? await inFolderNow(path) : undefined, left = now !== undefined && now?.folder !== folder
+  if (await api.viewFile(path).then(() => true, () => false)) return { target: workspace,
+    ...(left && { note: `This reply was about ${path.split('/').pop()} in a folder that is no longer linked. This is the workspace file.` }) }
+  if (found && 'refused' in found && found.refused === 'denied') return linked(found.folder)
   // The reply's folder is no longer the one linked: the viewer says so.
-  if (!found && folder && await readFolderFile(path).then(() => true, () => false)) return { kind: 'folder', path, folder }
-  return workspace
+  return now ? linked(folder) : { target: workspace }
 }
 
 /** An image for the page. As data: the page's Content-Security-Policy allows no blob: image. */

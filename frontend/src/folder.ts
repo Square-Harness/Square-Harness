@@ -11,8 +11,8 @@ import type { DiffRow } from './api'
 /** Why something stays closed. `note` says it in a sentence. */
 export interface FolderRefusal { path: string; refused: string; note: string }
 /** The folder an answer comes from. Give it back as `folder` and the answer is refused once another one is linked.
- * `folder_name` is for display. */
-interface Answer { folder: string; folder_name: string }
+ * `folder_name` is for display. `earlier`: the other revisions this same folder had in this conversation. */
+interface Answer { folder: string; folder_name: string; earlier?: string[] }
 /** `generated`: build output or dependencies, or in them. Shown and read, never changed here. */
 export interface FolderEntry { path: string; kind: 'tree' | 'file'; ignored: boolean; generated?: boolean }
 /** What the disk looked like just before a folder was listed: its names, then the state of its files (folderStamp). */
@@ -68,24 +68,41 @@ const bridge = (): Bridge | undefined => globalThis.customElements?.get('square-
 export const hasFolder = () => !!bridge()
 /** The folder linked to each conversation, as the last answer there said (the bridge refuses one that comes after the
  * conversation was left). */
-const revisions = new Map<string, string>()
+const revisions = new Map<string, string | undefined>()
 export const linkedRevision = (chat: string) => revisions.get(chat)
 /** An answer said that another folder is linked to the conversation, or none any more. */
 export const FOLDER_LINKED = 'square-folder-linked'
-function linkedTo(chat: string, revision?: string) {
-  const before = revisions.get(chat)
-  if (before === revision) return
-  if (revision === undefined) revisions.delete(chat)
-  else revisions.set(chat, revision)
-  if (before !== undefined) window.dispatchEvent(new Event(FOLDER_LINKED))
+function linkedTo(chat: string, revision?: string, earlier: string[] = []) {
+  for (const from of earlier) {
+    if (linkedAgain.get(from) === revision) continue
+    linkedAgain.set(from, revision!)
+    window.dispatchEvent(new CustomEvent<Relinked>(FOLDER_RELINKED, { detail: { from, to: revision! } }))
+  }
+  const known = revisions.has(chat), before = revisions.get(chat)
+  if (known && before === revision) return
+  revisions.set(chat, revision)
+  if (known) window.dispatchEvent(new Event(FOLDER_LINKED))
 }
+
+/** Each link of a folder gives it another revision. When the app says that a conversation is linked to the same folder
+ * again, what was kept under the revision it had goes on under the new one: the unsaved texts, then the tabs, then the
+ * addresses still in the history. */
+export const FOLDER_RELINKED = 'square-folder-relinked'
+export type Relinked = { from: string; to: string }
+const linkedAgain = new Map<string, string>()
+/** Files that stay under the earlier revision, by key: each has two unsaved texts, and only the reader can choose. */
+const twoTexts = new Set<string>()
+export const keepBoth = (key: string) => { twoTexts.add(key) }
+/** The revision a file goes by now. */
+export const revisionNow = (folder: string, path: string) =>
+  twoTexts.has(`folder:${folder}:${path}`) ? folder : linkedAgain.get(folder) ?? folder
 async function ask(question: Record<string, unknown>) {
   const call = bridge()
   if (!call) throw new Error('Linked folders are available in the desktop app only.')
   const chat = /^#\/?free\/([^/?]+)/.exec(globalThis.location?.hash ?? '')?.[1]
   try {
     const answer = await call(question)
-    if (chat) linkedTo(chat, answer.folder)
+    if (chat) linkedTo(chat, answer.folder, answer.earlier)
     return answer
   } catch (reason) {
     if (chat && (reason as { unlinked?: boolean }).unlinked) linkedTo(chat)
@@ -136,16 +153,51 @@ export async function readFolderBytes(path: string, folder?: string): Promise<Fo
   return { path: answer.path, sha256: answer.sha256, folder: answer.folder, folder_name: answer.folder_name, blob: new Blob([bytes], { type }) }
 }
 
+/** The search for a word under way (searchWord), and how many there were. */
+let words: Promise<void> | null = null
+let wordSearches = 0
+/** Every place that holds this text, exactly, page after page, apart from the search boxes: theirs wait, then go on. */
+export async function* searchWord(text: string, folder: string, signal: AbortSignal): AsyncGenerator<{ items: FolderMatch[]; skipped: FolderRefusal[]; omitted: string[] }> {
+  while (words) await words
+  if (signal.aborted) return
+  let done!: () => void
+  words = new Promise((resolve) => { done = () => { words = null; resolve() } })
+  wordSearches++
+  try {
+    for (let cursor: string | undefined, first = true; first || cursor; first = false) {
+      const next = () => ask({ verb: 'search', text, match_case: true, folder, cursor })
+      // A permission changed meanwhile refuses one answer.
+      const got = await (first ? next().catch(next) : next())
+      if (signal.aborted) return
+      yield got
+      cursor = got.next_cursor ?? undefined
+    }
+  } finally { done() }
+}
+
 /** One search box. A newer question, or stop(), drops whatever the last one still answers: its promise then gives
  * undefined, error or not, and there is nothing to show. */
 function folderQuery<T>(verb: 'find' | 'search') {
   let latest = 0
+  let given = new Set<string>(), since = 0  // what this search has given, and the word searches before it began
   async function page(mine: number, question: Record<string, unknown>): Promise<FolderPage<T> | undefined> {
     const skipped: FolderRefusal[] = []
     try {
       for (let cursor = question.cursor; ;) {
-        const got = await ask({ ...question, verb, cursor })
+        if (verb === 'search') while (words) await words
         if (mine !== latest) return
+        // A word was searched meanwhile, and the app keeps one search at a time: start again, without what was given.
+        if (verb === 'search' && since !== wordSearches) { cursor = undefined; since = wordSearches }
+        const got = await ask({ ...question, verb, cursor }).catch((reason) => {
+          if (verb === 'search' && since !== wordSearches && mine === latest) return null
+          throw reason
+        })
+        if (mine !== latest) return
+        if (!got) continue
+        if (verb === 'search') {
+          const fresh = (item: object) => { const id = JSON.stringify(item); return !given.has(id) && !!given.add(id) }
+          got.items = got.items.filter(fresh); got.skipped = got.skipped.filter(fresh)
+        }
         skipped.push(...got.skipped)
         cursor = got.next_cursor ?? undefined
         // Each answer covers a short stretch of work: go on until there is something to show.
@@ -160,7 +212,7 @@ function folderQuery<T>(verb: 'find' | 'search') {
   }
   return {
     ask: (text: string, { matchCase = false, folder }: { matchCase?: boolean; folder?: string } = {}) =>
-      page(++latest, { text, match_case: matchCase, folder }),
+      { given = new Set(); since = wordSearches; return page(++latest, { text, match_case: matchCase, folder }) },
     stop: () => { latest++ },
   }
 }

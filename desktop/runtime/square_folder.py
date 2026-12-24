@@ -225,10 +225,11 @@ class Folder:
         return {}  # What it tells is in every request: the files with unsaved changes (Changes.redeem).
 
     def save(self, request, journal):
-        """The user's own edit. `refused` when the file is no longer the one they were shown: nothing was written."""
-        path, typed, digest = (_text(request, key) for key in ('path', 'text', 'sha256'))
+        """The user's own edit. `refused` when the file is no longer the one they were shown: nothing was written. Without
+        a digest, the file they were shown is gone, and they put it back: refused when there is one there."""
+        path, typed, digest, breaks = (_text(request, key) for key in ('path', 'text', 'sha256', 'line_breaks'))
         try:
-            data = journal.save(path, 'sha256:' + digest, typed)
+            data = journal.save(path, 'sha256:' + digest if digest else None, typed, breaks)
         except Changed as error:
             return {'path': path, 'refused': 'changed', 'note': str(error)}
         except OSError as error:

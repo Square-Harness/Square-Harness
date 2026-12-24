@@ -109,6 +109,18 @@ enum Request {
         epoch: String,
         id: String,
     },
+    CommandLeft {
+        chat: String,
+        gesture: [u8; 16],
+        request: Value,
+        leaving: Option<String>,
+    },
+    CommandLeave {
+        #[serde(rename = "chat")]
+        _chat: String,
+        leaving: String,
+        failed: Vec<(String, String)>,
+    },
     CommandList {
         chat: String,
     },
@@ -184,8 +196,6 @@ enum Request {
 }
 
 fn authorized(window: &WebviewWindow<Wry>, chat: &str) -> Result<Commands, String> {
-    let app = window.app_handle();
-    let launcher = app.state::<crate::Launcher>();
     let url = window
         .url()
         .map_err(|_| "Cannot determine the active chat.")?;
@@ -202,12 +212,24 @@ fn authorized(window: &WebviewWindow<Wry>, chat: &str) -> Result<Commands, Strin
             .strip_prefix("free/")
             .and_then(|path| path.split('/').next()),
     };
+    if visible_chat != Some(chat) {
+        return Err(RETURN.into());
+    }
+    session(window)
+}
+
+const RETURN: &str = "Return to the original conversation to review this command.";
+
+/// The main window on the live origin, whatever it shows.
+fn session(window: &WebviewWindow<Wry>) -> Result<Commands, String> {
+    let app = window.app_handle();
+    let launcher = app.state::<crate::Launcher>();
+    let url = window.url().map_err(|_| RETURN)?;
     if window.label() != "main"
         || url.path() != "/"
-        || visible_chat != Some(chat)
         || launcher.origin.read().unwrap().as_ref() != Some(&url.origin())
     {
-        return Err("Return to the original conversation to review this command.".into());
+        return Err(RETURN.into());
     }
     let commands = app.state::<Active>().commands.lock().unwrap().clone();
     Ok(commands)
@@ -236,6 +258,26 @@ pub async fn chat_command(
             request,
         } => {
             return authorized(&window, &chat)?.change_ticket(chat, epoch, gesture, request);
+        }
+        Request::CommandLeft {
+            chat,
+            gesture,
+            request,
+            leaving,
+        } => {
+            // Leaving, the window can show a page that is no conversation. Its word came from the user's own answer.
+            let session = match &leaving {
+                Some(word) if crate::saving(word) => session(&window)?,
+                Some(_) => return Err("Save the files again.".into()),
+                None => authorized(&window, &chat)?,
+            };
+            return session.left_ticket(&chat, gesture, request, leaving.is_some());
+        }
+        Request::CommandLeave {
+            leaving, failed, ..
+        } => {
+            session(&window)?;
+            crate::saved(app, &leaving, &failed)?;
         }
         Request::CommandTrash { chat, epoch, id } => {
             let item = authorized(&window, &chat)?.trash_item(&chat, &epoch, &id)?;

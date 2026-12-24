@@ -491,6 +491,9 @@ struct Session {
     permissions: Permissions,
     mode_epoch: String,
     selections: HashMap<String, Selection>,
+    // By revision, the folders each conversation has left in this session. They authorize nothing by themselves: the user
+    // can still save there a text typed before (changes::left_ticket).
+    left: HashMap<String, (String, Folder)>,
     pinned: HashMap<(String, String), String>,
     profile: PathBuf,
     path_env: String,
@@ -698,6 +701,7 @@ impl Commands {
         session.pinned.clear();
         session.deleted.clear();
         session.selections.clear();
+        session.left.clear();
         session.clear_turns();
         session.jobs.clear();
         session.last_check_refresh.clear();
@@ -1334,7 +1338,7 @@ impl Commands {
         }
         if matches!(
             req.action.as_str(),
-            "change_scope" | "change_event" | "change_card" | "change_trash"
+            "change_scope" | "change_event" | "change_card" | "change_trash" | "change_left"
         ) {
             return self.change_request(req);
         }

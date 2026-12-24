@@ -23,9 +23,10 @@ import { SkillCover } from './AgentGroup'
 import { api } from '../api'
 import { useTick } from '../store'
 import { modalOpen, useLoad } from './common'
+import { BackForward } from './BackForward'
 import { ContentsTab } from './ContentsTab'
 import { FilesMenu, FolderPanel, type FilesAsked } from './FolderPanel'
-import { hasFolder } from '../folder'
+import { FOLDER_RELINKED, hasFolder, revisionNow, type Relinked } from '../folder'
 import { actionOf, keysShown, useShortcuts } from '../shortcuts'
 import { ScrollThumb } from './ScrollThumb'
 import { PlanTab } from './PlanTab'
@@ -317,18 +318,28 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       for (const key of gone) targets.current.delete(key)
       if (frontKey && gone.has(frontKey)) leaveFront(next, true)
     }
-    // A renamed file or folder of the linked folder: its tabs keep their place and show the same text.
+    // A file or folder of the linked folder was renamed, or that folder was linked again: the tabs keep their place and
+    // show the same text.
     const moved = (event: Event) => {
       const { folder, from, to } = (event as CustomEvent<TabsMoved>).detail, prefix = linkedKey(folder, '')
-      const follow = (key: string) => {
+      carry((key) => {
         const path = key.startsWith(prefix) ? movedPath(key.slice(prefix.length), from, to) : undefined
         return path === undefined ? key : linkedKey(folder, path)
-      }
+      })
+    }
+    const relinked = (event: Event) => {
+      const { from } = (event as CustomEvent<Relinked>).detail, prefix = linkedKey(from, '')
+      carry((key) => {
+        const path = key.slice(prefix.length)
+        return key.startsWith(prefix) ? linkedKey(revisionNow(from, path), path) : key
+      })
+    }
+    const carry = (follow: (key: string) => string) => {
       if (!shownPages.some((key) => follow(key) !== key)) return
       const next = [...new Set(shownPages.map(follow))], target = fileKey ? targets.current.get(fileKey) : undefined
       targets.current = new Map([...targets.current].map(([key, value]) => {
-        const path = typeof value === 'object' && follow(key) !== key ? movedPath(value.path, from, to) : undefined
-        return [follow(key), path !== undefined ? { ...value as ViewerTarget, path } : value]
+        const now = follow(key), at = now.indexOf(':') + 1, colon = now.indexOf(':', at)
+        return [now, typeof value === 'object' && now !== key ? { ...value, folder: now.slice(at, colon), path: now.slice(colon + 1) } : value]
       }))
       leftFront.current = new Map([...leftFront.current].map(([key, value]) => [follow(key), value]))
       // The address and the tabs change in one drawing: neither is ever seen with the old name of the other.
@@ -341,7 +352,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     }
     window.addEventListener(TABS_GONE, deleted)
     window.addEventListener(TABS_MOVED, moved)
-    return () => { window.removeEventListener(TABS_GONE, deleted); window.removeEventListener(TABS_MOVED, moved) }
+    window.addEventListener(FOLDER_RELINKED, relinked)
+    return () => { window.removeEventListener(FOLDER_RELINKED, relinked); window.removeEventListener(TABS_GONE, deleted); window.removeEventListener(TABS_MOVED, moved) }
   })
   const expanded = useNotebookExpanded()
   const closeNotebook = () => {
@@ -527,6 +539,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
         {explorable && <button type="button" className="icon-btn work-files-toggle" aria-pressed={!!filesForm} aria-label="Files of the linked folder"
           title={(filesForm ? 'Hide' : 'Show') + ' the files of the linked folder' + (toggleKeys && ` (${keysShown(toggleKeys)})`) + (fileKeys && `. ${keysShown(fileKeys)} opens one by name.`)}
           onClick={() => filesForm ? hideFiles() : showFiles()}><FolderIcon size={17} /></button>}
+        {explorable && <BackForward chat={chat.id} />}
         <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs">
           {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
             role="tab" tabIndex={key === shown || allFiles && !i ? 0 : -1} aria-selected={key === shown} aria-controls="work-panel-content"

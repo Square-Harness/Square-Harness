@@ -246,6 +246,7 @@ class Changes:
         # What the window last told of its unsaved changes, and the folder of each revision it may name in them.
         self.drafts, self.told = [], ('', 0)
         self.folders = {}
+        self.places = {}  # the conversation and the folder itself, by revision
         self.telling = threading.Lock()  # not `lock`: a read never waits for an edit being applied
 
     def clear(self, chat=None):
@@ -272,7 +273,9 @@ class Changes:
         from mathagent.gui import store
 
         def verify():
-            if self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
+            if scope.get('left'):
+                self._request(chat, 'change_left', scope['id'])
+            elif self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
                 raise ValueError('The linked folder or permissions changed.')
             if not all(store.load_settings(Path(scope['storage']))['read'].values()):
                 raise ValueError('Check workspace read permissions first.')
@@ -466,7 +469,13 @@ class Changes:
     def redeem(self, chat, ticket):
         scope = self._request(chat, 'change_card', ticket)
         request = scope['request']
-        self._told(scope, request)
+        self._told(chat, scope, request)
+        if scope.get('left'):
+            # The folder of this file is no longer linked. The native part names it for this one save, and links nothing.
+            if request['verb'] != 'save' or not request['sha256']:
+                raise ValueError('Link this folder again to do that.')
+            result = self.folder.save(request, self._journal(chat, scope))
+            return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name)
         # A read decides nothing. Never make an approval or an undo wait for it.
         with nullcontext() if request['verb'] in FOLDER_VERBS else self.lock:
             try:
@@ -478,15 +487,28 @@ class Changes:
                 raise ValueError('The linked folder changed. Refresh Changes.')
             return result
 
-    def _told(self, scope, request):
+    def _told(self, chat, scope, request):
         with self.telling:
             self.folders[scope['revision']] = scope['root']
+            if not scope.get('left'):
+                self.places[scope['revision']] = self._place(chat, scope)
             drafts, page, order = (request.get(key) for key in ('drafts', 'page', 'order'))
             # Only the page's own requests are numbered. Two can arrive in the other order, and `page` changes when the
             # window reloads.
             if isinstance(drafts, list) and isinstance(page, str) and type(order) is int \
                     and (page != self.told[0] or order > self.told[1]):
                 self.drafts, self.told = drafts, (page, order)
+
+    @staticmethod
+    def _place(chat, scope):
+        """The very folder a conversation is linked to: its path, and what the native part identifies it by."""
+        return chat, scope['root'], scope.get('folder') or tuple(scope['identity'])
+
+    def _earlier(self, chat, scope):
+        """The other revisions under which this conversation was linked to this same folder. Each link gives a new one."""
+        with self.telling:
+            here = self._place(chat, scope)
+            return [revision for revision, place in self.places.items() if place == here and revision != scope['revision']]
 
     def _browse(self, chat, scope, request, *, panel=False):
         # The signed picker shows names one level at a time. It grants no
@@ -547,7 +569,8 @@ class Changes:
             # The bridge marks what the page asks for itself. It signs reads, and an action on a real gesture. Check it here too.
             if verb not in FOLDER_VERBS and verb not in ACTS:
                 raise ValueError('The page can only read the linked folder.')
-            if request.get('folder') != scope['revision'] and (verb in ACTS or request.get('folder') is not None):
+            earlier = self._earlier(chat, scope)
+            if request.get('folder') != scope['revision'] and (verb in ACTS or request.get('folder') not in (None, *earlier)):
                 raise ValueError('This conversation is now linked to another folder. Open the file again.')
             if verb == 'browse':
                 result = self._browse(chat, scope, request, panel=True)
@@ -558,7 +581,7 @@ class Changes:
                 self._notify_outcome(chat)  # An edit of the Assistant's may no longer be as it left it.
             else:
                 result = self.folder.answer(chat, scope, request, self._journal(chat, scope))
-            return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name)
+            return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name, earlier=earlier)
         if verb == 'browse':
             return self._browse(chat, scope, request)
         if verb == 'list':

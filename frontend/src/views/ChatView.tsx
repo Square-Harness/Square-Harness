@@ -571,10 +571,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       return (reason as Error).message
     }
   }
-  // The Assistant reads files on disk. While files of the folder linked to this conversation have unsaved text, a message
-  // waits for the user to save them or to send it as it is (UnsavedHold). Every message goes through `send`. One already
+  // The Assistant reads files on disk. While files of the workspace, or of the folder linked to this conversation, have
+  // unsaved text, a message waits for the user to save them or to send it as it is (UnsavedHold). Every message goes through `send`. One already
   // queued does not wait again, and Resume or a proposed run sends no message.
-  const unsavedHere = useUnsavedHere(free ? id : null)
+  const unsavedHere = useUnsavedHere(free ? id : undefined)
   const [held, setHeld] = useState<Held | null>(null)
   const heldNow = useRef<Held | null>(null)
   const hold = (next: Held | null) => { heldNow.current = next; setHeld(next) }

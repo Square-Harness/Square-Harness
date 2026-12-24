@@ -977,7 +977,9 @@ export const REFRESH_CITATIONS = 'square-refresh-citations'
 export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
   size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
   /** A file of the linked folder (linkedFile.ts): the folder's name, and the bytes of an image or a PDF. */
-  folderName?: string; blob?: Blob
+  folderName?: string; blob?: Blob; line_breaks?: string | null
+  /** There is no such file in the linked folder any more. */
+  gone?: boolean
   /** Source and PDF linked by a recorded build. A name match alone is offered separately. */
   pair?: string
   existing_pdf?: string
@@ -1216,6 +1218,8 @@ export const api = {
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
+  /** The file on the disk beside `text`, as the changes from the first to the second. */
+  compareFile: (path: string, text: string) => post<{ sha256: string; rows: DiffRow[]; truncated: boolean }>('/api/files/compare', { path, text }),
   /** One entry per file, in order: its snapshot, or null when it was refused (`errors` then says why, naming it). */
   previewImages: (files: string[]) => post<{ images: (ImageRef | null)[]; errors?: string[] }>('/api/images/preview', { files }),
   imageUrl: (sha256: string) => `/api/images/${encodeURIComponent(sha256)}`,

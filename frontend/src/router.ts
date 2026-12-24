@@ -4,7 +4,7 @@
 import { setRise } from './pageMotion'
 import { useKeptStore } from './keptTabs'
 import { rememberWorkPanel, workPreferences } from './panels'
-import { hasFolder } from './folder'
+import { hasFolder, revisionNow } from './folder'
 
 export type Mode = 'free' | 'prove' | 'critic' | 'explore' | 'literature' | 'referee' | 'writeup' | 'style'
 export const MODE_ORDER: Mode[] = ['free', 'prove', 'critic', 'explore', 'literature', 'referee', 'writeup', 'style']
@@ -101,7 +101,7 @@ function readViewer(params: URLSearchParams, fileKey: string, linked = false): V
   const file = params.get(fileKey)
   const target: ViewerTarget | undefined = document && DOCUMENT_ID.test(document)
     ? { kind: 'document', path: document } : linked && inFolder && folder && !folder.includes(':')
-    ? { kind: 'folder', path: inFolder, folder } : file ? { kind: 'file', path: file } : undefined
+    ? { kind: 'folder', path: inFolder, folder: revisionNow(folder, inFolder) } : file ? { kind: 'file', path: file } : undefined
   if (!target) return
   const range = readLines(params.get('lines'))
   if (range) target.lines = range
@@ -276,17 +276,30 @@ export function viewHref(route: Route, path: string) {
 }
 
 export const REVEAL_LINES = 'square-reveal-lines'
+/** What a file has to say once it is opened (unsaved changes left out of the PDF, a compile that failed, a place that is
+ * only estimated, another file than the one a reply was about), by path: shown once there. */
+export type OpeningNote = { text: string }
+export const openingNotes = new Map<string, OpeningNote>()
+export const OPENING_NOTE = 'square-opening-note'
 
 /** Open a file or document in the viewer. `keep` (the switch between a LaTeX source and its PDF) replaces the viewer
- * without asking about unsaved changes: they stay as a draft that the source shows again when it is reopened. */
-export function openViewer(target: ViewerTarget, { replace = false, keep = false } = {}) {
+ * without asking about unsaved changes: they stay as a draft that the source shows again when it is reopened. `note`:
+ * what the file says once it is open. */
+export function openViewer(target: ViewerTarget, { replace = false, keep = false, note = '' } = {}) {
   const route = parse(window.location.hash)
   const url = viewerHref(route, target)
+  const say = () => {
+    if (!note) return
+    openingNotes.set(target.path, { text: note })
+    window.dispatchEvent(new Event(OPENING_NOTE))
+  }
   if (url === window.location.hash) {
+    say()
     if (target.lines) window.dispatchEvent(new Event(REVEAL_LINES))
     return
   }
   if (!keep && route.viewer && fileTabKey(route) !== fileTabKey({ viewer: target }) && !leaveViewer()) return
+  say()
   if (replace) {
     window.history.replaceState(null, '', url)
     window.dispatchEvent(new HashChangeEvent('hashchange'))

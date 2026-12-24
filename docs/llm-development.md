@@ -4824,7 +4824,18 @@ Find and search stop after a page or a short slice of work and continue
 from `next_cursor`. A newer one replaces the last. `frontend/src/folder.ts`
 is the typed client and refuses every call on the web.
 
+`generated` folders are for the user's eyes only: `Files(output=True)`, never the
+Assistant's reader, opens them, and nothing is written there. `stamp` tells the tree
+what changed from metadata alone.
+
+Each link gives the same folder a new revision. The answers name the `earlier` ones of
+that very folder, and `FOLDER_RELINKED` moves drafts, tabs, addresses and the places of
+← and → (`places.ts`) to the new one. Two unsaved texts of one file stay apart.
+
 The writes of the page are `save`, below, and the actions on files that follow it.
+A folder that the conversation has left accepts one thing: `command_left` replaces an
+existing file whose digest the page gives, on a real gesture or with the one-time word of
+the quit dialog. It never lists, reads, creates, renames or links. Do not widen it.
 `save` goes through `squareFolderSave`. The bridge
 takes the file, the SHA-256 it replaces (`data-square-save`,
 `data-square-sha`) and the text (`squareFolderText`) when it sees a trusted

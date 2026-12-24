@@ -43,7 +43,7 @@ const LEFT_OUT: Record<string, string> = {
 }
 /** The tree shows dependencies and build output; the searches do not look in them. */
 const NOT_SHOWN = { ...LEFT_OUT, excluded: 'secrets, links and other repositories' }
-const leftOut = (kinds: string[], what = LEFT_OUT) => kinds.flatMap((kind) => what[kind] ?? []).join('; ')
+export const leftOut = (kinds: string[], what = LEFT_OUT) => kinds.flatMap((kind) => what[kind] ?? []).join('; ')
 
 /** How often the tree looks at the disk while it is on screen, in ms: soon enough to follow another program beside
  * Square. A look reads metadata only, and one that takes long makes the next wait 20 times as long. */

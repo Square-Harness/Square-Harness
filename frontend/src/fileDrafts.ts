@@ -7,8 +7,8 @@
 // trash read them here.
 
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { ViewedFile } from './api'
-import { FOLDER_SAVED, linkedRevision, saveFolderFiles, tellDrafts, type FolderSaved } from './folder'
+import { api, REFRESH_CITATIONS, type ViewedFile } from './api'
+import { FOLDER_RELINKED, FOLDER_SAVED, keepBoth, linkedRevision, saveFolderFiles, tellDrafts, type FolderSaved, type Relinked } from './folder'
 import { useKeptStore } from './keptTabs'
 import { dropUnsavedFile, leaveFile, linkedKey, setUnsavedFile } from './router'
 
@@ -77,6 +77,42 @@ export class OpenFile {
     if (file.sha256) { if (dirty) drafts.set(this.path, { base: file, text }); else drafts.delete(this.path) }
     setUnsavedFile(this.path, dirty ? this.#discard : null)
   }
+  /** Save `content` in the workspace, over the version on screen, or over `known`: the one on the disk, which the reader
+   * was shown and chose to replace. If another save arrives during a write, its text is saved next, over the version the
+   * first one wrote. Typing alone never adds a save to the queue. */
+  save(content: string, known = this.state.file): Promise<boolean> | boolean {
+    if (!known?.sha256) return false
+    if (this.writing) {
+      this.requested = content
+      return this.writing
+    }
+    if (content === known.text) return true
+    this.requested = content
+    this.put({ saving: true, error: '' })
+    const write = async (file: ViewedFile) => {
+      try {
+        let text: string
+        do {
+          text = this.requested
+          const result = await api.saveFile(this.path, text, file.sha256!)
+          file = { ...file, text, sha256: result.sha256, size: result.size, updated_at: new Date().toISOString() }
+          this.put({ file })
+          window.dispatchEvent(new Event(REFRESH_CITATIONS))
+        } while (text !== this.requested)
+        this.put({ saved: 'Saved' })
+        return true
+      } catch (reason) {
+        this.put({ error: (reason as Error).message })
+        return false
+      } finally {
+        this.writing = null
+        this.requested = ''
+        this.put({ saving: false })
+      }
+    }
+    this.writing = write(known)
+    return this.writing
+  }
   #discard = () => {
     drafts.delete(this.path)
     this.put({ text: this.state.file?.text ?? '' })
@@ -122,6 +158,13 @@ if (globalThis.customElements?.get('square-commands')) {
   })
   // What a click on Save, or its shortcut, writes: asked for by the bridge (command_bridge.js) as it sees the gesture.
   Object.defineProperty(window, 'squareFolderText', { value: textOf })
+  // The user chose to save before leaving: the version each text replaces, then the saves, those the bridge took (`names`)
+  // and those of the workspace.
+  Object.defineProperty(window, 'squareFolderBase', { value: (key: string) => drafts.get(key)?.base.sha256 })
+  Object.defineProperty(window, 'squareSaveUnsaved', {
+    value: (names: string[]) => saveUnsaved([...names, ...keys.filter(inWorkspace)])
+      .then((failed) => failed.map(({ key, why }) => ({ name: linkedPath(key), why }))),
+  })
 }
 // Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
 window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
@@ -131,28 +174,47 @@ export function dropDraft(path: string) { drafts.delete(path) }
 export const hasDraft = (path: string) => drafts.has(path)
 export const useUnsavedFiles = () => useSyncExternalStore(subscribe, unsavedKeys)
 
-/** Those of the folder linked to this conversation now. A file of the workspace, of another conversation or of a folder
- * linked before is not among them. */
-export function useUnsavedHere(chat: string | null) {
-  const revision = chat && linkedRevision(chat)
-  return useUnsavedFiles().filter((key) => revision && key.startsWith(linkedKey(revision, '')))
+export const isLinked = (key: string) => key.startsWith('folder:')
+/** A write-up kept with its job is no file of the workspace yet. */
+const inWorkspace = (key: string) => !isLinked(key) && !key.startsWith('writeup:')
+/** Those the Assistant can read for this conversation (null: a new one; undefined: none is wanted): the files of the
+ * workspace, and of the folder linked to it now. A file of another conversation's folder, or of one linked before, is not
+ * among them. */
+export function useUnsavedHere(chat: string | null | undefined) {
+  const revision = chat && linkedRevision(chat), files = useUnsavedFiles()
+  return chat === undefined ? [] : files.filter((key) => inWorkspace(key) || revision && key.startsWith(linkedKey(revision, '')))
 }
 export const linkedPath = (key: string) => key.replace(/^folder:[^:]*:/, '')
 
 export type NotSaved = { key: string; why: string }
 /** What the button "Save and send" carries: these files, and the version each text replaces (command_bridge.js). */
-export const savesOf = (files: string[]) => JSON.stringify(files.map((key) => [key, drafts.get(key)?.base.sha256]))
+export const savesOf = (files: string[]) => !files.some(isLinked) ? undefined : JSON.stringify(files.filter(isLinked).map((key) => [key, drafts.get(key)?.base.sha256]))
 /** Save these files, those of the button clicked. Call it at once, in the event. Gives those that were not saved. */
 export function saveUnsaved(files: string[]): Promise<NotSaved[]> {
-  const sent = files.map((key) => textOf(key) ?? '')
-  let writes: Promise<FolderSaved>[]
-  try { writes = saveFolderFiles() } catch (reason) {
-    return Promise.resolve(files.map((key) => ({ key, why: (reason as Error).message })))
-  }
-  return Promise.all(files.map(async (key, i) => {
+  const linked = files.filter(isLinked), sent = linked.map((key) => textOf(key) ?? '')
+  let writes: Promise<FolderSaved>[] = [], refused = ''
+  try { if (linked.length) writes = saveFolderFiles() } catch (reason) { refused = (reason as Error).message }
+  return Promise.all([...linked.map(async (key, i) => {
     const view = views.get(key)
-    return { key, why: await (view ? view.follow(writes[i], sent[i]) : followParked(key, writes[i])) }
-  })).then((done) => done.filter(({ why }) => why))
+    return { key, why: refused || await (view ? view.follow(writes[i], sent[i]) : followParked(key, writes[i])) }
+  }), ...files.filter((key) => !isLinked(key)).map(async (key) => ({ key, why: await saveOwn(key) }))])
+    .then((done) => done.filter(({ why }) => why))
+}
+/** A file of the workspace, open or left unsaved. */
+async function saveOwn(path: string) {
+  const open = opened.get(path)
+  if (open) return await open.save(open.state.text) ? '' : open.state.error || 'The file was not saved.'
+  const draft = drafts.get(path)
+  if (!draft) return ''
+  try {
+    const got = await api.saveFile(path, draft.text, draft.base.sha256!), now = drafts.get(path)
+    if (now?.text === draft.text) drafts.delete(path)
+    else if (now) drafts.set(path, { base: { ...now.base, text: draft.text, sha256: got.sha256, size: got.size }, text: now.text })
+    window.dispatchEvent(new Event(REFRESH_CITATIONS))
+    return ''
+  } catch (reason) {
+    return (reason as Error).message
+  }
 }
 /** A text no viewer shows. Without an answer it stays: opened again, it is compared with the disk. */
 async function followParked(key: string, write: Promise<FolderSaved>) {
@@ -176,13 +238,24 @@ export const textsIn = (folder: string, item: string) =>
 /** Where a file is once `from` is renamed `to`; undefined when it does not move. */
 export const movedPath = (path: string, from: string, to: string) => within(path, from) ? to + path.slice(from.length) : undefined
 
+const carry = (key: string, moved: string) => {
+  const { base } = drafts.get(key)!, text = textOf(key)!
+  drafts.set(moved, { base: { ...base, path: moved, name: linkedPath(moved).split('/').pop()! }, text })
+  drafts.delete(key)
+}
+/** A folder was linked again: the unsaved texts follow it, to be compared with the disk when they are shown. A file that
+ * has one there already keeps both, each in its own tab. */
+window.addEventListener(FOLDER_RELINKED, (event) => {
+  const { from, to } = (event as CustomEvent<Relinked>).detail
+  for (const key of keys.filter((key) => key.startsWith(linkedKey(from, '')))) {
+    const moved = linkedKey(to, linkedPath(key))
+    if (drafts.has(moved) || opened.has(moved)) keepBoth(key)
+    else carry(key, moved)
+  }
+})
 /** An item was renamed: the unsaved texts follow it. */
 export function moveDrafts(folder: string, from: string, to: string) {
-  for (const [key, text] of textsIn(folder, from)) {
-    const { base } = drafts.get(key)!, path = movedPath(linkedPath(key), from, to)!, moved = linkedKey(folder, path)
-    drafts.set(moved, { base: { ...base, path: moved, name: path.split('/').pop()! }, text: text! })
-    drafts.delete(key)
-  }
+  for (const key of textsIn(folder, from).keys()) carry(key, linkedKey(folder, movedPath(linkedPath(key), from, to)!))
 }
 /** An item went to the trash with these unsaved texts, which the question named. One typed in since then stays. */
 export function dropTrashed(named: string[], before: Map<string, string | undefined>) {

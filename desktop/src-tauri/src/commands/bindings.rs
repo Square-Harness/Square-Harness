@@ -410,6 +410,7 @@ impl Session {
         self.replace(chat, None);
         self.pending.remove(chat);
         self.pinned.retain(|(id, _), _| id != chat);
+        self.left.retain(|_, (id, _)| id != chat);
         self.jobs.retain(|job| job.lock().unwrap().chat != chat);
         unlink(&file)
     }
@@ -433,6 +434,27 @@ impl Session {
             },
         );
         Ok(preview)
+    }
+
+    /// The folder of a revision that this session linked, and its conversation: linked now, or left since. Kept in memory
+    /// only, as the unsaved texts are.
+    pub(super) fn placed(&self, revision: &str) -> Option<(String, Folder)> {
+        let now = self
+            .bindings
+            .iter()
+            .find(|(_, b)| b.linked && !b.disconnected && b.revision == revision);
+        now.map(|(chat, b)| (chat.clone(), b.root.clone()))
+            .or_else(|| self.left.get(revision).cloned())
+    }
+
+    /// This very folder is still there, may still be linked, and its conversation still exists.
+    pub(super) fn reachable(&self, chat: &str, folder: &Folder) -> Result<(), String> {
+        let storage = self.root.as_ref().ok_or("Choose a workspace first.")?;
+        if self.closed || self.deleted.contains(chat) {
+            return Err("The desktop conversation ended.".into());
+        }
+        folder.open()?;
+        check(&self.profile, storage, folder)
     }
 
     fn for_pick(&mut self, chat: &str, epoch: &str) -> Result<Binding, String> {
@@ -575,7 +597,7 @@ impl Commands {
         storage.open()?;
         let path = location(&s.profile, storage, chat);
         let left = s.bindings.get(chat).filter(|b| b.linked && !b.disconnected);
-        let left = left.map(|b| b.root.clone());
+        let left = left.map(|b| (b.revision.clone(), b.root.clone()));
         let id = new_epoch()?;
         let folder = if let Some(token) = token {
             let selection = selection
@@ -603,6 +625,10 @@ impl Commands {
             &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
         )
         .map_err(|e| format!("Cannot save the folder link: {e}"))?;
+        if let Some((revision, folder)) = left.clone() {
+            s.left.insert(revision, (chat.to_owned(), folder));
+        }
+        let left = left.map(|(_, folder)| folder);
         // The link is made. A recent that cannot be saved is only not proposed.
         // The folder left may come from before there were recents.
         let now = super::now_ms() as u64;

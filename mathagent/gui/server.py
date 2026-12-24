@@ -1558,6 +1558,16 @@ def files_save_bytes(h, body):
                           'sha256': (h.query.get('sha256') or [''])[0]})
 
 
+@route('POST', '/api/files/compare', body_limit=VIEW_SAVE_BODY)
+def files_compare(h, body):
+    """A text file on the disk beside the text typed in the viewer, as the changes from the first to the second."""
+    found, text = store.view_file(h.server.hub.base, body.get('path')), body.get('text')
+    if 'sha256' not in found or 'text' not in found or not isinstance(text, str):
+        raise ValueError(found.get('note') or 'Only text files can be compared here')
+    rows, truncated = revisions.rows(found['text'].replace('\r\n', '\n').replace('\r', '\n'), text)
+    return {'sha256': found['sha256'], 'rows': rows, 'truncated': truncated}
+
+
 @route('POST', '/api/files/delete')
 def files_delete(h, body):
     """Delete the files selected in My files (paths relative to the interface root); each one is reported."""

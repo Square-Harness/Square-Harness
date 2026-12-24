@@ -151,7 +151,8 @@ async fn download(app: AppHandle<Wry>, update: Update) {
                 .show(move |now| {
                     if now {
                         let main = handle.clone();
-                        let _ = handle.run_on_main_thread(move || crate::leave(&main, crate::quit));
+                        let _ = handle
+                            .run_on_main_thread(move || crate::leave(&main, "Quit", crate::quit));
                     }
                 });
         }

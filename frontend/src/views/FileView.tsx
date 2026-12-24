@@ -23,23 +23,17 @@ import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
 import { fileLines } from '../selections'
 import { useDraftQuotes } from '../quoteDrafts'
 import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
-import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, fileTabKey, filesDeleted, href, leaveFile, openResult, openViewer, parse, REVEAL_LINES, useRouteValue, type LineRange, type ViewerTarget } from '../router'
+import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, fileTabKey, filesDeleted, href, leaveFile, openingNotes, OPENING_NOTE, openResult, openViewer, parse, REVEAL_LINES, useRouteValue, type LineRange, type OpeningNote, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
-import { dataUrl, FolderBase, linkedChange, readLinkedFile, type LinkedChange } from '../linkedFile'
-import { FOLDER_LINKED, FOLDER_SAVED, folderDiff, hasFolder, readFolderFile, saveFolderFile, type FolderDiff, type FolderSaved } from '../folder'
+import { dataUrl, FolderBase, linkedChange, readLinkedFile, sameChange, unreadable, type LinkedChange } from '../linkedFile'
+import { FOLDER_LINKED, FOLDER_SAVED, folderDiff, hasFolder, saveFolderFile, type FolderDiff, type FolderRefusal, type FolderSaved } from '../folder'
 import { drafts, showLinked, useOpenFile } from '../fileDrafts'
 import { DiffView } from '../components/Changes'
 import { FilesMenu } from '../components/FolderPanel'
 import { filePagesUrl } from '../api'
 
-// What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
-// the PDF, a compile that failed, a place that is only estimated), shown once there.
-type SwitchNote = { text: string }
-const switchNotes = new Map<string, SwitchNote>()
-/** The file each save turned a shown one into: a key pressed before that result is on screen still starts from the old one. */
-const written = new WeakMap<ViewedFile, ViewedFile>()
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'
 // Where the reader was in some notes when Ask opened their conversation in a new viewer (beside it, or the notes in
 // their project's folder): the block asked about and its distance from the top of the view, for the next viewer of
@@ -223,12 +217,17 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   const textEditor = useRef<EditorHandle>(null)
   const pdfHandle = useRef<PdfHandle | null>(null)
   const [switching, setSwitching] = useState('')
-  const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(requestedPath))
+  const [note, setNote] = useState<OpeningNote | undefined>(() => openingNotes.get(requestedPath))
   useEffect(() => {
-    if (inFront && switchNotes.has(requestedPath)) {
-      setNote(switchNotes.get(requestedPath))
-      switchNotes.delete(requestedPath)
+    if (!inFront) return
+    const tell = () => {
+      if (!openingNotes.has(requestedPath)) return
+      setNote(openingNotes.get(requestedPath))
+      openingNotes.delete(requestedPath)
     }
+    tell()
+    window.addEventListener(OPENING_NOTE, tell)
+    return () => window.removeEventListener(OPENING_NOTE, tell)
   }, [requestedPath, inFront])
   useEffect(() => { if (shown) setNote(shown.note ? { text: shown.note } : undefined) }, [shown])
   // A write-up kept with its job: whether its copy in the folder holds an earlier version, and the copy under way.
@@ -236,16 +235,18 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   const copying = useRef<Promise<{ tex: string; compiled: boolean } | null> | null>(null)
   const copied = useRef(false)
 
-  // The linked folder: why what is shown is no longer the file on the disk, and the two compared, when asked for.
-  const [stale, setStale] = useState<LinkedChange | null>(null)
-  const [compared, setCompared] = useState<FolderDiff | null>(null)
+  // Why what is shown is no longer the file on the disk, and the two compared, when asked for. For a file of the
+  // workspace, only while there are unsaved changes: otherwise it follows the disk.
+  const [stale, setChange] = useState<LinkedChange | null>(null)
+  const setStale = useCallback((next: LinkedChange | null) => setChange((now) => sameChange(now, next) ? now : next), [])
+  const [compared, setCompared] = useState<Exclude<FolderDiff, FolderRefusal> | Awaited<ReturnType<typeof api.compareFile>> | null>(null)
   useEffect(() => { setCompared(null) }, [stale])
   /** The text on screen now, before React has drawn it. */
   const textNow = useRef(() => draft)
   textNow.current = () => textEditor.current?.text() ?? draft
   const following = useRef<(write: Promise<FolderSaved>, sent: string) => Promise<string>>(null!)
   useLayoutEffect(() => linked ? showLinked(requestedPath, { text: () => textNow.current(), follow: (write, sent) => following.current(write, sent) }) : undefined, [requestedPath])
-  const changeOf = (disk: ViewedFile, again = false): LinkedChange => disk.sha256 ? { text: 'This file changed on disk.', disk, again } : { text: disk.note! }
+  const changeOf = (disk: ViewedFile, again = false): LinkedChange => disk.sha256 ? { text: 'This file changed on disk.', disk, again } : { text: disk.note!, gone: disk.gone }
   /** The file on the disk is not the one shown: say so, unless it holds the very text on screen. */
   const meet = (change: LinkedChange | null) => {
     const text = textNow.current()
@@ -379,10 +380,27 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
     setError(''); setLines(undefined)
     load().catch((reason: Error) => {
       if (!active) return
-      if (linked) { keepDraft(); setStale({ text: reason.message, apart: true }) } else setError(reason.message)
+      if (!linked) { setError(reason.message); return }
+      keepDraft()
+      void unreadable(linked, reason).then((change) => { if (active) setStale(change) })
     })
     return () => { active = false }
   }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, target.pdfSha, panel, recheck, writeup?.job, writeup?.part, writeup?.updated])
+
+  // A file of the workspace changed on the disk under unsaved changes, as a save or a files event told: read what is there
+  // now, for the reader to choose.
+  const conflict = !linked && !writeup && error.includes('changed since it was opened')
+  const choose = useEffectEvent((disk: ViewedFile) => {
+    if (disk.text === draft) { show(disk, draft); setError(''); setStale(null) }
+    else setChange((now) => now?.disk && now.disk.sha256 === disk.sha256 ? now : changeOf(disk, !!now?.disk))
+  })
+  useEffect(() => {
+    if (!conflict) return
+    let active = true
+    readFile(path).then((disk) => { if (active) choose(disk) }, () => { /* the refusal of the save stays on screen */ })
+    return () => { active = false }
+  }, [conflict, path])
+  useEffect(() => { if (!linked && !dirty) setStale(null) }, [linked, dirty])
 
   // A files event (a save, a worker's document, a compile) reads the open file's facts again: its PDF pair, its date,
   // and its text while nothing is unsaved. The place, the notices and the editing state stay as the reader has them.
@@ -411,6 +429,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   const moves = useTick(linked ? chat : null)
   const shownFile = useRef(original)
   shownFile.current = original
+  const staleNow = useRef(stale)
+  staleNow.current = stale
   /** Saves of a file of the linked folder under way. */
   const writes = useRef(0)
   const comparing = useRef<'once' | 'again' | null>(null)
@@ -424,13 +444,27 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
       // A permission changed meanwhile refuses one answer: ask twice before saying anything.
       const found = await linkedChange(linked, shown).catch(() => linkedChange(linked, shown))
         .then(async (change) => change?.disk ? { ...change, disk: await openable(change.disk) } : change,
-          (reason: Error) => ({ text: reason.message, apart: true }))
+          (reason: Error) => unreadable(linked, reason))
       // During a save, the disk already holds the text the save has not reported yet.
       if (shownFile.current === shown && !writes.current && !choosing()) meet(found)
     } while ((comparing.current as string) === 'again')
     comparing.current = null
   })
   useEffect(() => { if (inFront) void compare() }, [inFront, moves])
+  // Another program changes the file while the reader looks at it: it is also compared from time to time, in the tab in
+  // front of a page that is shown. As often as a proof's page reads its job again (ProofView.tsx), and less for a file
+  // that takes long to read: twenty times what the last reading took, so that this stays under a twentieth of the time.
+  useEffect(() => {
+    if (!linked || !inFront) return
+    let timer = 0, alive = true
+    const again = (wait: number) => { timer = window.setTimeout(async () => {
+      const start = performance.now()
+      if (document.visibilityState === 'visible') await compare()
+      if (alive) again(Math.max(3000, 20 * (performance.now() - start)))
+    }, wait) }
+    again(3000)
+    return () => { alive = false; window.clearTimeout(timer) }
+  }, [requestedPath, inFront])
   useEffect(() => {
     if (!linked || !inFront) return
     const back = () => { void compare() }
@@ -504,7 +538,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
         if (!('refused' in got)) {
           const { file } = now.current.state
           put({ file: file && { ...file, text: got.text, sha256: got.sha256, size: got.size, updated_at: got.modified_at }, saved: 'Saved' })
-          setStale(null)
+          setChange((now) => now?.left ? now : null)
           window.dispatchEvent(new Event(FOLDER_SAVED))
           return ''
         }
@@ -522,8 +556,10 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
         return ''
       }
       if (disk && failed) setError(unsaved + failed)
+      // Nothing is read in a folder left behind, not even to compare.
+      if (!disk && change && staleNow.current?.left) { setError(unsaved + change.text + ' Link its folder again to compare them.'); return change.text }
       if (disk && disk.sha256 !== shownFile.current?.sha256) {
-        setStale((now) => now?.disk && now.disk.sha256 === disk.sha256 ? now : changeOf(disk, !!now?.disk))
+        setChange((now) => now?.disk && now.disk.sha256 === disk.sha256 ? now : changeOf(disk, !!now?.disk))
       }
       else if (change) setStale(disk ? null : change)
       return failed || change?.text || 'This file changed on disk.'
@@ -531,48 +567,12 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
       if (!--writes.current) put({ saving: false })
     }
   }
-  const save = useCallback((text?: string) => {
+  /** `over`: the version on the disk that the reader was shown and chose to replace. */
+  const save = useCallback((text?: string, over?: ViewedFile) => {
     if (linked) return !file?.editable ? false : textNow.current() === file.text ? true : saveLinked()
     const content = text ?? draft
     if (writeup) return toFolder().then((copy) => { if (copy) openCopy(copy.tex); return !!copy })
-    if (!file?.sha256) return false
-    // If another save-and-compile arrives during a write, save its snapshot next using the
-    // digest returned by the first write. Typing alone never adds a save to the queue.
-    if (open.writing) {
-      open.requested = content
-      return open.writing
-    }
-    let known = file
-    for (let next = written.get(known); next; next = written.get(known)) known = next
-    if (content === known.text) return true
-    open.requested = content
-    open.put({ saving: true, error: '' })
-    const write = async (sha: string) => {
-      try {
-        let text: string
-        do {
-          text = open.requested
-          const result = await api.saveFile(path, text, sha)
-          sha = result.sha256
-          const next = { ...known, text, sha256: sha, size: result.size, updated_at: new Date().toISOString() }
-          written.set(known, next)
-          known = next
-          open.put({ file: next })
-          window.dispatchEvent(new Event(REFRESH_CITATIONS))
-        } while (text !== open.requested)
-        open.put({ saved: 'Saved' })
-        return true
-      } catch (reason) {
-        open.put({ error: (reason as Error).message })
-        return false
-      } finally {
-        open.writing = null
-        open.requested = ''
-        open.put({ saving: false })
-      }
-    }
-    open.writing = write(known.sha256!)
-    return open.writing
+    return open.save(content, over)
   }, [file, open, path, draft, dirty, writeup, toFolder])
 
   // Saves need not wait for a build. Only the latest requested build waits its turn,
@@ -596,13 +596,13 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
         const copy = await toFolder()
         if (!copy) return
         if (!copy.compiled) {
-          switchNotes.set(copy.tex, { text: 'The copy in the folder did not compile. Compile shows the errors.' })
+          openingNotes.set(copy.tex, { text: 'The copy in the folder did not compile. Compile shows the errors.' })
           openCopy(copy.tex)
           return
         }
         const found = await api.syncForward(copy.tex, line, false).catch(() => null)
         if (!found?.ok || !found.pdf_sha) { openCopy(copy.tex); return }
-        if (found.note) switchNotes.set(found.pdf, { text: found.note })
+        if (found.note) openingNotes.set(found.pdf, { text: found.note })
         leaveForCopy({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) })
       } finally {
         setCompiling(false)
@@ -712,7 +712,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
         setRecheck((value) => value + 1)
         return
       }
-      if (found.note) switchNotes.set(found.pdf, { text: found.note })
+      if (found.note) openingNotes.set(found.pdf, { text: found.note })
       openViewer({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) }, { keep: true })
     } catch (reason) {
       if (!autoOpen || autoOpen()) setError((reason as Error).message)
@@ -745,7 +745,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
     try {
       const found = await api.syncInverse(path, point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0)
       if (window.location.href !== location) return
-      if (found.approximate) switchNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
+      if (found.approximate) openingNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
       openViewer({ kind: 'file', path: found.tex, lines: { start: found.line, end: found.line } }, { keep: true })
     } catch (reason) {
       setError((reason as Error).message)
@@ -978,30 +978,27 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
     setError('')
     if (!linked) drafts.delete(path)  // there, the text on screen is dropped once the file is read
     read(path).then((value) => {
-      if (linked && dirty && value.text === undefined) { setStale({ text: value.note! }); return }
+      if (linked && dirty && value.text === undefined) { setStale({ text: value.note!, gone: value.gone }); return }
       show(value, value.text ?? ''); put({ saved: '' }); setStale(null)
       if (docId) setRecheck((n) => n + 1)
-    }, (reason: Error) => linked ? setStale({ text: reason.message, apart: true }) : setError(reason.message))
+    }, (reason: Error) => linked ? void unreadable(linked, reason).then(setStale) : setError(reason.message))
   }
-  /** The same path in the folder linked now, in a tab of its own. */
-  const openInCurrent = () => {
-    const from = window.location.hash
-    readFolderFile(linked!.path).then((value) => {
-      if (value.folder === linked!.folder) { if (dirty) void compare(); else reload() }
-      else if (window.location.hash === from) openViewer({ kind: 'folder', path: linked!.path, folder: value.folder, lines: linked!.lines })
-    }, (reason: Error) => setStale({ text: reason.message, apart: true }))
-  }
+  /** Its folder cannot be read now: the same path in the folder linked now, in a tab of its own, when there is one there. */
+  const elsewhere = stale?.there ? <button type="button" className="btn btn-small"
+    onClick={() => openViewer({ kind: 'folder', path: linked!.path, folder: stale.there, lines: linked!.lines })}>Open it in the folder linked now</button>
+    : stale?.apart && !stale.left && <button type="button" className="btn btn-small" onClick={() => void compare()}>Try again</button>
   /** What makes a button, or the text, save this file on a real gesture (command_bridge.js): the file, and the version its
-   * text replaces. */
-  const saves = (over = original?.sha256) => linked && file?.editable ? { 'data-square-save': path, 'data-square-sha': over } : {}
-  const conflicting = stale && dirty ? stale : null, theirs = conflicting?.disk
+   * text replaces, '' for a file that is gone, with the line breaks it had. */
+  const saves = (over = original?.sha256) => linked && file?.editable
+    ? { 'data-square-save': path, 'data-square-sha': over, ...(over === '' && file.line_breaks && { 'data-square-breaks': file.line_breaks }) } : {}
+  const conflicting = stale && dirty && (linked || conflict || saving) ? stale : null, theirs = conflicting?.disk
   const showChanges = async () => {
     if (compared || !theirs) { setCompared(null); return }
     try {
-      const value = await folderDiff(linked!.path, textNow.current(), linked!.folder)
-      if ('refused' in value) setStale({ text: value.note })
+      const value = linked ? await folderDiff(linked.path, textNow.current(), linked.folder) : await api.compareFile(path, textNow.current())
+      if ('refused' in value) setStale({ text: value.note, gone: value.refused === 'missing' })
       else if (value.sha256 === theirs.sha256) setCompared(value)
-      else setStale(changeOf(await readLinkedFile(linked!).then(openable), true))
+      else setStale(changeOf(await read(), true))
     } catch (reason) {
       setError((reason as Error).message)
     }
@@ -1022,7 +1019,6 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
     + (lineLabel ? ' · ' + lineLabel : '')
     + (parked ? ` · Unsaved changes in ${parked}` : '')
     + (file?.encoding && file.encoding !== 'utf-8' ? ` · ${file.encoding}` : '')
-  const conflict = error.includes('changed since it was opened')
   const state = saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved
   const workingFile = snapshot && original && <button type="button" className="btn btn-quiet btn-small"
     onClick={() => { setSnapshot(null); setLines(undefined); setEditing(true) }}>{dirty ? 'Return to draft' : 'Open working file'}</button>
@@ -1072,7 +1068,21 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
     </p>}
     {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
       <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
-    {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
+    {conflicting ? <div className="warning-note file-view-conflict" role="alert">
+      <strong>{theirs ? `This file changed on disk ${conflicting.again ? 'again ' : ''}while you were editing.` : conflicting.text}</strong> Your text is still here, not saved.
+      {conflicting.left && ' Save writes it back in that folder, without linking it.'}
+      {theirs && !theirs.editable && ` The file on disk cannot be edited here. ${theirs.note ?? ''}`}
+      <div>
+        {theirs?.text !== undefined && <>
+          {!inChanges && <button type="button" className="btn btn-small" aria-expanded={!!compared} onClick={() => void showChanges()}>{compared ? 'Back to my text' : 'Compare'}</button>}
+          {theirs.editable && <button type="button" className="btn btn-quiet btn-small" disabled={saving} onClick={() => void save(undefined, theirs)} {...saves(theirs.sha256)}
+            title="Replace the file on disk with your text">Keep my text</button>}
+          <button type="button" className="btn btn-quiet btn-small" onClick={reload} title="Drop your changes and show the file as it is on disk">Use the file on disk</button></>}
+        {conflicting.gone && file?.editable && <button type="button" className="btn btn-small" disabled={saving} onClick={() => void save()} {...saves('')}
+          title="Create this file again, with your text">Save it again here</button>}
+        {elsewhere}
+      </div></div>
+      : conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved.</p>}
   </>
   const replaceDialog = replacing && file && compiled && <Modal title="Replace this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setReplacing(false)}>
     <p><strong>{pdfName}</strong> may belong to another document. Compile a copy to save the source and PDF under a new name, or replace this PDF if the build succeeds.</p>
@@ -1116,23 +1126,12 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
         )}
         {notices}
         {fixed && file?.text !== undefined && <p className="muted small file-view-fixed">Read-only. {file.note}</p>}
-        {conflicting && <div className="warning-note file-view-conflict" role="alert">
-          <strong>{theirs ? `This file changed on disk ${conflicting.again ? 'again ' : ''}while you were editing.` : conflicting.text}</strong> Your text is still here, not saved.
-          {theirs && !theirs.editable && ` The file on disk cannot be edited here. ${theirs.note ?? ''}`}
-          <div>
-            {theirs?.text !== undefined && <>
-              <button type="button" className="btn btn-small" aria-expanded={!!compared} onClick={() => void showChanges()}>{compared ? 'Back to my text' : 'Compare'}</button>
-              {theirs.editable && <button type="button" className="btn btn-quiet btn-small" disabled={saving} onClick={() => void save()} {...saves(theirs.sha256)}
-                title="Replace the file on disk with your text">Keep my text</button>}
-              <button type="button" className="btn btn-quiet btn-small" onClick={reload} title="Drop your changes and show the file as it is on disk">Use the file on disk</button></>}
-            {conflicting.apart && <button type="button" className="btn btn-small" onClick={openInCurrent}>Open it in the folder linked now</button>}
-          </div></div>}
-        {compared && 'rows' in compared && <section className="file-view-compare" aria-label="The file on disk and your text">
+        {compared && <section className="file-view-compare" aria-label="The file on disk and your text">
           <p className="muted small"><span className="changes-removed">−</span> on disk · <span className="changes-added">+</span> your text</p>
-          <DiffView rows={compared.rows} path={linked!.path} />
+          <DiffView rows={compared.rows} path={linked?.path ?? path} />
           {compared.truncated && <p className="muted small">The comparison stops here: it is too long to show in full.</p>}</section>}
-        {stale && !conflicting && <p className="warning-note" role="alert">{stale.text}{' '}
-          <button type="button" className="btn btn-small" onClick={stale.apart ? openInCurrent : reload}>{stale.apart ? 'Open it in the folder linked now' : 'Reload'}</button></p>}
+        {linked && stale && !conflicting && <p className="warning-note" role="alert">{stale.text}{' '}
+          {stale.apart ? elsewhere : <button type="button" className="btn btn-small" onClick={reload}>Reload</button>}</p>}
         {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && !stale && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
         {file?.kind === 'pdf' && <PdfView {...(file.blob ? { blob: file.blob } : writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256, size: file.size })} name={file.name} version={file.updated_at} place={target.place}

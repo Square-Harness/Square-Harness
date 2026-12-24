@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- In Square Desktop, go to a definition in Python and Julia files, follow
+  `\input`, `\ref` and `\cite` in LaTeX, and go back and forward between places.
+- Drag files to move them in the linked folder, resize or fold its list with ⌘B,
+  see build folders, and show any item in your file manager. The list follows the disk.
+- Unsaved text is found again when you link the same folder again, and can be saved in
+  a folder that is no longer linked. **Save and Quit** saves everything first.
+- Workspace files have the same three choices as linked files when they change on disk,
+  and a message waits while one has unsaved changes.
+- The conversation list folds when the conversation is too narrow, and a click on the
+  conversation gives it more room.
+- Fixed: Markdown task boxes that did not change on screen, a closing bracket put on the
+  next line, and Shift+Tab removing the whole indentation.
 - Correct a revised file directly in **View changes**, inline or side by side.
   The file's own tab shows the same text and unsaved changes.
 - Square Desktop can now connect to an OpenAI-compatible Chat Completions

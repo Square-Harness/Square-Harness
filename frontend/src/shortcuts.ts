@@ -22,6 +22,9 @@ const ACTIONS = {
   openFile: ['Open a file of the linked folder', 'Mod+P', 'desktop'],
   searchFiles: ['Search in all files of the linked folder', 'Shift+Mod+F', 'desktop'],
   toggleFiles: ['Show or hide the files of the linked folder', 'Mod+B', 'desktop'],
+  definition: ['Go to definition', 'F12', 'desktop'],
+  back: ['Go back to where you were', 'Ctrl+-', 'desktop'],
+  forward: ['Go forward', 'Ctrl+=', 'desktop'],
 } as const
 export type ActionId = keyof typeof ACTIONS
 const desktopOnly = (id: ActionId) => ACTIONS[id].length > 2

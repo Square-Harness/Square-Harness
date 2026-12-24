@@ -3,14 +3,17 @@
 
 import { CodeView, type EditorProps } from '../components/CodeEditor'
 import { ErrorNote } from '../components/common'
+import { hasFolder } from '../folder'
 
 let Editor: typeof import('./CodeMirrorEditor').default | undefined
+let Follow: typeof import('./Follow').default | undefined  // in the desktop app only
 
 /** Loads the editor's code, with the first text file opened and not with the page. The viewer waits for it before it shows
  * the file: a <Suspense> would hold the editor back for the 300 ms React keeps a placeholder on screen. */
 export async function loadEditor() {
   if (Editor) return
-  try { Editor = (await import('./CodeMirrorEditor')).default } catch { /* FileEditor says so; the next file tries again */ }
+  const follow = hasFolder() ? import('./Follow').then((module) => { Follow = module.default }, () => { /* the editor does without */ }) : null
+  try { Editor = (await import('./CodeMirrorEditor')).default; await follow } catch { /* FileEditor says so; the next file tries again */ }
 }
 
 let Diff: typeof import('./DiffEditor').default | undefined
@@ -22,7 +25,7 @@ export async function loadDiffEditor() {
 
 /** The editor of a text file (`file` tells one file from another of the same name), once `loadEditor` is done. */
 export function FileEditor({ file, ...props }: EditorProps & { file: string }) {
-  if (Editor) return <Editor key={file} {...props} />
+  if (Editor) return <><Editor key={file} {...props} />{Follow && props.handle && <Follow key={file + ' '} file={file} name={props.name} handle={props.handle} />}</>
   // The page is older than the server (Square was updated) or the server is stopped.
   return <>
     <ErrorNote>The editor could not be loaded, so this file is shown read-only. Reload the page to edit it.</ErrorNote>

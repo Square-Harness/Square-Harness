@@ -29,10 +29,11 @@
   const currentChat = () => execute(/^#\/?free\/([^/?]+)/, location.hash)?.[1] || ''
   const invoke = async (action, args) => {
     const chat = currentChat()
-    if (!chat && !['command_list', 'command_mode', 'command_turn'].includes(action)) {
+    if (!chat && !['command_list', 'command_mode', 'command_turn', 'command_left', 'command_leave'].includes(action)) {
       throw Error('Return to the original conversation to review this command.')
     }
-    const changes = action === 'command_changes'
+    // The folder of a text to save may be one this conversation has left. The native part then says whose it is.
+    const left = action === 'command_left', changes = left || action === 'command_changes'
     if (changes) {
       args = { ...args, gesture:array(nonce(new bytes(16))),
         // Without a prototype: a page could give every plain object a toJSON that changes what is signed.
@@ -42,10 +43,10 @@
     const tag = array(new bytes(await sign('HMAC', await key, encode(payload))))
     const result = await call('chat_command', { payload, tag })
     if (!changes) return result
-    if (currentChat() !== chat) throw Error('Return to the original conversation.')
-    const reply = await post('/api/chats/' + encodeURIComponent(chat) + '/repository-changes', {
+    if (!args.leaving && currentChat() !== chat) throw Error('Return to the original conversation.')
+    const reply = await post('/api/chats/' + encodeURIComponent(left ? result.chat : chat) + '/repository-changes', {
       method:'POST', credentials:'same-origin', redirect:'error', cache:'no-store',
-      headers:{'Content-Type':'application/json'}, body:stringify({ticket:result})
+      headers:{'Content-Type':'application/json'}, body:stringify({ticket:left ? result.ticket : result})
     })
     const data = await reply.json()
     if (!reply.ok) throw Error(data.error || 'Unable to open the changes.')
@@ -106,6 +107,9 @@
   // Creating, renaming, moving, the file manager and the trash follow the same rule (data-square-act), and never take more
   // than one item. A move is a click on a button that names both places, or a real drag of one row to a folder: the item
   // is taken as it is pressed (data-square-drag), the folder as it is let go (data-square-drop).
+  // A file whose folder the conversation has left is saved where it is, by the same gesture: the native part knows that
+  // folder, links nothing, and gives no way to read it. An empty data-square-sha puts back a file that is gone, in the
+  // linked folder only.
   // Read events and elements with the browser's own functions, which the page cannot replace afterwards.
   const own = (type, name) => Function.call.bind(Object.getOwnPropertyDescriptor(type.prototype, name).get)
   const targetOf = own(Event, 'target'), keyOf = own(KeyboardEvent, 'key'), composing = own(KeyboardEvent, 'isComposing')
@@ -131,11 +135,12 @@
     return parts && chat ? { __proto__:null, chat, folder:parts[1], path:parts[2] } : null
   }
   const textOf = (name, sha256) => {
-    const place = placeOf(name), text = place?.path && sha256 && typeof sha256 === 'string' ? window.squareFolderText?.(name) : null
+    const place = placeOf(name), text = place?.path && typeof sha256 === 'string' ? window.squareFolderText?.(name) : null
     return typeof text === 'string' ? { ...place, __proto__:null, sha256, text } : null
   }
   const captureSave = element => {
     const file = element && textOf(attribute(element, 'data-square-save'), attribute(element, 'data-square-sha'))
+    if (file && !file.sha256) file.line_breaks = attribute(element, 'data-square-breaks') || ''
     if (file) take({ __proto__:null, save:file })
   }
   const captureSaves = button => {
@@ -144,7 +149,7 @@
       const list = parse(attribute(button, 'data-square-saves'))
       for (let i = 0; i < list.length; i++) {
         const file = textOf(list[i][0], list[i][1])
-        if (!file) return  // all of them, or none
+        if (!file?.sha256) return  // all of them, or none
         files[files.length++] = file
       }
     } catch { return }
@@ -246,6 +251,16 @@
     if (currentChat() !== chat) throw Error('Return to the original conversation.')
     return { epoch, answer:await invoke('command_changes', { epoch, request:{ ...request, __proto__:null, panel:true, page, order:++asked } }) }
   }
+  /** Save in the folder linked now, or in the one the file was opened from. */
+  const saveIn = async (active, request) => {
+    if (!active.leaving) {
+      if (currentChat() !== active.chat) throw Error('Return to the original conversation.')
+      const now = await invoke('command_list')
+      if (now?.linked && (!now.revision || now.revision === active.folder)) return send(active.chat, request)
+      if (currentChat() !== active.chat) throw Error('Return to the original conversation.')
+    }
+    return { answer:await invoke('command_left', { leaving:active.leaving, request:{ ...request, __proto__:null, page, order:++asked } }) }
+  }
   // One write at a time. The text of a gesture made during a write replaces what that write leaves, and nothing else.
   const write = active => {
     const before = writing, turn = { __proto__:null, folder:active.folder, path:active.path, from:active.sha256, base:active.sha256 }
@@ -255,8 +270,8 @@
         if (before.sha256 && before.folder === active.folder && before.path === active.path &&
             (before.from === turn.from || before.base === turn.from)) turn.base = before.sha256
       }
-      const { answer } = await send(active.chat, { __proto__:null, verb:'save',
-        folder:active.folder, path:active.path, sha256:turn.base, text:active.text })
+      const { answer } = await saveIn(active, { __proto__:null, verb:'save',
+        folder:active.folder, path:active.path, sha256:turn.base, text:active.text, line_breaks:active.line_breaks })
       if (typeof answer.sha256 === 'string') turn.sha256 = answer.sha256
       return { ...answer, text:active.text }
     }
@@ -280,6 +295,30 @@
     const done = { __proto__:null, length:files.length }
     for (let i = 0; i < files.length; i++) done[i] = write(files[i])
     return done
+  }})
+  // The user chose to save before leaving, in a dialog of the app (main.rs). `word` proves it to the native part, which
+  // refuses any other. Then the page saves its files as for a click, and the app closes only once all of them are saved.
+  let leaving
+  Object.defineProperty(window, 'squareLeave', {value:async word => {
+    if (typeof word !== 'string' || leaving === word) return
+    leaving = word
+    const failed = []
+    try {
+      const files = { __proto__:null, length:0 }, names = []
+      for (const name of window.squareUnsavedPaths?.() ?? []) {
+        const parts = execute(/^folder:([^:]+):([^]+)$/, name)
+        if (!parts) continue
+        const sha256 = window.squareFolderBase?.(name), text = window.squareFolderText?.(name)
+        names[names.length] = name
+        files[files.length++] = { __proto__:null, chat:currentChat(), folder:parts[1], path:parts[2], leaving:word,
+          sha256:typeof sha256 === 'string' ? sha256 : '', text:typeof text === 'string' ? text : '' }
+      }
+      taken = { __proto__:null, saves:files }
+      const saving = window.squareSaveUnsaved(names)  // it takes them at once, or never
+      taken = undefined
+      for (const file of await saving) failed[failed.length] = [file.name + '', file.why + '']
+    } catch (error) { failed[failed.length] = ['Square', error?.message || 'The files could not be saved.'] }
+    await invoke('command_leave', { leaving:word, failed })
   }})
   Object.defineProperty(window, 'squareFolderAct', {value:async () => {
     const active = taken?.act

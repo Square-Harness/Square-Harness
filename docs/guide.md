@@ -882,7 +882,7 @@ Click the linked folder's name to browse its files in Square. The arrow beside
 it opens the same menu, to change folder in one click, **Unlink** or **Show in
 Finder** (your file manager on Windows and Linux). If files of the
 folder have unsaved changes, Square names them and asks first: their text stays
-open for you to copy, but it can no longer be saved there. Unlinking
+open, and **Save** still writes it back in that folder. Unlinking
 returns commands to the Square workspace. Running commands stay in their
 original folder and can still be stopped. A link survives a restart of the
 computer or of the app. If a folder moves or is replaced,
@@ -897,8 +897,11 @@ file is there, and to the Square workspace otherwise. The line under the
 file's name and the folder icon on its tab tell you which one you see.
 Images of the linked folder appear in the replies that show them. If the
 file changes on disk, the page keeps what you were reading and offers
-**Reload**. If you link another folder, tabs opened from the previous one
-say so and never show the new folder's file instead.
+**Reload**; it looks by itself while the file is on screen. If you link another
+folder, tabs opened from the previous one say so and never show the new folder's
+file instead. Link the first folder again and its tabs, unsaved text and older
+reply links work as before. A link to a file of a folder that is no longer linked
+opens the workspace file of the same name, if there is one, and a line says so.
 
 **Editing the linked folder.** Type in a text file, then click **Save** or
 press **⌘S** (Ctrl+S on Windows and Linux) with the cursor in the text.
@@ -916,26 +919,31 @@ If the file changed on disk while you were editing, nothing is written.
 **Compare** shows both texts, **Keep my text** replaces the version you were
 told of and **Use the file on disk** drops your changes. If the file changes
 once more, Square asks again. Closing the tab, leaving the conversation or
-quitting asks before losing unsaved changes. They are kept in memory only: a
-crash loses them. If the folder is unlinked, your text stays on screen for
-you to copy. The Assistant cannot write over a file with unsaved changes:
+quitting asks before losing unsaved changes; **Save and Quit** saves them all first,
+and the app stays open if one cannot be saved. They are kept in memory only: a
+crash loses them. If the folder is no longer linked, **Save** writes the file where
+it is, without linking the folder or letting the Assistant read it. If the file was
+deleted, **Save it again here** puts it back. The Assistant cannot write over a file with unsaved changes:
 save or discard them, then apply its edit from the card.
 
 **Browsing and searching the linked folder.** Open the notebook and click
 the folder button at the left of its tabs. The list takes the whole panel
 when no file is open and a column beside the file otherwise; click the
-button again to fold it. When it is folded or the window is narrow, click
+button again, or press **⌘B** (Ctrl+B), to fold it, and drag its edge to change its
+width. When it is folded or the window is narrow, click
 the file's name to open the same list as a menu. **M** marks a file
 modified since the last commit, **N** a new one and **!** a conflict; files ignored
-by Git are grey. Press **⌘P** (Ctrl+P on Windows and Linux) to find a file
+by Git are grey. So are dependencies and build output, such as `build` or
+`node_modules`: open them to read them; searches leave them out. The list follows the disk by itself. Press **⌘P** (Ctrl+P on Windows and Linux) to find a file
 by name, and **⇧⌘F** (Ctrl+Shift+F) or the magnifier to search the text of
 all files; a result opens the file at its line. Long results continue
 with **More**, and the end of the list says what was left out: ignored
 files, files that are not text, files too large or closed to Square.
 
 **Creating, renaming and the Trash.** In the list of the linked folder, click
-**+** for a new file or folder at the top, or **⋯** on a row for one inside a
-folder, **Rename**, **Move…** (give the new path in the linked folder) and
+a folder, then **+** for a new file or folder in it. To move an item, drag it to a
+folder, or choose **Move…** in its **⋯** menu and click the folder. The same menu has
+**Rename**, **Show in Finder** (your file manager on Windows and Linux) and
 **Move to Trash**. Press **Enter** to accept a name and **Escape** to give up.
 Square never replaces what is there, even when only the case or the accents'
 encoding differs, and refuses what it keeps closed, such as `.git` and secret
@@ -947,12 +955,20 @@ no entry in **Changes**, and the Assistant's edits of that file are never
 applied or undone over them.
 
 **Sending with unsaved changes.** The Assistant reads the files on disk. When
-a file of the folder linked to this conversation has unsaved changes (a **●** on its
+a file of the Square workspace, or of the folder linked to this conversation, has unsaved changes (a **●** on its
 tab and in the list), your message waits with its files, quotes and
 selections. **Save and send** saves these files first; if one cannot be saved,
 nothing is sent and Square names it. **Send anyway** leaves them unsaved, and
 **Not now** goes back to your message. Answers to a question card and replies
 under a passage wait too. A message already queued does not.
+
+**Following code and references (Square Desktop).** **⌘-click** (Ctrl+click) a name in a
+Python or Julia file, or press **F12**, to go to its definition: Square looks in the
+open file, then in what it imports, then in the rest of the folder, unsaved text
+included. Several definitions show as a list. No code is run, and installed
+libraries are not covered. In LaTeX, ⌘-click `\input`, `\ref` or `\cite` to follow
+it; anywhere else it goes to the PDF. **←** and **→** beside the notebook's tabs go
+back and forward between the places you were at.
 
 **Plans, progress and reviews.** In ordinary Desktop chats, the Assistant
 can show a plan, update a checklist or group review findings on any topic.

@@ -80,7 +80,7 @@ function FileLink({ path, title, children, ...props }: AnchorProps & { path: str
       event.preventDefault()
       event.stopPropagation()
       const chat = route.id
-      void linkedTarget(path, reply).then(found => { if (parse(window.location.hash).id === chat) openViewer(found) })
+      void linkedTarget(path, reply).then(({ target, note }) => { if (parse(window.location.hash).id === chat) openViewer(target, { note }) })
       return
     }
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return

@@ -71,7 +71,7 @@ export function QuestionCard({ chat, draft, reply, questions, returned, onSend }
   }
   const response = { reply, items: answers.map((item) => ({ choices: item.choices, text: item.text.trim() })) }
   const signed = 'squareDesktopAnswer' in window ? { 'data-square-answers': JSON.stringify(response) } : undefined
-  // Files of the linked folder with unsaved text hold the answers until the user chooses.
+  // Files with unsaved text hold the answers until the user chooses.
   const unsaved = useUnsavedHere(chat)
   const [held, setHeld] = useState<NotSaved[] | null>(null)
   const send = (save?: string[]) => {
