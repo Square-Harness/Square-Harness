@@ -760,7 +760,7 @@ impl Commands {
             .collect::<Vec<_>>();
         Ok(
             json!({"workspace": scope.root.path, "storage": session.root.as_ref().map(|r| &r.path),
-               "linked":scope.linked, "disconnected":scope.disconnected,
+               "linked":scope.linked, "disconnected":scope.disconnected, "revision":scope.revision,
                "branch":scope.branch(), "can_elevate": scope.can_elevate,
                "mode":permissions.mode(), "provider":session.recipient.provider,
                "inactive_choice":permissions.mode() == Mode::Ask

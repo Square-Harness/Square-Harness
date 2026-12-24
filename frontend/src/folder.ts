@@ -65,16 +65,25 @@ export const hasFolder = () => !!bridge()
  * conversation was left). */
 const revisions = new Map<string, string>()
 export const linkedRevision = (chat: string) => revisions.get(chat)
+/** An answer said that another folder is linked to the conversation, or none any more. */
+export const FOLDER_LINKED = 'square-folder-linked'
+function linkedTo(chat: string, revision?: string) {
+  const before = revisions.get(chat)
+  if (before === revision) return
+  if (revision === undefined) revisions.delete(chat)
+  else revisions.set(chat, revision)
+  if (before !== undefined) window.dispatchEvent(new Event(FOLDER_LINKED))
+}
 async function ask(question: Record<string, unknown>) {
   const call = bridge()
   if (!call) throw new Error('Linked folders are available in the desktop app only.')
   const chat = /^#\/?free\/([^/?]+)/.exec(globalThis.location?.hash ?? '')?.[1]
   try {
     const answer = await call(question)
-    if (chat) revisions.set(chat, answer.folder)
+    if (chat) linkedTo(chat, answer.folder)
     return answer
   } catch (reason) {
-    if (chat && (reason as { unlinked?: boolean }).unlinked) revisions.delete(chat)
+    if (chat && (reason as { unlinked?: boolean }).unlinked) linkedTo(chat)
     throw reason
   }
 }

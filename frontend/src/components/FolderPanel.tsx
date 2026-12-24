@@ -8,7 +8,7 @@
 // the trash (FolderActions.tsx).
 
 import { createContext, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { FOLDER_SAVED, folderAct, folderChanges, folderNames, folderText, listFolder, type FolderChanges, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState } from '../folder'
+import { FOLDER_LINKED, FOLDER_SAVED, folderAct, folderChanges, folderNames, folderText, listFolder, tellDrafts, type FolderChanges, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState } from '../folder'
 import { dropTrashed, hasDraft, linkedPath, moveDrafts, movedPath, textsIn, useUnsavedFiles } from '../fileDrafts'
 import { notebookPages } from '../panels'
 import { closeGoneTabs, linkedKey, moveTabs, openViewer, parse, type LineRange, type ViewerTarget } from '../router'
@@ -171,6 +171,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   // Nothing announces a change on the disk. The unfolded folders and the state since the last commit are read again when
   // the reader comes back to the window or to this panel, and when the conversation moves on. One reading at a time.
   const running = useRef<'' | 'once' | 'again'>('')
+  const unlinked = useRef<Root | null>(null)  // the folder shown before it was unlinked
   const refresh = useEffectEvent(async () => {
     if (!shown || document.visibilityState !== 'visible') return
     if (running.current) { running.current = 'again'; return }
@@ -179,7 +180,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
       try {
         const top = await twice(() => listFolder())
         if (!now.current.alive) break
-        const { folder } = top, last = now.current.root, other = last !== null && last.folder !== folder
+        const { folder } = top, last = now.current.root ?? unlinked.current, other = last !== null && last.folder !== folder
         if (other) {
           setOpen(new Set()); setGit(null); now.current.open = new Set()
           setMoved(`This conversation is now linked to “${top.folder_name}”.`)
@@ -192,8 +193,15 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
           .catch((reason: Error): FolderChanges => ({ folder, folder_name: '', git: 'unavailable', files: [], omitted: [], note: `The state since the last commit could not be read. ${reason.message}` }))
         if (now.current.alive && now.current.root?.folder === folder) setGit(state)
       } catch (reason) {
-        // Unlinked, moved or not permitted any more: its old list would only mislead. What was unfolded is kept.
-        if (now.current.alive) { setError((reason as Error).message); setLevels(new Map()); setGit(null) }
+        // Unlinked, moved or not permitted any more: its old list would only mislead. What was unfolded is kept. With no
+        // folder linked, nothing of the last one stays on screen, its search results included.
+        if (now.current.alive) {
+          setError((reason as Error).message); setLevels(new Map()); setGit(null)
+          if ((reason as { unlinked?: boolean }).unlinked) {
+            unlinked.current = now.current.root ?? unlinked.current; now.current.root = null
+            setRoot(null); setMenu(null); setNaming(null); setOutcome(null); setMoved('')
+          }
+        }
       }
     } while (now.current.alive && (running.current as string) === 'again')
     running.current = ''
@@ -206,7 +214,13 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     window.addEventListener('focus', back)
     document.addEventListener('visibilitychange', back)
     window.addEventListener(FOLDER_SAVED, back)
-    return () => { window.removeEventListener('focus', back); window.removeEventListener(FOLDER_SAVED, back); document.removeEventListener('visibilitychange', back) }
+    // The app says that something changed in its card, not what: any answer tells whether another folder is linked.
+    window.addEventListener('square-command-changed', tellDrafts)
+    window.addEventListener(FOLDER_LINKED, back)
+    return () => {
+      window.removeEventListener('focus', back); window.removeEventListener(FOLDER_SAVED, back); document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('square-command-changed', tellDrafts); window.removeEventListener(FOLDER_LINKED, back)
+    }
   }, [shown])
 
   /** `follow`: the keyboard goes to the file, so that Cmd+F looks in it. */

@@ -23,7 +23,7 @@ import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAtta
 import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
-import { FILES_WIDTH, filesShown, workPreferences } from '../panels'
+import { FILES_WIDTH, filesShown, SHOW_FILES, workPreferences } from '../panels'
 import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, SourceLink, sourceLink, StreamingMarkdown } from '../components/Markdown'
@@ -866,6 +866,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       ? createElement('square-command-folder', {
           className: 'workspace-switch', chat: id || '', onnewfolder: prepareFolder,
           onworkspace: () => setBrowser('workspace'),
+          onfiles: () => window.dispatchEvent(new Event(SHOW_FILES)),
+          // The conversations of this one's project: the card proposes the folders they are linked to first.
+          onprojectchats: (event: CustomEvent<(chats: string[]) => void>) =>
+            event.detail(currentProject ? (app.chats ?? []).filter((chat) => chat.project_id === currentProject).map((chat) => chat.id) : []),
         })
       : <WorkspaceSwitch />}
     {browser === 'files' && <FilesDialog onClose={() => setBrowser(null)} />}

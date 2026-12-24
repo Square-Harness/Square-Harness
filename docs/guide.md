@@ -854,10 +854,16 @@ tests also depend on this check. Manual desktop commands remain available.
 
 **Files and folders.** Open **Files** beside the message box to browse
 the Square workspace. To work on a local project, choose **Link folder**.
-You can also open **Workspace** and choose **Link folder…**. Select a local folder
-or an existing Git checkout. Check its path, command mode and the provider
-that will receive command output. Confirm with **Link folder**. On the
-start page this creates a conversation and keeps your unsent message.
+The menu lists the folders linked to the other conversations of this project,
+then your recent folders. Click one to link it. **Explore…** opens your system's
+folder picker for any other local folder or Git checkout: check its path, then
+confirm with **Link folder**. The menu says which provider receives command
+output and which command mode applies. A folder is listed with its location,
+since two can have the same name. One that was moved, deleted or replaced by
+another at the same place is not listed. Being listed gives a folder no permission:
+it counts as this conversation's folder only once you link it. Deleting a
+conversation leaves its folder in the recent ones. On the
+start page **Link folder** creates a conversation and keeps your unsent message.
 After cloning a repository, link the new folder in the same way.
 
 Commands in this chat now start in that folder. The notebook, attachments
@@ -867,8 +873,11 @@ remain visible there. Use **Switch Square workspace…** only to change
 storage for the app. A folder inside Square's managed project notebooks
 cannot be a checkout target.
 
-Click the linked folder's name to show it in Finder or your file manager.
-Use the arrow beside it for **Change folder…** or **Unlink**. Unlinking
+Click the linked folder's name to browse its files in Square. The arrow beside
+it opens the same menu, to change folder in one click, **Unlink** or **Show in
+Finder** (your file manager on Windows and Linux). If files of the
+folder have unsaved changes, Square names them and asks first: their text stays
+open for you to copy, but it can no longer be saved there. Unlinking
 returns commands to the Square workspace. Running commands stay in their
 original folder and can still be stopped. If a folder moves or is replaced,
 reconnect it before running new commands. After changing a link, send a

@@ -92,6 +92,8 @@ export function notebookPages(chat: string): string[] {
 /** The width of the linked folder's files beside a notebook tab (FolderPanel). The notebook grows by as much, so that
  * showing them moves nothing in the open file. */
 export const FILES_WIDTH = 216
+/** Show them: the linked folder's name was clicked in the desktop card (ChatView to WorkPanel). */
+export const SHOW_FILES = 'square-show-files'
 const filesOpen = (): string[] => {
   try {
     const value = JSON.parse(localStorage.getItem('square-folder-files') || '[]')

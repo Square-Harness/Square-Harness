@@ -116,6 +116,17 @@ enum Request {
         chat: String,
         epoch: String,
     },
+    CommandFolders {
+        chat: String,
+        epoch: String,
+        project: Vec<String>,
+    },
+    CommandKnown {
+        chat: String,
+        epoch: String,
+        id: String,
+        path: PathBuf,
+    },
     CommandReveal {
         chat: String,
         epoch: String,
@@ -257,6 +268,17 @@ pub async fn chat_command(
                 return authorized(&window, &chat)?.picked(&chat, &epoch, &path);
             }
         }
+        Request::CommandFolders {
+            chat,
+            epoch,
+            project,
+        } => return authorized(&window, &chat)?.folders(&chat, &epoch, &project),
+        Request::CommandKnown {
+            chat,
+            epoch,
+            id,
+            path,
+        } => return authorized(&window, &chat)?.known(&chat, &epoch, &id, &path),
         Request::CommandLink { chat, epoch, token } => {
             authorized(&window, &chat)?.link(&chat, &epoch, token)?;
         }

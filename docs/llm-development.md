@@ -5718,7 +5718,8 @@ coverage claim. A denied or failed query cannot establish an empty list.
 document publication in the Square workspace. A linked folder changes
 the default command location for one conversation. Only the signed
 command card can open the native picker and confirm its one-use selection.
-The folder label requests a native reveal using only the chat and epoch.
+The folder label asks the page to show `FolderPanel` (`SHOW_FILES`). **Show in
+Finder**, in the menu, requests a native reveal using only the chat and epoch.
 Revalidate the binding before showing it in the file manager. Keep Files
 bound to Square storage. Group finished commands in live and saved views
 without changing receipt matching, approval cards or active job controls.
@@ -5742,6 +5743,22 @@ status and stop controls. Changing a command's folder in an approval
 card affects only that command. After successful chat deletion, a
 private `forget` request removes the chat's local link and inactive
 command records. Unlinking never modifies a checkout.
+
+`Commands::link` also writes `recent-v1-*.json` in the profile, one file per path,
+so that a damaged file hides one folder only. A failure there never undoes the
+link. `known` reads these files and the links themselves, which cover older
+versions of the app; `available` drops a folder that is missing, replaced
+(its identity is compared) or not allowed, without opening it. The list has no cap:
+the menu scrolls. A recent folder is not a grant. `command_known` takes the id
+and the path that the card showed, then makes the same one-use preview as the
+picker, and `command_link` runs every check again. The page only says which
+conversations belong to the project (`projectchats`), which sorts the list. Paths
+go to the closed card, when the menu is opened, and the page has no call to ask for
+them. That is no secrecy against a hostile script in the page: it can replace the
+browser functions that the card uses to draw. The menu links in one click unless
+`unsavedHere` finds unsaved text in the current folder; it then asks first.
+`folder.ts` announces another linked folder with `FOLDER_LINKED`, and `FolderPanel`
+drops the tree and the results of the old one.
 
 **Desktop permissions.** The native broker in
 `desktop/src-tauri/src/commands.rs` owns one command mode per desktop

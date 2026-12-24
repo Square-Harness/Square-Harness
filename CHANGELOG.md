@@ -32,9 +32,8 @@
   Auto can apply routine edits in all linked folders if you opt in.
   Turn off shell commands in **Focus next message…** → **Edit** for one message. Check
   the changed text in the proposal before you apply it or undo an edit.
-- Open **Files** directly from the desktop message box. Click a linked
-  folder's name to show it in the file manager. Expand a command count
-  to see the individual commands.
+- Open **Files** directly from the desktop message box. Expand a command
+  count to see the individual commands.
 - Choose **Ask**, **Auto** or **Full access** once for all desktop chats
   and workspaces. The choice survives restarts and provider changes.
   Select your mode again if you previously saved it for one folder.
@@ -57,6 +56,11 @@
   and Square asks before the Trash, naming the unsaved changes that would go.
 - In Square Desktop, a message waits when files of the linked folder have unsaved
   changes: **Save and send**, **Send anyway** or **Not now**. A dot marks those files.
+- In Square Desktop, **Link folder** lists the folders already used in the project,
+  then the recent ones, and links one in a click; **Explore…** opens the system's
+  picker. Click the linked folder's name to browse it in Square; **Show in
+  Finder** is in the menu beside it. Square asks before you leave a folder that has
+  unsaved changes.
 - Change the keys for finding in a file, saving and searching conversations
   in **Personalization** → **Shortcuts**. Saving a file again while a save
   is still under way now saves your latest text.

@@ -74,7 +74,7 @@ struct Remembered {
     tag: Vec<u8>,
 }
 
-fn private_file(path: &Path) -> Option<fs::File> {
+pub(super) fn private_file(path: &Path) -> Option<fs::File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -104,7 +104,10 @@ fn clear(path: &Path) -> Result<(), String> {
 
 pub(super) fn eligible(profile: &Path, root: &Folder) -> Result<(), String> {
     root.open()?;
-    let path = &root.path;
+    eligible_path(profile, &root.path)
+}
+
+pub(super) fn eligible_path(profile: &Path, path: &Path) -> Result<(), String> {
     let data = profile
         .canonicalize()
         .map_err(|_| "Cannot check the desktop profile.")?;

@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom'
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
-import { FILES_WIDTH, filesShown, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
+import { FILES_WIDTH, filesShown, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_FILES, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
@@ -267,6 +267,12 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
+  })
+  useEffect(() => {
+    if (!explorable) return
+    const show = () => { if (route.id === chat.id) showFiles() }
+    window.addEventListener(SHOW_FILES, show)
+    return () => window.removeEventListener(SHOW_FILES, show)
   })
   const fileKeys = useShortcuts().openFile
   const openFile = (key: string) => { const target = targets.current.get(key); openFileTab(key, typeof target === 'object' ? target : undefined) }

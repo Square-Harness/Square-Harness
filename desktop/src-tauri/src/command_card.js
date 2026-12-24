@@ -119,6 +119,21 @@
       border-radius:var(--r-control); background:var(--code-bg); }
     .link .why { font:var(--label); }
     .link .change { padding-left:0; }
+    .link .here { display:flex; flex-wrap:wrap; gap:4px 16px; }
+    .link .unsaved { margin:9px 0; padding:8px 11px; border-left:3px solid var(--ochre); background:var(--paper-2); border-radius:4px; }
+    .link .unsaved p { margin:0; }
+    .link .unsaved ul { margin:4px 0; padding-left:18px; max-height:16vh; overflow:auto; overflow-wrap:anywhere; }
+    .folders { margin:9px 0; border:1px solid var(--line); border-radius:var(--r-control); overflow:hidden; }
+    .folders .known { max-height:34vh; overflow:auto; overscroll-behavior:contain; padding:4px; }
+    .folders h4 { margin:6px 8px 2px; font:var(--label); color:var(--text-2); }
+    .folders p { margin:6px 8px; }
+    .folders .known-folder { display:flex; align-items:center; gap:9px; width:100%; min-height:32px; padding:5px 8px; border:0;
+      background:transparent; text-align:left; font:var(--ui); font-weight:500; }
+    .folders .known-folder:enabled:hover { background:var(--hover); color:var(--text); }
+    .folders .known-folder span { flex:1; min-width:0; overflow-wrap:anywhere; }
+    .folders .known-folder small { font:var(--small); color:var(--text-2); }
+    .folders .known-folder > small { flex:none; color:var(--text-3); }
+    .folders .explore { border-top:1px solid var(--line); border-radius:0; padding-left:12px; }
     .link summary { cursor:pointer; font:var(--small); color:var(--text-2); }
     /* Keep a permission change away from a pending Run once button. */
     .reviews:not(:empty) + div .controls { order:-1; margin-left:0; }
@@ -212,7 +227,7 @@
     @media (max-width:760px) { button { height:44px; } .manage { width:32px; } }
     @container chat (max-width:580px) {
       button { padding:0 5px; }
-      .linked .reveal::before { content:none; }
+      .linked .browse::before { content:none; }
       .workspace span { display:none; }
     }
   `
@@ -286,7 +301,7 @@
     if (s.viewChanges) s.viewChanges.disabled = stale
     if (s.code) s.code.disabled = s.reset.disabled = stale
     if (s.folder) s.folder.disabled = stale
-    if (s.reveal) s.reveal.disabled = stale
+    if (s.browse) s.browse.disabled = stale
     for (const b of s.panel.querySelectorAll('button:not(.changes button)')) b.disabled = stale
   }
 
@@ -339,24 +354,53 @@
     s.opener = null
   }
 
+  /** Files of the folder linked here with unsaved text. The page holds the text, so it names them. */
+  function unsavedHere(s) {
+    const {linked, revision} = s.data, prefix = 'folder:' + revision + ':', paths = []
+    if (!linked || !revision) return paths
+    for (const key of window.squareUnsavedPaths?.() ?? [])
+      if (typeof key === 'string' && key.startsWith(prefix)) paths.push(key.slice(prefix.length))
+    return paths
+  }
+
+  function unsavedNote(paths) {
+    const box = node('div', null, 'unsaved'), names = node('ul')
+    box.setAttribute('role', 'alert')
+    for (const path of paths) names.append(node('li', path))
+    box.append(node('p', paths.length === 1 ? 'This file has unsaved changes:' : 'These files have unsaved changes:'), names,
+      node('p', 'The text stays open for you to copy, but it can no longer be saved in the current folder. To save it there, cancel first.'))
+    return box
+  }
+
   // The page can open a conversation or browse Square storage. Only the
-  // trusted card can pick a checkout and confirm its one-use native token.
+  // trusted card can choose a checkout and confirm its one-use native token.
   let newFolderChat
-  async function pickFolder(s) {
-    const {epoch} = s.data
-    if (!s.chat) {
-      s.folderHost.dispatchEvent(new CustomEvent('newfolder', {
-        detail: id => { if (active(s)) newFolderChat = id },
-      }))
-      return
-    }
+  /** Open the menu. A conversation is needed first: its link belongs to it. */
+  function linkMenu(s, opener) {
+    if (s.chat) return s.opener === opener ? closePicker(s) : folderPanel(s, null, opener)
+    s.folderHost.dispatchEvent(new CustomEvent('newfolder', {
+      detail: id => { if (active(s)) newFolderChat = id },
+    }))
+  }
+
+  /** `action`: the system's picker, or a folder of the menu. `direct`: link it without another question, unless
+   * unsaved text would be left behind. `epoch` is the one the menu was drawn with, so what it said still holds. */
+  async function pickFolder(s, action = 'command_pick', args = {}, direct = false) {
+    if (!s.chat) return linkMenu(s)
+    const epoch = args.epoch ?? s.data.epoch
     s.busy = true
     setStale(s, true)
     s.error.textContent = ''
     s.revision++
     try {
-      const selected = await invoke('command_pick', {epoch})
-      if (active(s) && selected) folderPanel(s, selected)
+      const selected = await invoke(action, {...args, epoch})
+      // Never go on in another conversation: the next request would be made there.
+      if (active(s) && selected) {
+        if (direct && !unsavedHere(s).length) {
+          await invoke('command_link', {epoch, token:selected.token})
+          if (active(s)) closePicker(s)
+        } else folderPanel(s, selected)
+      }
     } catch (error) {
       s.error.textContent = String(error)
     } finally {
@@ -365,49 +409,129 @@
     }
   }
 
-  function folderPanel(s, selected) {
+  const dates = new Intl.RelativeTimeFormat('en', {numeric:'auto'})
+  function ago(ms) {
+    const day = at => new Date(at).setHours(0, 0, 0, 0)
+    const days = Math.min(0, Math.round((day(ms) - day(Date.now())) / 86400000))
+    if (days < -30) return new Date(ms).toLocaleDateString('en', {day:'numeric', month:'short', year:'numeric'})
+    const text = dates.format(days, 'day')
+    return text[0].toUpperCase() + text.slice(1)
+  }
+
+  /** The folders of the project, then the others, then the system's picker. */
+  function folderList(s, epoch) {
+    const box = node('div', null, 'folders'), lists = node('div', null, 'known')
+    const wait = node('p', 'Looking for your folders…', 'why')
+    lists.append(wait)
+    box.append(lists, button(s, 'Explore…', 'known-folder dir explore', () => pickFolder(s, 'command_pick', {epoch})))
+    // The page knows which conversations are in the project. That only sorts the list.
+    let project = []
+    s.folderHost.dispatchEvent(new CustomEvent('projectchats', {
+      detail: ids => { project = Array.from(ids, String) },
+    }))
+    const row = folder => {
+      const {id, path, place, chats, linked_ms, inside_storage} = folder
+      const b = button(s, null, 'known-folder dir', () => pickFolder(s, 'command_known', {epoch, id, path}, true))
+      const text = node('span'), end = chats ? chats + (chats === 1 ? ' conversation' : ' conversations') : ago(linked_ms)
+      text.append(node('bdi', folderName(path)), ' ', node('small', place + (inside_storage ? ' · in the Square workspace, visible to its other chats' : '')))
+      b.append(text, node('small', end))
+      b.title = path
+      b.setAttribute('aria-label', 'Link ' + folderName(path) + ' · ' + path + ' · ' + end)
+      return b
+    }
+    invoke('command_folders', {epoch, project}).then(found => {
+      if (!active(s) || !box.isConnected) return
+      lists.replaceChildren()
+      for (const [title, folders] of [['Already used in this project', found.project], ['Recent', found.recent]]) {
+        if (!folders.length) continue
+        const group = node('div')
+        group.setAttribute('role', 'group')
+        group.setAttribute('aria-label', title)
+        group.append(node('h4', title))
+        for (const folder of folders) group.append(row(folder))
+        lists.append(group)
+      }
+      if (s.stale) setStale(s, true)
+      if (!lists.childElementCount) lists.append(node('p', 'Folders you link will be listed here.', 'why'))
+    }).catch(() => { wait.textContent = 'Your folders could not be listed. Explore… still works.' })
+    return box
+  }
+
+  function accessText({mode, allow_edits}) {
+    return mode === 'full' ? 'Full access · Commands can run outside this folder without approval.'
+      : mode === 'auto' ? 'Auto · ' + (allow_edits ? 'Routine edits are automatic.' : 'Review edits first.')
+      : 'Ask · Review commands and edits first.'
+  }
+
+  function folderPanel(s, selected, opener = s.folder) {
     const {workspace, branch, linked, disconnected, epoch, provider} = s.data
     const box = node('article', null, 'picker link')
     const header = node('header')
-    const title = selected ? 'Link this folder to the conversation?' : disconnected
-      ? 'Reconnect this folder' : linked ? 'Linked folder' : 'Square workspace'
-    header.append(node('strong', title))
+    header.append(node('strong', selected ? 'Link this folder to the conversation?' : disconnected
+      ? 'Reconnect this folder' : linked ? 'Linked folder' : s.chat ? 'Link a folder' : 'Square workspace'))
     const ref = selected ? selected.branch : branch
     if (ref) header.append(node('code', ref))
-    box.append(header, node('code', selected?.path || workspace, 'path'))
+    box.append(header)
+    const unsaved = selected ? unsavedHere(s) : []
+    if (selected || linked || !s.chat) box.append(node('code', selected?.path || workspace, 'path'))
     if (selected) {
-      const access = selected.mode === 'full' ? 'Full access · Commands can run outside this folder without approval.'
-        : selected.mode === 'auto' ? 'Auto · ' + (selected.allow_edits ? 'Routine edits are automatic.' : 'Review edits first.')
-        : 'Ask · Review commands and edits first.'
-      box.append(node('p', recipientLabel(provider) + ' · ' + access))
+      box.append(node('p', recipientLabel(provider) + ' · ' + accessText(selected)))
       if (selected.inside_storage) box.append(node('p', 'This folder is also visible to other workspace chats.', 'why'))
+      if (unsaved.length) box.append(unsavedNote(unsaved))
     } else if (disconnected) {
       box.append(node('p', 'The folder moved or changed. Choose it again or unlink it before running commands.'))
-    } else if (linked) {
-      box.append(button(s, 'Focus next message…', 'change', () => codePanel(s)))
-    } else box.append(node('p', 'Link a folder to work on local code in this chat.'))
+    } else if (!linked) {
+      box.append(node('p', 'Link a folder to work on local code in this chat.'))
+    }
+    if (!selected && linked) {
+      const here = node('div', null, 'here')
+      if (!disconnected) here.append(
+        button(s, revealLabel, 'change', () => send(s, 'command_reveal', {epoch})),
+        button(s, 'Focus next message…', 'change', () => codePanel(s)))
+      here.append(button(s, 'Unlink', 'change', () => unlinkFolder(s, epoch)))
+      box.append(here)
+    }
+    const footer = node('footer'), actions = node('div', null, 'controls')
+    if (!selected && s.chat) {
+      box.append(folderList(s, epoch),
+        node('p', 'With a linked folder: ' + recipientLabel(provider) + ' · ' + accessText(s.data), 'why'))
+    }
     if (s.data.jobs.some(j => j.status === 'running'))
       box.append(node('p', 'Running commands stay in their original folders.', 'why'))
-    const footer = node('footer'), actions = node('div', null, 'controls')
     if (!selected) footer.append(button(s, 'Switch Square workspace…', 'change', () => {
       closePicker(s)
       s.folderHost.dispatchEvent(new Event('workspace'))
     }))
-    const link = token => send(s, 'command_link', {epoch, token})
     if (selected) {
       actions.append(button(s, 'Cancel', '', () => closePicker(s)),
-        button(s, 'Link folder', 'approve', () => link(selected.token)))
+        button(s, unsaved.length ? 'Change folder anyway' : 'Link folder', 'approve',
+          () => send(s, 'command_link', {epoch, token:selected.token})))
     } else {
-      if (linked) actions.append(button(s, 'Unlink', '', () => link(null)))
-      actions.append(button(s, 'Done', '', () => closePicker(s)),
-        button(s, disconnected ? 'Reconnect…' : linked ? 'Change folder…' : 'Link folder…',
-          'approve', () => pickFolder(s)))
+      actions.append(button(s, 'Done', '', () => closePicker(s)))
+      if (!s.chat) actions.append(button(s, 'Link folder…', 'approve', () => linkMenu(s)))
     }
     footer.append(actions)
     box.append(footer)
-    openPicker(s, box, s.folder, actions.lastChild)
+    // The keyboard goes to the menu, not to one of its buttons: a key held down must not choose a folder.
+    const menu = !selected && s.chat
+    if (menu) box.tabIndex = -1
+    openPicker(s, box, opener, menu ? box : unsaved.length ? actions.firstChild : actions.lastChild)
   }
 
+  function unlinkFolder(s, epoch) {
+    const unsaved = unsavedHere(s), unlink = () => send(s, 'command_link', {epoch, token:null})
+    if (!unsaved.length) return unlink()
+    const box = node('article', null, 'picker link'), header = node('header')
+    header.append(node('strong', 'Unlink this folder?'))
+    const footer = node('footer'), actions = node('div', null, 'controls')
+    const cancel = button(s, 'Cancel', '', () => closePicker(s))
+    actions.append(cancel, button(s, 'Unlink anyway', 'approve', unlink))
+    footer.append(actions)
+    box.append(header, node('code', s.data.workspace, 'path'), unsavedNote(unsaved), footer)
+    openPicker(s, box, s.folder, cancel)
+  }
+
+  const revealLabel = /Mac/.test(navigator.platform) ? 'Show in Finder' : 'Show in file manager'
   function folderName(path) {
     return path.split(/^Win/.test(navigator.platform) ? /[\\/]/ : '/').pop() || path
   }
@@ -420,14 +544,14 @@
     s.folderHost = host
     const split = linked && !disconnected
     const group = node('div', null, split ? 'group linked' : 'group')
-    s.reveal = null
+    s.browse = null
     if (split) {
-      const reveal = button(s, null, 'reveal', () => send(s, 'command_reveal', {epoch}))
-      reveal.append(node('span', folderName(workspace)))
-      reveal.title = (/Mac/.test(navigator.platform) ? 'Show in Finder' : 'Show in file manager') + ' · ' + workspace
-      reveal.setAttribute('aria-label', reveal.title)
-      group.append(reveal)
-      s.reveal = reveal
+      const browse = button(s, null, 'browse', () => host.dispatchEvent(new Event('files')))
+      browse.append(node('span', folderName(workspace)))
+      browse.title = 'Browse ' + folderName(workspace) + ' · ' + workspace
+      browse.setAttribute('aria-label', browse.title)
+      group.append(browse)
+      s.browse = browse
     }
     const b = button(s, null, disconnected ? 'missing' : split ? 'manage' : 'workspace', () => {
       if (s.opener === b) closePicker(s)
@@ -443,7 +567,7 @@
     root.replaceChildren(node('style', folderStyle), group)
     if (s.chat && s.chat === newFolderChat) {
       newFolderChat = null
-      queueMicrotask(() => { if (active(s)) pickFolder(s) })
+      queueMicrotask(() => { if (active(s)) folderPanel(s) })
     }
   }
 
@@ -776,7 +900,8 @@
       s.viewChanges.hidden = !hasChanges(s)
       root.append(s.viewChanges, s.code, s.reset)
     } else if (!disconnected) {
-      const link = button(s, 'Link folder', 'link-code', () => pickFolder(s))
+      const link = button(s, 'Link folder', 'link-code', () => linkMenu(s, link))
+      link.setAttribute('aria-expanded', 'false')
       link.title = 'Choose a local folder to inspect, plan, review or edit code'
       root.append(link)
     }

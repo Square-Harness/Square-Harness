@@ -28,7 +28,7 @@ import { useInFront } from '../keptTabs'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
 import { dataUrl, FolderBase, linkedChange, readLinkedFile, type LinkedChange } from '../linkedFile'
-import { FOLDER_SAVED, folderDiff, hasFolder, readFolderFile, saveFolderFile, type FolderDiff, type FolderSaved } from '../folder'
+import { FOLDER_LINKED, FOLDER_SAVED, folderDiff, hasFolder, readFolderFile, saveFolderFile, type FolderDiff, type FolderSaved } from '../folder'
 import { drafts, showLinked } from '../fileDrafts'
 import { DiffView } from '../components/Changes'
 import { FilesMenu } from '../components/FolderPanel'
@@ -418,11 +418,13 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     if (!linked || !inFront) return
     const back = () => { void compare() }
     window.addEventListener('focus', back)
+    window.addEventListener(FOLDER_LINKED, back)
     document.addEventListener('visibilitychange', back)
     view.current?.addEventListener('pointerenter', back)
     const box = view.current
     return () => {
       window.removeEventListener('focus', back)
+      window.removeEventListener(FOLDER_LINKED, back)
       document.removeEventListener('visibilitychange', back)
       box?.removeEventListener('pointerenter', back)
     }
@@ -439,6 +441,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // digest returned by the first write. Typing alone never adds a save to the queue.
   const writing = useRef<Promise<boolean> | null>(null)
   const requestedText = useRef('')
+  // The file each save turned a shown one into: a key pressed before that result is on screen still starts from the old one.
+  const written = useRef(new WeakMap<ViewedFile, ViewedFile>())
   /** Save `text` (the draft by default); false when it was refused or failed, true when there is nothing to save. */
   /** A write-up kept with its job goes into the folder, with the reader's edit of it if any: the copy made (the same
    * one for requests that overlap), or null when it could not be made. Nothing is unsaved afterwards. */
@@ -525,7 +529,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       requestedText.current = content
       return writing.current
     }
-    if (content === file.text) return true
+    let known = file
+    for (let next = written.current.get(known); next; next = written.current.get(known)) known = next
+    if (content === known.text) return true
     requestedText.current = content
     setSaving(true); setError('')
     const write = async (sha: string) => {
@@ -535,7 +541,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           text = requestedText.current
           const result = await api.saveFile(path, text, sha)
           sha = result.sha256
-          setFile({ ...file, text, sha256: sha, size: result.size, updated_at: new Date().toISOString() })
+          const next = { ...known, text, sha256: sha, size: result.size, updated_at: new Date().toISOString() }
+          written.current.set(known, next)
+          known = next
+          setFile(next)
           window.dispatchEvent(new Event(REFRESH_CITATIONS))
         } while (text !== requestedText.current)
         setSaved('Saved')
@@ -549,7 +558,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         setSaving(false)
       }
     }
-    writing.current = write(file.sha256)
+    writing.current = write(known.sha256!)
     return writing.current
   }, [file, path, draft, dirty, writeup, toFolder])
 
