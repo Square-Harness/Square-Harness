@@ -117,19 +117,26 @@ fn main() -> Result<()> {
         .open(cache.join("builder.lock"))?;
     lock.lock()?;
     match args.as_slice() {
-        [cmd, target] if cmd=="python" || cmd=="package" => {
+        [cmd, target] if matches!(cmd.as_str(), "python" | "compile" | "package") => {
             ensure!(target==native, "Build {target} on its native system (host is {native})");
             python::build(&desktop,target)?;
             sandbox::build(&desktop,target)?;
-            if cmd=="package" {
+            if cmd!="python" {
                 notices(&desktop)?;
-                release::package(&desktop,target)?;
+                release::package(&desktop,target,if cmd=="compile" {release::Step::Compile} else {release::Step::All})?;
             }
         }
+        [cmd, target] if cmd=="bundle" => {
+            ensure!(target==native, "Bundle {target} on its native system (host is {native})");
+            release::package(&desktop,target,release::Step::Bundle)?;
+        }
         [cmd] if cmd=="notices" => notices(&desktop)?,
-        [cmd, rest @ ..] if cmd=="feed" => feed::write(&desktop, rest)?,
+        [cmd, feed] if cmd=="describe" => print!("{}", feed::describe(Path::new(feed))?),
+        [cmd, rest @ ..] if cmd=="feed" => feed::write(rest)?,
+        [cmd, feed] if cmd=="verify" => { feed::verify_published(feed)?; }
+        [cmd, rest @ ..] if cmd=="promote" => feed::promote(rest)?,
         [cmd] if cmd=="check" => python::check(&desktop.join("src-tauri/resources/python"))?,
-        _ => bail!("Usage: cargo xtask python <target> | notices | version [--tag TAG] | package <target> | feed <version> <base-url> [notes] | check"),
+        _ => bail!("Usage: cargo xtask python <target> | notices | version [--tag TAG] | package <target> | compile <target> | bundle <target> | feed <version> <assets> <base-url> <notes> <platform>... | describe <feed.json> | verify <feed> | promote <feed> <site> | check"),
     }
     Ok(())
 }

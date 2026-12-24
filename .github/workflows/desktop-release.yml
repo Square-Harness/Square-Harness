@@ -1,0 +1,304 @@
+name: Desktop release
+
+# One maintainer action: run this from main with the version to release. It builds, signs and
+# tests every public package and leaves them in a draft release. It never publishes. A maintainer
+# publishes the draft, then moves the update feed on the website (desktop/release/RUNBOOK.md).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, as cargo xtask version prints it (1.6.0 or 1.6.0-rc.1)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: desktop-v${{ inputs.version }}
+  # The public key goes into the app. Only the sign job reads the private key.
+  SQH_UPDATER_PUBKEY: ${{ vars.SQH_UPDATER_PUBKEY }}
+  # Only set while the key changes (RUNBOOK.md, Keys).
+  SQH_UPDATER_NEXT_PUBKEY: ${{ vars.SQH_UPDATER_NEXT_PUBKEY }}
+
+jobs:
+  check:
+    if: github.repository == 'Square-Harness/Square-Harness'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the revision before anything is built or signed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "Run this workflow from main."
+          [ -n "$SQH_UPDATER_PUBKEY" ] || fail "The variable SQH_UPDATER_PUBKEY is not set."
+          (cd desktop && cargo xtask version --tag "$RELEASE_TAG")
+          [ "$(cd desktop && cargo xtask version)" = "$VERSION" ] || fail "Write the version as cargo xtask version prints it."
+          [ -s "desktop/release/notes/$VERSION.md" ] || fail "desktop/release/notes/$VERSION.md is missing."
+          refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" --jq '.[].ref')"
+          if grep -qx "refs/tags/$RELEASE_TAG" <<< "$refs"; then
+            fail "$RELEASE_TAG exists. A published version never changes: release a new one."
+          fi
+          passed="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          [ "$passed" -gt 0 ] || fail "CI has not passed on $GITHUB_SHA."
+
+  # The packaging command has few dependencies. It is built apart from the app's hundreds, since it
+  # later runs beside Apple's certificate.
+  packager:
+    needs: check
+    runs-on: ${{ matrix.os }}
+    outputs:
+      macOS-Apple-silicon: ${{ steps.build.outputs.macOS-Apple-silicon }}
+      Linux-x86_64: ${{ steps.build.outputs.Linux-x86_64 }}
+    strategy:
+      matrix:
+        os: [macos-26, ubuntu-22.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-tools
+        with:
+          compile: 'false'
+      - name: Test and build the packaging command
+        id: build
+        working-directory: desktop
+        run: |
+          cargo test --locked -p xtask
+          cargo build --locked -p xtask
+          echo "$PACKAGE_LABEL=$(shasum -a 256 target/debug/xtask | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packager-${{ env.PACKAGE_LABEL }}
+          path: desktop/target/debug/xtask
+          if-no-files-found: error
+          retention-days: 30 # as long as an approval may take
+
+  # The build scripts of every dependency run here, so this job has no secret.
+  compile:
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-26, ubuntu-22.04]
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-tools
+      - name: Compile the app
+        working-directory: desktop
+        run: cargo xtask compile "$PACKAGE_TARGET"
+      - name: Run the launcher's tests
+        working-directory: desktop
+        env:
+          SQH_REQUIRE_PYTHON: '1'
+        run: cargo test --workspace --locked
+      # An archive keeps the links and executable modes that artifacts drop.
+      - name: Collect what the package job needs
+        run: |
+          tar -cf "$RUNNER_TEMP/compiled.tar" desktop/src-tauri/resources \
+            "desktop/target/$PACKAGE_TARGET/release/square-harness-desktop"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiled-${{ env.PACKAGE_LABEL }}
+          path: ${{ runner.temp }}/compiled.tar
+          if-no-files-found: error
+          retention-days: 30 # as long as an approval may take
+
+  # From here on, nothing is compiled: these jobs only run checked tools. The environment holds the
+  # keys and asks a maintainer for approval.
+  package:
+    needs: [packager, compile]
+    runs-on: ${{ matrix.os }}
+    environment: desktop-signing
+    strategy:
+      matrix:
+        include:
+          - os: macos-26
+            label: macOS-Apple-silicon
+          - os: ubuntu-22.04
+            label: Linux-x86_64
+    env:
+      TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-tools
+        with:
+          compile: 'false'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packager-${{ matrix.label }}
+          path: ${{ runner.temp }}/packager
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled-${{ matrix.label }}
+          path: ${{ runner.temp }}/compiled
+      - name: Unpack the compiled app
+        env:
+          PACKAGER: ${{ needs.packager.outputs[matrix.label] }}
+        run: |
+          # Any job of this run could have replaced the file. Only the packager job knows its sum.
+          echo "$PACKAGER  $RUNNER_TEMP/packager/xtask" | shasum -a 256 -c
+          chmod +x "$RUNNER_TEMP/packager/xtask"
+          # Build scripts could have added anything to this archive. Take the two parts that the
+          # packages contain, so that nothing replaces the configuration or scripts of this job.
+          unpacked="$RUNNER_TEMP/unpacked"
+          mkdir "$unpacked"
+          tar -xf "$RUNNER_TEMP/compiled/compiled.tar" -C "$unpacked"
+          # The packager copies what a link names, so one that leaves the archive could publish a key.
+          if find "$unpacked" -type l -exec readlink {} \; | grep -E '^/|(^|/)\.\.(/|$)'; then
+            echo "::error::The compiled app has a link to another folder."
+            exit 1
+          fi
+          rm -rf desktop/src-tauri/resources
+          mkdir -p "desktop/target/$PACKAGE_TARGET/release"
+          for part in desktop/src-tauri/resources "desktop/target/$PACKAGE_TARGET/release/square-harness-desktop"; do
+            [ ! -L "$unpacked/$part" ]
+            mv "$unpacked/$part" "$part"
+          done
+      - name: Open the Developer ID certificate
+        if: runner.os == 'macOS'
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          # Without Apple's secrets, the next step accepts a prerelease and refuses a final version.
+          [ -n "$CERTIFICATE" ] || exit 0
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$API_KEY" > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain
+      - name: Package the app. On a Mac, sign and notarize it
+        working-directory: desktop
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/notary.p8
+        run: '"$RUNNER_TEMP/packager/xtask" bundle "$PACKAGE_TARGET"'
+      - name: Remove the certificate
+        if: always() && runner.os == 'macOS'
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/certificate.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      - name: Self-test the finished packages
+        run: desktop/release/self-test.sh "desktop/dist/$PACKAGE_TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.label }}
+          path: desktop/dist/${{ env.PACKAGE_TARGET }}/
+          if-no-files-found: error
+
+  # The update key decides what every installed app accepts. One tool reads it.
+  sign:
+    needs: package
+    runs-on: ubuntu-latest
+    environment: desktop-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tauri-cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Sign the packages that installed apps download
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          for package in dist/*.AppImage dist/*.app.tar.gz; do
+            cargo-tauri signer sign --app-version "$VERSION" "$package"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: dist/*.sig
+          if-no-files-found: error
+
+  # The feed carries a date, so it is written once, whatever has to be repeated afterwards.
+  feed:
+    needs: sign
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: dist
+      - name: Check every platform and write the update feed
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          cd desktop
+          cargo xtask feed "$VERSION" "$GITHUB_WORKSPACE/dist" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG" \
+            "release/notes/$VERSION.md" macOS-Apple-silicon Linux-x86_64
+          cargo xtask describe "$GITHUB_WORKSPACE/dist/feed.json" > "$GITHUB_WORKSPACE/description.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/
+            description.md
+          if-no-files-found: error
+
+  draft:
+    needs: feed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release # apart from the scripts of this job, which can write to the repository
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/dist/*
+      - name: Fill the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: desktop/release/draft.sh "$VERSION" "$GITHUB_SHA" release/dist release/description.md

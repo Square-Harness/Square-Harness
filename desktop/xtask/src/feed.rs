@@ -1,19 +1,50 @@
-//! The update feed (`latest-desktop.json`) for the signed updater: one entry per platform, each
-//! signature checked here against the public key before the feed is written, as the app will
-//! check it after downloading.
+//! The update feed: one signed package per platform for the app's updater, and the files that the
+//! website offers. `feed` writes it for a draft, `verify` checks what the public can download, and
+//! `promote` moves the website to it.
 
+use crate::python::digest;
+use crate::release::parse;
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
 use minisign_verify::{PublicKey, Signature};
 use serde_json::{json, Map, Value};
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
-/// The updater's target key for each package label of `release::package`.
-const TARGETS: &[(&str, &str, &str)] = &[
-    ("Linux-x86_64", "AppImage", "linux-x86_64-appimage"),
-    ("macOS-Apple-silicon", "app.tar.gz", "darwin-aarch64"),
-    ("macOS-Intel", "app.tar.gz", "darwin-x86_64"),
+struct Platform {
+    /// The package label of `release::package`.
+    label: &'static str,
+    /// The updater's key, and the extension of the package that it installs.
+    target: &'static str,
+    updates: &'static str,
+    /// For the download page.
+    system: &'static str,
+    name: &'static str,
+    needs: &'static str,
+    installers: &'static [(&'static str, &'static str)],
+}
+
+const PLATFORMS: &[Platform] = &[
+    Platform {
+        label: "macOS-Apple-silicon",
+        target: "darwin-aarch64",
+        updates: "app.tar.gz",
+        system: "mac",
+        name: "Mac with Apple silicon",
+        needs: "macOS 14 or later",
+        installers: &[("dmg", "disk image")],
+    },
+    Platform {
+        label: "Linux-x86_64",
+        target: "linux-x86_64-appimage",
+        updates: "AppImage",
+        system: "linux",
+        name: "Linux on x86-64",
+        needs: "Ubuntu 22.04 or later, or a system as recent",
+        installers: &[("deb", "for Ubuntu and Debian"), ("AppImage", "AppImage")],
+    },
 ];
 
 fn decode(text: &str) -> Result<String> {
@@ -23,19 +54,24 @@ fn decode(text: &str) -> Result<String> {
     Ok(String::from_utf8(bytes)?)
 }
 
-/// Check one package's signature with the maintainers' public key (as Tauri's updater does,
-/// including the signed version) and return the signature text for the feed.
-pub fn verify(package: &Path, pubkey: &str, version: &str) -> Result<String> {
-    let key = PublicKey::decode(&decode(pubkey).context("public key")?)
-        .map_err(|e| anyhow::anyhow!("public key: {e}"))?;
-    let sig_path = package.with_file_name(format!(
-        "{}.sig",
-        package.file_name().unwrap().to_string_lossy()
-    ));
-    let text = fs::read_to_string(&sig_path)
-        .with_context(|| format!("missing signature {}", sig_path.display()))?;
-    let signature = Signature::decode(&decode(&text).context("signature")?)
-        .map_err(|e| anyhow::anyhow!("signature {}: {e}", sig_path.display()))?;
+fn public_key() -> Result<String> {
+    std::env::var("SQH_UPDATER_PUBKEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())
+        .context("SQH_UPDATER_PUBKEY (the updater's public key) is not set")
+}
+
+pub fn parse_key(pubkey: &str) -> Result<PublicKey> {
+    PublicKey::decode(&decode(pubkey).context("public key")?)
+        .map_err(|e| anyhow::anyhow!("public key: {e}"))
+}
+
+/// Check a package against its signature with the maintainers' public key, including the signed
+/// version, as the installed app does.
+fn check_signature(package: &Path, text: &str, pubkey: &str, version: &str) -> Result<()> {
+    let key = parse_key(pubkey)?;
+    let signature = Signature::decode(&decode(text).context("signature")?)
+        .map_err(|e| anyhow::anyhow!("signature of {}: {e}", package.display()))?;
     key.verify(&fs::read(package)?, &signature, true)
         .map_err(|e| anyhow::anyhow!("{} does not match its signature: {e}", package.display()))?;
     let signed = signature
@@ -47,60 +83,367 @@ pub fn verify(package: &Path, pubkey: &str, version: &str) -> Result<String> {
         "{} was signed for version {signed:?}, not {version}",
         package.display()
     );
+    Ok(())
+}
+
+/// Read the signature beside a package, check it and return its text for the feed.
+pub fn verify(package: &Path, pubkey: &str, version: &str) -> Result<String> {
+    let name = package.file_name().unwrap().to_string_lossy();
+    let path = package.with_file_name(format!("{name}.sig"));
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("missing signature {}", path.display()))?;
+    check_signature(package, &text, pubkey, version)?;
     Ok(text.trim().to_string())
 }
 
-/// `cargo xtask feed <version> <base-url> [notes-file]`: read `dist/<target>/` and write
-/// `dist/latest-desktop.json`. Platforms without a signed package are left out (and listed).
-pub fn write(desktop: &Path, args: &[String]) -> Result<()> {
-    let (version, base, notes) = match args {
-        [v, b] => (v, b, String::new()),
-        [v, b, n] => (v, b, fs::read_to_string(n)?),
-        _ => bail!("Usage: cargo xtask feed <version> <base-url> [notes-file]"),
+/// `feed <version> <assets> <base-url> <notes-file> <platform>...` writes `<assets>/feed.json`.
+/// Every named platform must be complete: a release is offered for all of them or not at all.
+pub fn write(args: &[String]) -> Result<()> {
+    let [version, assets, base, notes, labels @ ..] = args else {
+        bail!("Usage: cargo xtask feed <version> <assets> <base-url> <notes-file> <platform>...");
     };
-    let pubkey = std::env::var("SQH_UPDATER_PUBKEY")
-        .ok()
-        .filter(|k| !k.trim().is_empty())
-        .context("SQH_UPDATER_PUBKEY (the updater's public key) is not set")?;
-    let dist = desktop.join("dist");
-    let mut platforms = Map::new();
-    for (label, ext, target) in TARGETS {
-        let name = format!("Square-Harness-{version}-{label}.{ext}");
-        let found = fs::read_dir(&dist)?
-            .flatten()
-            .map(|e| e.path().join(&name))
-            .find(|p| p.is_file());
-        let Some(package) = found else {
-            println!("{target}: no signed package ({name}) in {}", dist.display());
-            continue;
-        };
-        let signature = verify(&package, &pubkey, version)?;
-        let url = format!("{}/{name}", base.trim_end_matches('/'));
-        println!("{target}: {url}  signature checked");
-        platforms.insert(
-            (*target).into(),
-            json!({"signature": signature, "url": url}),
+    let parsed = parse(version)?;
+    let version = &parsed.semver;
+    let assets = Path::new(assets);
+    let base = base.trim_end_matches('/');
+    // GitHub shows a release beside its files. The website links to it.
+    let page = base.replacen("/releases/download/", "/releases/tag/", 1);
+    let notes = fs::read_to_string(notes)?;
+    ensure!(!notes.trim().is_empty(), "The release notes are empty");
+    ensure!(!labels.is_empty(), "Name the platforms of this release");
+    let pubkey = public_key()?;
+    let mut updates = Map::new();
+    let mut downloads = Vec::new();
+    for label in labels {
+        let platform = PLATFORMS
+            .iter()
+            .find(|p| p.label == label)
+            .with_context(|| format!("{label} has no public package"))?;
+        let file = |ext: &str| format!("Square-Harness-{version}-{label}.{ext}");
+        let package = file(platform.updates);
+        let signature = verify(&assets.join(&package), &pubkey, version)?;
+        updates.insert(
+            platform.target.into(),
+            json!({"signature": signature, "url": format!("{base}/{package}")}),
         );
+        for (ext, _) in platform.installers {
+            let name = file(ext);
+            let path = assets.join(&name);
+            let sum = digest(&path).with_context(|| format!("missing package {name}"))?;
+            let listed = fs::read_to_string(assets.join(format!("{name}.sha256")))
+                .with_context(|| format!("missing checksum of {name}"))?;
+            ensure!(
+                listed.split_whitespace().next() == Some(sum.as_str()),
+                "{name} differs from its checksum"
+            );
+            downloads.push(json!({
+                "platform": label,
+                "kind": ext,
+                "file": name,
+                "url": format!("{base}/{name}"),
+                "bytes": path.metadata()?.len(),
+                "sha256": sum,
+            }));
+        }
+        println!("{label}: complete, signature checked");
     }
-    ensure!(
-        !platforms.is_empty(),
-        "no signed package in {}",
-        dist.display()
-    );
     let feed = json!({
         "version": version,
         "notes": notes.trim(),
         "pub_date": now_rfc3339()?,
-        "platforms": Value::Object(platforms),
+        "page": page,
+        "platforms": Value::Object(updates),
+        "downloads": downloads,
     });
-    let out = dist.join("latest-desktop.json");
+    let out = assets.join("feed.json");
     fs::write(&out, serde_json::to_string_pretty(&feed)? + "\n")?;
     println!("wrote {}", out.display());
     Ok(())
 }
 
+fn fetch(url: &str, to: &Path) -> Result<()> {
+    // Plain HTTP only reaches a rehearsal server on this computer.
+    let local = url.starts_with("http://127.0.0.1:");
+    ensure!(local || url.starts_with("https://"), "{url} is not HTTPS");
+    let protocols = if local { "=http" } else { "=https" };
+    super::run(
+        Command::new("curl")
+            .args(["--fail", "--location", "--silent", "--show-error"])
+            .args(["--retry", "3", "--proto", protocols, "--output"])
+            .arg(to)
+            .arg(url),
+    )
+    .with_context(|| format!("downloading {url}"))
+}
+
+/// Download every file that a feed names, as a new user or an installed app would, and compare it
+/// with the feed. The argument is a file or the address of the live feed.
+pub fn verify_published(feed: &str) -> Result<Value> {
+    let scratch = tempfile::tempdir()?;
+    let text = if feed.starts_with("http") {
+        let path = scratch.path().join("feed.json");
+        fetch(feed, &path)?;
+        fs::read_to_string(path)?
+    } else {
+        fs::read_to_string(feed)?
+    };
+    let feed: Value = serde_json::from_str(&text).context("reading the feed")?;
+    let version = feed["version"].as_str().context("no version in the feed")?;
+    let pubkey = public_key()?;
+    let path = scratch.path().join("package");
+    // The page shows these in commands that people paste into a terminal.
+    let plain = |text: &str| {
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-/:".contains(&b);
+        text.bytes().all(allowed)
+    };
+    ensure!(
+        feed["page"].as_str().is_some_and(plain) && feed["pub_date"].as_str().is_some_and(plain),
+        "The release page or its date is unusual"
+    );
+    // The page would skip a file of a platform it does not know, or an update without an installer.
+    let files = feed["downloads"].as_array().context("no downloads")?;
+    let known = |file: &Value| PLATFORMS.iter().any(|p| file["platform"] == p.label);
+    ensure!(files.iter().all(known), "A file is for an unknown platform");
+    for p in PLATFORMS {
+        let mine: Vec<_> = files.iter().filter(|f| f["platform"] == p.label).collect();
+        let has = |ext: &str| mine.iter().any(|f| f["kind"] == ext);
+        let updates = feed["platforms"][p.target].is_object();
+        ensure!(
+            mine.is_empty() && !updates
+                || updates
+                    && mine.len() == p.installers.len()
+                    && p.installers.iter().all(|(ext, _)| has(ext)),
+            "{} is incomplete",
+            p.label
+        );
+    }
+    for item in files {
+        let (url, sum) = (item["url"].as_str(), item["sha256"].as_str());
+        let (url, sum) = url.zip(sum).context("incomplete download entry")?;
+        ensure!(
+            plain(url) && url.rsplit('/').next() == item["file"].as_str(),
+            "{url} has an unusual name"
+        );
+        fetch(url, &path)?;
+        ensure!(
+            Some(path.metadata()?.len()) == item["bytes"].as_u64() && digest(&path)? == sum,
+            "{url} is not the file that was tested"
+        );
+        println!("{url}  checksum matches");
+    }
+    let updates = feed["platforms"].as_object().context("no platforms")?;
+    ensure!(!updates.is_empty(), "no platforms");
+    for item in updates.values() {
+        let (url, signature) = (item["url"].as_str(), item["signature"].as_str());
+        let (url, signature) = url.zip(signature).context("incomplete platform entry")?;
+        fetch(url, &path)?;
+        check_signature(&path, signature, &pubkey, version)?;
+        println!("{url}  signature checked");
+    }
+    Ok(feed)
+}
+
+/// `promote <feed> <site>`: check the public files, then write the feed and the download page in a
+/// checkout of the website. Publishing that change is a separate decision, and reverting it
+/// withdraws the version.
+pub fn promote(args: &[String]) -> Result<()> {
+    let [feed, site] = args else {
+        bail!("Usage: cargo xtask promote <feed> <site>");
+    };
+    let feed = verify_published(feed)?;
+    let version = parse(feed["version"].as_str().unwrap_or_default())?;
+    let folder = Path::new(site).join("desktop");
+    let page = Path::new(site).join("download.html");
+    let read = |channel: &str| -> Result<Option<Value>> {
+        let path = folder.join(format!("{channel}.json"));
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+    };
+    let order = |feed: &Value| -> Result<_> {
+        Ok(parse(feed["version"].as_str().unwrap_or_default())?.order)
+    };
+    let newer = |channel: &str| -> Result<bool> {
+        Ok(match read(channel)? {
+            Some(current) => version.order > order(&current)?,
+            None => true,
+        })
+    };
+    let channel = version.channel();
+    let current = read(channel)?;
+    if let Some(current) = &current {
+        ensure!(
+            current["version"] != feed["version"] || *current == feed,
+            "{} is already published with other files. Give a rebuilt app a new version.",
+            version.semver
+        );
+        ensure!(
+            version.order >= order(current)?,
+            "The website already offers {}. To withdraw it, revert its change to the website.",
+            current["version"]
+        );
+    }
+    let text = serde_json::to_string_pretty(&feed)? + "\n";
+    let mut changes = vec![(folder.join(format!("{channel}.json")), text.clone())];
+    if channel == "stable" {
+        // Testers of a release candidate move on to its final version.
+        if newer("preview")? {
+            changes.push((folder.join("preview.json"), text));
+        }
+        let html = fs::read_to_string(&page).context("reading the download page")?;
+        let html = fill(&html, "downloads", &cards(&feed)?)?;
+        changes.push((page, fill(&html, "commands", &command_blocks(&feed)?)?));
+    }
+    fs::create_dir_all(&folder)?;
+    for (path, text) in changes {
+        fs::write(&path, text)?;
+        println!("wrote {}", path.display());
+    }
+    Ok(())
+}
+
+/// Replace what the page has between `<!-- name -->` and `<!-- /name -->`.
+fn fill(html: &str, name: &str, content: &str) -> Result<String> {
+    let (open, close) = (format!("<!-- {name} -->"), format!("<!-- /{name} -->"));
+    let (before, rest) = html
+        .split_once(&open)
+        .with_context(|| format!("the page has no {open}"))?;
+    let (_, after) = rest
+        .split_once(&close)
+        .with_context(|| format!("the page has no {close}"))?;
+    Ok(format!("{before}{open}\n{content}{close}{after}"))
+}
+
+fn offered(feed: &Value) -> Result<Vec<(&'static Platform, Vec<&Value>)>> {
+    let items = feed["downloads"].as_array().context("no downloads")?;
+    Ok(PLATFORMS
+        .iter()
+        .map(|p| {
+            let files = items.iter().filter(|i| i["platform"] == p.label).collect();
+            (p, files)
+        })
+        .filter(|(_, files): &(_, Vec<_>)| !files.is_empty())
+        .collect())
+}
+
+fn cards(feed: &Value) -> Result<String> {
+    let version = feed["version"].as_str().unwrap_or_default();
+    let mut out = String::new();
+    let date = feed["pub_date"].as_str().unwrap_or_default();
+    let date = date.get(..10).context("no date")?;
+    writeln!(
+        out,
+        "<p class=\"release-version\">Version {version}, <time datetime=\"{date}\">{date}</time>. \
+         <a href=\"{}\">What is new</a></p>\n<ul class=\"downloads\">",
+        feed["page"].as_str().context("no release page")?
+    )?;
+    for (platform, files) in offered(feed)? {
+        writeln!(
+            out,
+            "<li data-system=\"{}\">\n<h2>{}</h2>\n<p>{}</p>",
+            platform.system, platform.name, platform.needs
+        )?;
+        for (i, file) in files.iter().enumerate() {
+            let kind = platform
+                .installers
+                .iter()
+                .find(|(ext, _)| file["kind"] == *ext)
+                .map(|(_, kind)| kind)
+                .context("unknown package kind")?;
+            writeln!(
+                out,
+                "<a class=\"btn btn-large{}\" href=\"{}\">Download {kind}</a>\n\
+                 <p>{} MB</p>\n\
+                 <details><summary>SHA-256 checksum</summary><code>{}</code></details>",
+                if i == 0 { " btn-primary" } else { "" },
+                file["url"].as_str().unwrap_or_default(),
+                file["bytes"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    .div_ceil(1_000_000),
+                file["sha256"].as_str().unwrap_or_default()
+            )?;
+        }
+        writeln!(out, "</li>")?;
+    }
+    writeln!(out, "</ul>")?;
+    Ok(out)
+}
+
+/// The commands that install each package from a terminal, under the name of its system.
+fn commands(feed: &Value) -> Result<Vec<(&'static str, String)>> {
+    let mut out = Vec::new();
+    for (platform, files) in offered(feed)? {
+        for item in files {
+            let (file, url) = (
+                item["file"].as_str().unwrap_or_default(),
+                item["url"].as_str().unwrap_or_default(),
+            );
+            let (check, install) = match item["kind"].as_str().unwrap_or_default() {
+                "dmg" => ("shasum -a 256 -c", format!(
+                    "hdiutil attach -nobrowse -mountpoint /tmp/square-harness {file}\n\
+                     rm -rf \"/Applications/Square Harness.app\"\n\
+                     ditto \"/tmp/square-harness/Square Harness.app\" \"/Applications/Square Harness.app\"\n\
+                     hdiutil detach /tmp/square-harness"
+                )),
+                "deb" => ("sha256sum -c", format!("sudo apt install ./{file}")),
+                "AppImage" => ("sha256sum -c", format!("chmod +x {file}\n./{file}")),
+                kind => bail!("no instructions for {kind}"),
+            };
+            // Ubuntu and Debian desktops come with curl or wget, depending on the version.
+            let get = match item["kind"].as_str() {
+                Some("deb") => format!("(curl -fLO {url} ||\n wget -O {file} {url})"),
+                _ => format!("curl -fLO {url}"),
+            };
+            let system = match item["kind"].as_str() {
+                Some("deb") => "Ubuntu and Debian on x86-64",
+                Some("AppImage") => "Other Linux on x86-64",
+                _ => platform.name,
+            };
+            let sum = item["sha256"].as_str().unwrap_or_default();
+            let install = install.replace('\n', " &&\n");
+            out.push((
+                system,
+                format!("{get}\necho \"{sum}  {file}\" | {check} &&\n{install}"),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn command_blocks(feed: &Value) -> Result<String> {
+    let mut out = String::new();
+    for (system, text) in commands(feed)? {
+        writeln!(
+            out,
+            "<div class=\"code\">\n<div class=\"code-head\">{system}</div>\n\
+             <pre tabindex=\"0\">{}</pre>\n</div>",
+            text.replace('&', "&amp;")
+        )?;
+    }
+    Ok(out)
+}
+
+/// What GitHub says beside the files. The download page never shows a prerelease, so its testers
+/// find the commands here.
+pub fn describe(feed: &Path) -> Result<String> {
+    let feed: Value = serde_json::from_slice(&fs::read(feed)?)?;
+    let mut out = feed["notes"].as_str().context("no notes")?.to_owned() + "\n";
+    if parse(feed["version"].as_str().context("no version")?)?.channel() == "preview" {
+        out +=
+            "\n## Install this prerelease from a terminal\n\nQuit Square Harness first if it is \
+                open. On a Mac, use these commands rather than your browser: macOS can block a \
+                prerelease that a browser downloaded.\n";
+        for (system, text) in commands(&feed)? {
+            write!(out, "\n**{system}**\n\n```sh\n{text}\n```\n")?;
+        }
+    }
+    Ok(out)
+}
+
 fn now_rfc3339() -> Result<String> {
-    let output = std::process::Command::new("date")
+    let output = Command::new("date")
         .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
         .output()?;
     ensure!(output.status.success(), "date failed");

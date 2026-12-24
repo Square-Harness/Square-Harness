@@ -730,9 +730,8 @@ Use a new folder for the preview. Before opening an existing workspace,
 back it up, including `.mathagent/`. Saving a conversation can update its
 format. Older releases cannot open the updated copy.
 
-**Downloads.** Look for your platform in the attachments to a
-[release](https://github.com/Square-Harness/Square-Harness/releases).
-Some releases contain only the server and command-line package.
+**Downloads.** The [download page](https://squareharness.org/download.html) has
+the current version, its checksums and the commands to install it from a terminal.
 
 | Computer | File |
 | --- | --- |
@@ -746,15 +745,17 @@ Mac download requires an Apple chip.
 The app needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
 a `.sha256` checksum next to it.
 
-**On a Mac.** The app is not signed with a paid Apple certificate, so macOS
-asks you to confirm it once.
+**On a Mac.** Open the `.dmg` and drag **Square Harness** onto **Applications**.
+Open it from Applications: a copy opened from the disk image or from Downloads
+cannot update itself. macOS asks once whether to open an app from the internet.
 
-1. Open the `.dmg` and drag **Square Harness** onto **Applications**. Open it
-   from Applications, not from the disk image or Downloads: macOS may not
-   remember your approval for a copy run from there.
-2. macOS says *"Apple could not verify 'Square Harness' is free of malware…"*.
+Install a prerelease with the commands on its GitHub page: macOS can block one that
+a browser downloaded. A test build from GitHub Actions is not signed with an Apple
+certificate either, so macOS blocks it the first time:
+
+1. macOS says *"Apple could not verify 'Square Harness' is free of malware…"*.
    Click **Done**.
-3. Open **System Settings → Privacy & Security**. Near the bottom, next to
+2. Open **System Settings → Privacy & Security**. Near the bottom, next to
    *"Square Harness" was blocked*, click **Open Anyway**, then confirm with
    your password.
 
@@ -831,8 +832,8 @@ during compilation. The initial download is about 55–70 MB and needs
 about 250–350 MB on disk. Check **Workspace → LaTeX Status** for progress.
 Choose **Use system LaTeX** to turn downloads off. If an earlier preview
 installed TinyTeX, Square keeps those files and asks before using them again.
-On Linux, the `.deb` installs Perl. For the AppImage, install it with
-`sudo apt install perl` if missing.
+On Linux, the `.deb` installs Perl. For the AppImage, install Perl with your
+system's package manager if it is missing.
 
 **Feedback.** Desktop saves the report locally. Including a conversation
 trace is optional and starts off. Inspect the archive before sharing it.
@@ -1142,14 +1143,22 @@ have no desktop command tools. Python Lab retains its own sandbox and limits.
   why not if it can't.
 - **Show Log** shows the app's log file, to attach to a bug report. The app
   hides the interface's access token in it.
-- **Check for Updates…** looks for a new version. On a Mac and with the
-  AppImage, the app downloads it, checks its signature against the
-  maintainers' key built into the app, and installs it when you restart:
-  research tasks pause as when you quit, and shell commands stop. Your work
-  folder, settings, key and LaTeX are kept. An update whose download
+- **Check for Updates…** looks for a new version. The app also looks on its own
+  once a day and tells you at startup, once for each version. **Check for
+  Updates Daily** turns this off. On a Mac and with the AppImage, **Download**
+  fetches the new version while you work and checks its signature against the
+  maintainers' key built into the app. It is installed when you quit, unless you
+  choose to restart earlier. If the computer stops before that, the app offers
+  it again at the next start, or from this menu if you turned the daily check
+  off. Before a restart, the app names what it would interrupt, such as unsaved
+  changes, a message you have not sent or a running command. Work pauses as when
+  you quit: **Resume** continues it, and in a linked folder a new message does.
+  Your work folder, settings, key and LaTeX are kept. An update whose download
   fails or whose signature does not match changes nothing. With the `.deb`,
-  install the new `.deb` the same way as the first one. A build without the
-  update key (test builds from GitHub Actions) offers the Releases page instead.
+  install the new `.deb` the same way as the first one. A copy opened from a
+  disk image or in a folder it cannot write to says how to move it. A build
+  without the update key (test builds from GitHub Actions) offers the Releases
+  page instead.
 - **Releases** opens the Releases page.
 
 On Linux, **Download** opens a **Save As** dialog. Choose a destination or cancel.
