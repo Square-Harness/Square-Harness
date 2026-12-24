@@ -30,7 +30,8 @@ export type EditorHandle = {
   showLine: (line: number, top: number) => void
   /** Scroll so that these characters start a quarter of the way down; with `onlyIfHidden`, only when they are out of sight. */
   reveal: (from: number, to: number, onlyIfHidden?: boolean) => void
-  /** The boxes a passage is marked with, from the first, in the coordinates of the overlay. */
+  /** The boxes a passage is marked with, from the first, in the coordinates of the overlay; none while it is out of sight
+   * in an editor that draws only the lines shown. */
   boxesOf: (from: number, to: number) => Box[] | null
   /** A passage as a DOM range; an empty one gives the whole line it is on. */
   rangeOf: (from: number, to: number) => Range | null

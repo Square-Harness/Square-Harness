@@ -18,7 +18,7 @@ export const EditorMargin = createContext<MarginMode>(null)
 const WIDE_FROM = 760
 
 /** The margin an editor box of this width has, measured as it is resized. */
-function useMarginMode(box: RefObject<HTMLDivElement | null>, enabled: boolean): MarginMode {
+export function useMarginMode(box: RefObject<HTMLDivElement | null>, enabled: boolean): MarginMode {
   const [wide, setWide] = useState(false)
   useLayoutEffect(() => {
     const element = box.current
@@ -32,6 +32,14 @@ function useMarginMode(box: RefObject<HTMLDivElement | null>, enabled: boolean):
   return enabled ? wide ? 'wide' : 'narrow' : null
 }
 
+/** The text as HTML with only its lines `from`–`to` coloured: a large source's cited passage. */
+export function colourLines(text: string, language: Language | null, from: number, to: number) {
+  const rows = text.split('\n')
+  return [rows.slice(0, from - 1), rows.slice(from - 1, to), rows.slice(to)]
+    .map((part, index) => part.length ? colour(part.join('\n'), index === 1 ? language : null) : null)
+    .filter((part) => part !== null).join('\n')
+}
+
 function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Language, editable = false, always = false, errors?: ReadonlySet<number>) {
   const start = lines?.start, end = lines?.end
   // `always`: numbered whatever its size (passages are selected on the numbered lines); a large file then stays plain.
@@ -42,11 +50,7 @@ function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Lan
   const from = rangeOnly && start, to = rangeOnly && end
   const coloured = useMemo(() => {
     if (!enabled) return null
-    if (!from || !to) return colour(text, language)
-    const rows = text.split('\n')
-    return [rows.slice(0, from - 1), rows.slice(from - 1, to), rows.slice(to)]
-      .map((part, index) => part.length ? colour(part.join('\n'), index === 1 ? language : null) : null)
-      .filter((part) => part !== null).join('\n')
+    return from && to ? colourLines(text, language, from, to) : colour(text, language)
   }, [enabled, text, language, from, to])
   return useMemo(() => {
     if (coloured === null) return null
@@ -56,7 +60,7 @@ function useNumbered(name: string, text: string, lines?: LineRange, syntax?: Lan
 }
 
 /** Brings the cited lines of `box` into view, selected when they are in an `editor`. */
-function useRevealLines(box: RefObject<HTMLDivElement | null>, lines?: LineRange, editor?: EditorHandle) {
+export function useRevealLines(box: RefObject<HTMLDivElement | null>, lines?: LineRange, editor?: EditorHandle) {
   const start = lines?.start, end = lines?.end
   // A notebook tab kept behind the one in front keeps its caret and scroll when a citation is clicked again.
   const inFront = useRef(true)
@@ -125,7 +129,7 @@ export function CodeView({ name, text, lines, syntax }: { name: string; text: st
  * textarea grows with the text and the box around both scrolls, so the two always line up and typing, selection
  * and undo stay the browser's own. The line numbers sit in the copy's left margin, outside the text.
  */
-export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle }: {
+export type EditorProps = {
   name: string; value: string; onChange: (value: string) => void; autoFocus?: boolean; lines?: LineRange
   /** Lines the last compile of this source stopped at, marked in red. */
   errorLines?: ReadonlySet<number>
@@ -139,7 +143,9 @@ export function CodeEditor({ name, value, onChange, autoFocus = false, lines, on
   margin?: boolean
   /** Lets the viewer read the text, its selection and its places, and scroll to them. */
   handle?: RefObject<EditorHandle | null>
-}) {
+}
+
+export function CodeEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle }: EditorProps) {
   const numbered = useNumbered(name, value, lines, undefined, true, !!overlay || margin, errorLines)
   const box = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), copy = useRef<HTMLPreElement>(null)
   const drawn = useRef(value)

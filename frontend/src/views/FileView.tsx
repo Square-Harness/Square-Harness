@@ -4,7 +4,8 @@
 import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { api, apiFetch, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFRESH_CITATIONS, type CitedDocument, type FileQuote, type ReplyQuote, type CompileError, type FileCompile, type FilePlacement, type NotesAnchor, type PlacementChoice, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
-import { CodeEditor, CodeView } from '../components/CodeEditor'
+import { CodeView } from '../components/CodeEditor'
+import { FileEditor } from '../editor/FileEditor'
 import { fileSource, QuoteMargin } from '../components/FileQuote'
 import type { EditorHandle } from '../editor/handle'
 import { QUOTE_SEND, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
@@ -915,7 +916,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
             return result.office
           }} />}
         {file?.kind === 'markdown' && (editing
-          ? <CodeEditor name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret}
+          ? <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} caret={caret} autoFocus={!caret}
               overlay={quoteMargin} margin={!!quoteMargin} />
           : <NotesDocument text={draft} linkBase={folderOf(file.path)} onEdit={(line) => { setCaret({ line }); setEditing(true) }} onToggle={tick}
               cell={cell} onCell={file.editable ? (block, line) => setCell({ start: block.start, end: block.end, caret: line }) : undefined}
@@ -923,7 +924,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
               onAsk={notesPath ? ask : undefined} asked={asked}
               onDismiss={(id) => updateAsked(path, (list) => list.filter((item) => item.id !== id))} />)}
         {file?.kind === 'text' && (jupyter && !editing ? <NotebookDocument text={draft} linkBase={folderOf(file.path)} />
-          : <CodeEditor name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines}
+          : <FileEditor file={path} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
         {quoting}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}

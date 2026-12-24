@@ -413,6 +413,21 @@ export function colour(text: string, language: Language | null): string {
   return language ? highlight(text, language) : escape(text)
 }
 
+/** A coloured piece of a text: its characters `from`–`to`, drawn with the class `tok-` + `kind`. */
+export type Token = { from: number; to: number; kind: string }
+
+/** The coloured pieces of a text, from its HTML as `colour` gives it: the same colours, for an editor that draws them itself. */
+export function tokensOf(html: string): Token[] {
+  const tokens: Token[] = []
+  let at = 0, open: { from: number; kind: string } | null = null
+  for (const [part, kind] of html.matchAll(/<span class="tok-([a-z-]+)">|<\/span>|&(?:lt|gt|amp);|[^<&]+/g)) {
+    if (kind) open = { from: at, kind }
+    else if (part === '</span>') { if (open && at > open.from) tokens.push({ ...open, to: at }); open = null }
+    else at += part.startsWith('&') ? 1 : part.length
+  }
+  return tokens
+}
+
 /** Coloured HTML cut into lines: a token spanning several lines (a block comment, a verbatim environment) is closed at
  * each line end and reopened on the next line; tokens never nest, and empty token spans are dropped. */
 function splitLines(html: string): string[] {

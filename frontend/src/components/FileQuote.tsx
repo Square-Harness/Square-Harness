@@ -160,7 +160,7 @@ export function QuoteMargin({ editor, lines, quotes, editing, onOpen }: {
     setDrawn(quotes.map((quote) => {
       const span = placed(lines, quote)
       const marks = span && text.boxesOf(offsetOf(lines, span.start), offsetOf(lines, span.end))
-      if (marks) return { quote, marks, top: marks[0].top, lost: false }
+      if (marks) return { quote, marks, top: marks[0]?.top ?? text.topOfLine(span.start.line) ?? 0, lost: false }
       return { quote, marks: [], top: text.topOfLine(Math.min(quote.start[0], lines.length)) ?? 0, lost: true }
     }).sort((a, b) => a.top - b.top))
   }, [editor, own, quotes, lines, size, mode])

@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* CodeMirror inside the frame of CodeEditor.css: the same font, line height, margins and line numbers, and the same
+   tok- colours. Three classes, because CodeMirror's own rules, added after these, have two. */
+.code-editor.code-editor-cm { display: flex; flex-direction: column; overflow: hidden; }
+.code-editor.code-editor-cm .cm-editor { flex: 1 1 0; min-height: 0; outline: none; }
+/* CodeMirror reads a height back as soon as it sets it; under reduced motion, theme.css gives every element a short
+   transition, and the height read is then the one before. */
+.code-editor.code-editor-cm .cm-editor, .code-editor.code-editor-cm .cm-editor * { transition-property: none; }
+.code-editor.code-editor-cm .cm-scroller { font: 14px/20px var(--font-mono); font-variant-ligatures: none; }
+.code-editor.code-editor-cm .cm-content {
+  min-width: 0; padding: 14px calc(16px + var(--quote-margin, 0px)) 14px 10px; color: var(--text); caret-color: var(--text);
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+}
+.code-editor.code-editor-cm .cm-line { padding: 0; }
+.code-editor.code-editor-cm .cm-line::selection, .code-editor.code-editor-cm .cm-line ::selection {
+  background: color-mix(in srgb, var(--ink) 28%, transparent); }
+.code-editor.code-editor-cm .cm-gutters { border: 0; background: var(--paper-2); color: var(--text-3); }
+.code-editor.code-editor-cm .cm-lineNumbers .cm-gutterElement {
+  box-sizing: border-box; width: calc(var(--gutter, 2ch) + 16px); min-width: 0; padding: 0 8px; font-variant-numeric: tabular-nums; }
+.code-editor.code-editor-cm .cm-gutterElement.cited-line-number { color: var(--ink); font-weight: 700; }
+.code-editor.code-editor-cm .cm-gutterElement.error-line-number { color: var(--red); font-weight: 700; }
+.code-editor-cm .cm-line.cited-source-selected { background: var(--ink-soft); }
+.code-editor-cm .cm-line.code-line-error { background: var(--red-soft); }
+/* What is drawn over the text (the quoted passages), scrolled with it; its height is the text's. */
+.code-editor-cm .code-editor-over { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; }
