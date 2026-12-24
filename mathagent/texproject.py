@@ -166,7 +166,7 @@ class Project:
                     name, searches = match[3] or '', [inner]
                 if not name.strip():
                     continue
-                target = next((t for t in (_member_name(d, name, self) for d in searches if d is not None) if t), None)
+                target = next((t for t in (_member_name(d, name, self, {}) for d in searches if d is not None) if t), None)
                 if target:
                     found.append((self.open(target), inner))
                 else:

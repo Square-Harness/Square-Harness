@@ -519,7 +519,7 @@ class ReadingReviewRunner(PaperReviewRunner):
                     coverage = dict.fromkeys(c for row in s['readings']['readings'] for c in row['coverage'])
                     if coverage:
                         report += '\n\n' + '\n'.join(coverage)
-            if s.get('source_incomplete'):
+            if s.get('source_incomplete') or s.get('after_endinput'):
                 report += '\n\n' + '\n'.join(s['warnings'])
             if s['draft'] and s['sources'] and s['sources'][0].get('line_map'):
                 report += '\n' + '\n'.join(self._assembly_note(s['sources'][0]['id']))
