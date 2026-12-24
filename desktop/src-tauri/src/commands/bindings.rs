@@ -86,8 +86,7 @@ fn remember(profile: &Path, folder: &Folder, linked_ms: u64) -> Result<(), Strin
 
 /// Names one folder in the menu: this path, and this very directory there.
 fn identifier(folder: &Folder) -> String {
-    let encoded = serde_json::to_vec(folder).expect("a displayable path serializes");
-    format!("{:x}", Sha256::digest(encoded))
+    folder.key().expect("a displayable path serializes")
 }
 
 /// Where a folder is, to tell it from another one of the same name.
@@ -110,7 +109,7 @@ struct Known {
 /// linked to it. Those linked before there were recents are known by their
 /// links. A record that cannot be read leaves out its own folder only.
 fn known(profile: &Path, storage: &Folder, chats: &HashSet<&str>) -> Vec<Known> {
-    let mut found: HashMap<Folder, Known> = HashMap::new();
+    let mut found: HashMap<String, Known> = HashMap::new();
     let Ok(files) = fs::read_dir(profile) else {
         return Vec::new();
     };
@@ -137,7 +136,8 @@ fn known(profile: &Path, storage: &Folder, chats: &HashSet<&str>) -> Vec<Known> 
             if location(profile, &saved.storage, &saved.chat) != path {
                 continue;
             }
-            let counted = &saved.storage == storage && chats.contains(saved.chat.as_str());
+            let counted =
+                saved.storage.key() == storage.key() && chats.contains(saved.chat.as_str());
             let Some(folder) = saved.folder else {
                 continue;
             };
@@ -151,7 +151,7 @@ fn known(profile: &Path, storage: &Folder, chats: &HashSet<&str>) -> Vec<Known> 
             }
             (saved.folder, saved.linked_ms, false)
         };
-        let entry = found.entry(folder.clone()).or_insert(Known {
+        let entry = found.entry(identifier(&folder)).or_insert(Known {
             folder,
             linked_ms,
             chats: 0,
@@ -162,11 +162,10 @@ fn known(profile: &Path, storage: &Folder, chats: &HashSet<&str>) -> Vec<Known> 
     found.into_values().collect()
 }
 
-/// Whether this very folder is still there and could be linked. It only looks
-/// at names and identities: opening every folder could make the system ask for
-/// access to places the user did not choose.
+/// Whether this folder could be linked. It opens none of them: that could make
+/// the system ask for access to places the user did not choose.
 fn available(profile: &Path, storage: &Folder, folder: &Folder) -> bool {
-    Folder::resolve(&folder.path).is_ok_and(|now| &now == folder)
+    folder.current().is_some()
         && permissions::eligible_path(profile, &folder.path).is_ok()
         && separate(storage, &folder.path).is_ok()
 }
@@ -197,9 +196,21 @@ fn restore(profile: &Path, storage: &Folder, chat: &str) -> Result<Option<Record
     {
         return Err(());
     }
-    let saved: Record = serde_json::from_reader(file).map_err(|_| ())?;
-    if &saved.storage != storage || saved.chat != chat || saved.revision.parse::<u128>().is_err() {
+    let mut saved: Record = serde_json::from_reader(file).map_err(|_| ())?;
+    if saved.storage.key() != storage.key()
+        || saved.chat != chat
+        || saved.revision.parse::<u128>().is_err()
+    {
         return Err(());
+    }
+    // Follow the same folder to its current mount. A replaced one keeps its saved identity and
+    // fails the checks on every use.
+    if let Some(folder) = &mut saved.folder {
+        if let Ok(now) = Folder::resolve(&folder.path) {
+            if now.key() == folder.key() {
+                *folder = now;
+            }
+        }
     }
     Ok(Some(saved))
 }
@@ -244,15 +255,22 @@ fn separate(storage: &Folder, path: &Path) -> Result<(), String> {
         "/System",
         "/Library",
     ];
+    let library = settings::home()
+        .canonicalize()
+        .map_err(|_| RECONNECT)?
+        .join("Library");
+    // The user's own files on a removable disk or in a cloud folder: Linux mounts disks under
+    // /run/media/<user>/<disk>, and macOS keeps cloud folders under Library.
+    let inside = |parent: &Path, levels: usize| {
+        path.strip_prefix(parent)
+            .is_ok_and(|rest| rest.components().count() > levels)
+    };
     if broad_roots.iter().any(|dir| path == Path::new(dir))
-        || system.iter().any(|dir| path.starts_with(dir))
+        || (system.iter().any(|dir| path.starts_with(dir)) && !inside(Path::new("/run/media"), 2))
         || (cfg!(target_os = "macos")
-            && path.starts_with(
-                settings::home()
-                    .canonicalize()
-                    .map_err(|_| RECONNECT)?
-                    .join("Library"),
-            ))
+            && path.starts_with(&library)
+            && !inside(&library.join("CloudStorage"), 1)
+            && !inside(&library.join("Mobile Documents/com~apple~CloudDocs"), 0))
     {
         return Err("Choose a project folder outside system and private application data.".into());
     }
@@ -440,6 +458,41 @@ impl Commands {
         Ok(scope.root.path)
     }
 
+    /// The item that a reply names, in the linked folder, and whether the Square workspace has one
+    /// at the same place. The page supplies a relative name only, and nothing is opened or read.
+    pub fn linked_item(
+        &self,
+        chat: &str,
+        epoch: &str,
+        name: &str,
+    ) -> Result<(Option<PathBuf>, bool), String> {
+        let folder = self.linked_directory(chat, epoch)?;
+        let storage = self.inner.lock().unwrap().root.clone();
+        // A reply can end a file name with a line: `src/main.py:12` or `src/main.py:12-20`.
+        let mut bare = name;
+        while let Some((file, line)) = bare.rsplit_once(':') {
+            if !line.chars().all(|c| c.is_ascii_digit() || c == '-') {
+                break;
+            }
+            bare = file;
+        }
+        let inside = |root: &Path, name: &str| {
+            let relative = Path::new(name);
+            let plain = relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+            (visible(name, false) && plain)
+                .then(|| root.join(relative).canonicalize().ok())
+                .flatten()
+                .filter(|path| path.starts_with(root))
+        };
+        let find = |root: &Path| inside(root, name).or_else(|| inside(root, bare));
+        Ok((
+            find(&folder),
+            storage.is_some_and(|root| find(&root.path).is_some()),
+        ))
+    }
+
     pub fn picker_start(&self, chat: &str, epoch: &str) -> Result<PathBuf, String> {
         let mut s = self.inner.lock().unwrap();
         let scope = s.for_pick(chat, epoch)?;
@@ -470,7 +523,8 @@ impl Commands {
         // A disk that answers slowly must not hold up the other conversations.
         let others = project.iter().map(String::as_str).filter(|id| *id != chat);
         let mut all = known(&profile, &storage, &others.collect());
-        all.retain(|k| Some(&k.folder) != linked.as_ref());
+        let linked = linked.as_ref().map(identifier);
+        all.retain(|k| Some(identifier(&k.folder)) != linked);
         all.retain(|k| available(&profile, &storage, &k.folder));
         all.sort_by(|a, b| (b.linked_ms, &a.folder.path).cmp(&(a.linked_ms, &b.folder.path)));
         let home = settings::home();
@@ -498,6 +552,7 @@ impl Commands {
             .into_iter()
             .map(|k| k.folder)
             .find(|folder| folder.path == path && identifier(folder) == id)
+            .and_then(|folder| folder.current())
             .ok_or("This folder moved or changed. Use Explore… to choose it again.")?;
         let mut s = self.inner.lock().unwrap();
         s.for_pick(chat, epoch)?;

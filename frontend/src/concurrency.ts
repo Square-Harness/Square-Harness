@@ -31,6 +31,7 @@ export function commandActivity(live?: TaskEntry['live']) {
   const phase = live?.steps.at(-1)
   if (phase?.type !== 'notice' || !phase.progress) return
   if (phase.command_phase === 'pending') return { variant: 'ready' as const, text: 'Review command' }
+  if (phase.command_phase === 'reading') return { variant: 'ready' as const, text: 'Review folder access' }
   if (phase.command_phase === 'changes') return { variant: 'ready' as const, text: 'Review changes' }
   if (phase.command_phase === 'running') return { variant: 'running' as const, text: 'Running command' }
 }
@@ -81,7 +82,7 @@ export function reduceActivity(snapshot: TaskSnapshot, task: string, activity: A
 export type ChatEvent = {
   seq: number; task: string; chat: string; kind: 'start' | 'delta' | 'end' | 'discard' | 'tool' | 'result' | 'notice' | 'experiment' | 'progress' | 'code'
   code_event?: unknown
-  thinking?: string; text?: string; item?: TranscriptItem; command_phase?: 'pending' | 'running' | 'changes' | null
+  thinking?: string; text?: string; item?: TranscriptItem; command_phase?: 'pending' | 'running' | 'reading' | 'changes' | null
 }
 
 export function reduceChat(snapshot: TaskSnapshot, event: ChatEvent): TaskSnapshot {

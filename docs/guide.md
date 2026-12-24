@@ -797,7 +797,11 @@ missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
      cost money. It sends up to seven synthetic requests and no chat or files.
      Square checks chat, streaming with usage, structured routing and a
      complete tool exchange. Some steps also require a specific tool choice.
-     Review the results before choosing **Confirm and open workspace**.
+     The model needs a context of about 26,000 tokens for conversations, and
+     40,000 for several actions in one answer, as in a linked folder. More leaves
+     room for longer files. A slow model can take several minutes. Choose
+     **Back** to cancel. Review the results before choosing **Confirm and open
+     workspace**.
 3. For OpenRouter or Mistral, click **Open workspace**. The sidebar model
    menu switches models for new work. For a compatible connection, choose
    **Workspace → Model Provider… → Change or retest model**. A submitted
@@ -852,17 +856,18 @@ tests also depend on this check. Manual desktop commands remain available.
   use NumPy's vectorized code or several runs instead. Changing a file's mode,
   owner or times is accepted and ignored.
 
-**Files and folders.** Open **Files** beside the message box to browse
-the Square workspace. To work on a local project, choose **Link folder**.
+**Files and folders.** Two buttons beside the message box lead to two
+places. **Files** opens the Square workspace, where your notebook, attachments
+and documents are. **Link folder** gives this conversation a project of yours.
 The menu lists the folders linked to the other conversations of this project,
 then your recent folders. Click one to link it. **Explore…** opens your system's
-folder picker for any other local folder or Git checkout: check its path, then
-confirm with **Link folder**. The menu says which provider receives command
-output and which command mode applies. A folder is listed with its location,
-since two can have the same name. One that was moved, deleted or replaced by
-another at the same place is not listed. Being listed gives a folder no permission:
-it counts as this conversation's folder only once you link it. Deleting a
-conversation leaves its folder in the recent ones. On the
+folder picker for any other local folder or Git checkout outside hidden folders:
+check its path, then confirm with **Link folder**. The menu says which provider
+receives command output and which command mode applies. A folder is listed with
+its location, since two can have the same name. One that was moved, deleted or
+replaced by another at the same place is not listed. Being listed gives a folder
+no permission: it counts as this conversation's folder only once you link it.
+Deleting a conversation leaves its folder in the recent ones. On the
 start page **Link folder** creates a conversation and keeps your unsent message.
 After cloning a repository, link the new folder in the same way.
 
@@ -879,7 +884,8 @@ Finder** (your file manager on Windows and Linux). If files of the
 folder have unsaved changes, Square names them and asks first: their text stays
 open for you to copy, but it can no longer be saved there. Unlinking
 returns commands to the Square workspace. Running commands stay in their
-original folder and can still be stopped. If a folder moves or is replaced,
+original folder and can still be stopped. A link survives a restart of the
+computer or of the app. If a folder moves or is replaced,
 reconnect it before running new commands. After changing a link, send a
 new message to request work there. Queued and paused messages cannot run
 commands in the new folder, even after a restart. Deleting a conversation
@@ -897,12 +903,14 @@ say so and never show the new folder's file instead.
 **Editing the linked folder.** Type in a text file, then click **Save** or
 press **⌘S** (Ctrl+S on Windows and Linux) with the cursor in the text.
 Nothing is written before that, even when you tick a task or edit one block
-of Markdown notes. Square keeps the file's line breaks and permissions.
+of Markdown notes. Square keeps the file's line breaks, permissions and marks,
+such as a Finder tag or the mark of a downloaded file.
 A save is yours, not one of the Assistant's: it has no entry in **Changes**,
 and undoing an edit of the Assistant's keeps or refuses to touch what you
 saved since. A file that Square could not write back exactly stays read-only,
-and a line above it says why: it is not in UTF-8, it is write-protected, or it
-has system marks, such as a Finder tag or the mark of a downloaded file.
+and a line above it says why: for example, it is not in UTF-8, it is
+write-protected, it has an access control list, or its disk is not in the APFS
+format on a Mac.
 
 If the file changed on disk while you were editing, nothing is written.
 **Compare** shows both texts, **Keep my text** replaces the version you were
@@ -985,13 +993,16 @@ You can attach text files to a linked request. A review of a saved change
 uses only the selected snapshot and your question. Send attachments and
 quotes separately.
 
-If Square records a condition for a file and cannot verify the required
-result, it asks you to review the proposed edit or command even in Full.
-Check the result yourself before approving. The Assistant can miss a
-condition, especially when working directly from a focused selection.
+You can set conditions, such as "update the README only if the tests pass"
+or "leave the old scripts alone". The Assistant follows them, but Square cannot
+check them for you, and the Assistant can miss one. In Full it does not stop
+before an edit. Use Ask or Auto to approve each edit first. **Changes** shows the
+edits that the Assistant makes and can undo them. What a command changes is only
+noted there.
 
 **Changes.** Open **Changes** beside the message box to see edits and
-checks by request. A command may also have an activity note for files
+checks by request. Edits that you or another app made outside Square are not
+listed. A command may also have an activity note for files
 Square observed before and after it ran. Other processes could have
 changed them and Square cannot see every file a command touched.
 Open a change under the Assistant’s reply to compare the
@@ -1021,8 +1032,8 @@ index alone and does not reverse shell commands.
 **Checks.** Expand a test or build marked as a check to see its exit
 code, recent output and tracked files. Square tracks files it read or
 changed in this turn. Other dependencies and unsaved buffers can differ.
-**Earlier version** means a tracked input changed. Run a fresh check
-after a correction. **Not run** on an edit means no check was recorded
+**Files changed since** means that one of these files changed after the check.
+Run a fresh check after a correction. **Not run** on an edit means no check was recorded
 for that turn. A zero exit code alone cannot tell you which tests ran.
 
 Choose **Review changes…** on an applied edit to preview the original
@@ -1033,14 +1044,18 @@ change separately. If the files or evidence change, reopen the preview.
 If the reviewer returns an empty answer or asks for a tool, Square stops.
 Open the applied change and choose **Retry review…** to approve a new preview.
 
-In Ask, choosing a read-only task and sending it grants that inspection
-once. In Auto and Full, ordinary messages can also inspect the linked
-folder. The chosen model receives the retrieved evidence. Open a source
+In Auto and Full, ordinary messages can inspect the linked folder. In Ask,
+Square asks you the first time it needs to. Choose **This message**, or
+**This conversation** to let it read until you change the folder or the
+permissions, or quit. Edits and commands still wait for your review. Browsing the
+folder yourself in Square asks nothing and gives the Assistant no access. Choosing a
+read-only task under **Focus next message…** grants that inspection once. The chosen model receives the retrieved evidence. Open a source
 citation to check the lines the Assistant saw while access remains valid.
 Git results can be partial. Square never fetches missing revisions during
-inspection. The reply stays visible in the chat. After a private reading,
-send a fresh request to inspect it again. The next turn does not inherit
-that answer, and sharing and feedback exports are restricted.
+inspection. The reply stays visible in the chat. Later messages about the
+project know your requests and the replies, and read the files again when they
+need them. Specialists and web searches see none of it, and sharing and feedback
+exports are restricted.
 
 **Desktop commands.** In an ordinary desktop chat on macOS or Linux, ask
 the Assistant to work on your computer. Each command gets a line under
@@ -1081,8 +1096,15 @@ Assistant can gather the records itself before asking a specialist.
 GitHub lists distinguish issues from pull requests. Square counts unique
 records by state and flags incomplete lists. A failed sign-in or incomplete
 response cannot establish the total. If the command needs review, the
-card explains why. When you rule out network access, only the offline
-inspection path in Auto can run without review.
+card explains why.
+
+When you rule out the web, or limit a request to the sources that you give,
+its commands run without the network, in every mode. Servers on your own computer are out too, since one of
+them could lead to the internet. A command that needs the network, for example
+to push, waits for your review, and its card says so. A service that already
+runs outside the command, such as Docker or a browser, can still connect if a
+command asks it to. If Square could not plan your message, it does not know its limits: it says so
+and asks before each command.
 
 Choose a visible project folder you trust. Automatic access is unavailable
 for the home folder and its ancestors. In all modes, the selected model
@@ -1124,11 +1146,14 @@ of your SSH agent and keyring. Choose **Ask** to clear saved access
 everywhere in this profile. If the choice is inactive, use **Clear
 saved access**.
 
-A change applies to new messages. It cancels pending command approvals
+A change applies to new messages. If you picked another mode or folder and
+did not confirm it, Square asks you to confirm or cancel before it sends your
+message. A change cancels pending command approvals
 in all chats and leaves running commands alone. A restricted request
 or resumed step can still require review.
 Sending an answer from a question card uses the current command mode for
-that new message. It does not approve any pending command. If Square needs
+that new message. If you chose **Focus next message…**, clear that selection
+first. An answer does not approve any pending command. If Square needs
 confirmation of a file destination, give the full relative path in your
 answer. Stopping after a desktop command submission or a successful
 direct save keeps the card answered.
@@ -1157,8 +1182,9 @@ Asking a side question keeps the original turn's command mode while it
 is running. A pause, restart or permission change can require approval again.
 A background job may outlast the reply. Ask in the same chat with the same
 model to check its status or wait. Cancelling the wait leaves the job running.
-For a paused turn with private evidence, **Resume** checks the original
+For a paused turn that read the linked folder, **Resume** checks the original
 job status locally. Send a new message to continue with fresh permission.
+The Assistant sees the interrupted request and the changes already applied.
 Completion sends no automatic reply. After restarting, a saved record may
 show only that the job started. The standalone web server and terminal
 have no desktop command tools. Python Lab retains its own sandbox and limits.

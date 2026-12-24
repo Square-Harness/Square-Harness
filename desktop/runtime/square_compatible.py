@@ -22,6 +22,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from mathagent.agent import AgentError, ModelNotDispatched, _NoModelRedirects
 from mathagent.backends import OpenAICompatible
+from mathagent.call_policy import text_token_estimate
 from mathagent.deepinfra import DeepInfra, read_api_key
 from mathagent.desktop_launch import LaunchError, TIMEOUT
 from mathagent.model_limits import MODEL_OUTPUT_TOKENS, _within_context
@@ -133,6 +134,22 @@ class Compatible(DeepInfra):
     def _redact(self, value):
         return super()._redact(value) if self._api_key else str(value)
 
+    def context_input_estimate(self, payload, reserved):
+        # The base keeps its upper bound for the planning call too. Here that bound would skip the plan, and with it
+        # the linked folder, in a context that holds the request.
+        return self._estimated_prompt(payload, self._payload(payload, include_images=False))
+
+    def _estimated_prompt(self, payload, data):
+        # The hosted estimate counts two tokens per byte of a tool schema, about four times too many. That margin is
+        # harmless in a very large context and rules out a 32k or 64k one. The endpoint reports the exact
+        # count with its first answer and still enforces its own limit.
+        size, counted = self._counted_prefix(data)
+        if counted is not None:
+            return super()._estimated_prompt(payload, data)
+        extras = {key: data[key] for key in ('tools', 'response_format') if key in data}
+        return (text_token_estimate(json.dumps(extras, ensure_ascii=False)) - self._extras(data)
+                + super()._estimated_prompt(payload, data))
+
     def models(self):
         return list(self.desktop_catalog)
 
@@ -211,6 +228,11 @@ def launch_provider():
         raise SystemExit('Invalid or unavailable desktop connection. Reconnect and test the model.') from None
 
 
+# A local model can load from disk or read the whole routing prompt before its first word.
+# The launcher shows Cancel during the test, so this limit only ends a request that never answers.
+MODEL_TIMEOUT = 600
+
+
 def _setup_request(base, key, payload=None):
     """No discovery fallback to other hosts, retries, or reflected provider messages."""
     headers = {'Accept': 'text/event-stream' if payload and payload.get('stream') else 'application/json'}
@@ -223,7 +245,8 @@ def _setup_request(base, key, payload=None):
         body = json.dumps(payload).encode()
     opener = build_opener(ProxyHandler({}), _NoModelRedirects())
     try:
-        return opener.open(Request(base + endpoint, data=body, headers=headers), timeout=TIMEOUT)
+        return opener.open(Request(base + endpoint, data=body, headers=headers),
+                           timeout=TIMEOUT if payload is None else MODEL_TIMEOUT)
     except HTTPError as exc:
         exc.close()
         if exc.code in (401, 403):
@@ -237,6 +260,9 @@ def _setup_request(base, key, payload=None):
         if payload is None:
             return None
         raise AgentError('Unsupported request.') from None
+    except TimeoutError:
+        raise LaunchError('timeout', 'The endpoint did not answer in time. If the model is still loading, '
+                          'wait and test it again.') from None
     except (OSError, HTTPException):
         raise LaunchError('network', 'Cannot reach the endpoint. Check the address, certificate and network.') from None
 
@@ -270,7 +296,8 @@ def _discover(data, key):
 
 
 def _check_chat_capacity(client, context, output):
-    """Dry-run a first desktop turn in an empty scratch workspace, without dispatching tools."""
+    """Dry-run a first desktop turn in an empty scratch workspace, without dispatching tools.
+    Return whether it can take a second action, which needs room for more tools."""
     from tempfile import TemporaryDirectory
     from mathagent import agent, assistant_budget, literature, memory, mode_calls, tools
     from mathagent.call_policy import CallContextError
@@ -292,9 +319,12 @@ def _check_chat_capacity(client, context, output):
                                            web_restriction='none', tasks=[])
         try:
             turn._payload(turn._tools())
+            turn.state['actions'] = 1
+            turn._payload(turn._tools())
         except CallContextError:
             raise LaunchError('context', 'The desktop Assistant and its tools do not fit in the confirmed '
                               'context. Check the limits or select a model with a larger context.') from None
+        return not turn.state['force_final']
 
 
 def _probe(data, key):
@@ -321,10 +351,10 @@ def _probe(data, key):
             self.routed = True
             return response
 
-    client = Probe(data['base_url'], timeout=TIMEOUT)
+    client = Probe(data['base_url'], timeout=MODEL_TIMEOUT)
     model = client.default_model
     context, output = client.model_capacity(model)
-    _check_chat_capacity(client, context, output)
+    steps = _check_chat_capacity(client, context, output)
     options = dict(num_ctx=context, num_predict=min(output, OUTPUTS['router']))
     request = dict(model=model, options=options, messages=[dict(role='user', content='Reply with the word hello.')])
 
@@ -385,7 +415,7 @@ def _probe(data, key):
             return False
 
     info = {'chat': check(chat), 'stream': check(lambda: reply(request)[0]),
-            'routing': None, 'tools': None, 'required': None, 'named': None}
+            'routing': None, 'tools': None, 'required': None, 'named': None, 'steps': steps}
     if info['stream']:
         info.update(routing=check(routing), tools=check(tool), required=check(lambda: tool('required')),
                     named=check(lambda: tool('named')))

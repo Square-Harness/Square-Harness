@@ -13,9 +13,13 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(45);
+/// A model test sends up to seven requests. Each has its own limit in `square_compatible.py`
+/// (MODEL_TIMEOUT), and the user can cancel, so this only ends a helper that stopped working.
+const TEST_TIMEOUT: Duration = Duration::from_secs(7 * 600 + 60);
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -122,6 +126,7 @@ fn invoke_helper<T: serde::de::DeserializeOwned>(
     ssl_cert_file: Option<PathBuf>,
     module: &str,
     payload: serde_json::Value,
+    cancel: Option<&AtomicBool>,
 ) -> Result<HelperReply<T>, String> {
     let interpreter = paths.interpreter();
     if !interpreter.is_file() {
@@ -145,9 +150,8 @@ fn invoke_helper<T: serde::de::DeserializeOwned>(
     let mut child = command
         .spawn()
         .map_err(|e| format!("Could not start the bundled Python helper: {e}"))?;
-    // The test executes up to six sequential requests with independent deadlines.
     let timeout = if payload["action"] == "probe" {
-        HELPER_TIMEOUT * 6
+        TEST_TIMEOUT
     } else {
         HELPER_TIMEOUT
     };
@@ -171,6 +175,11 @@ fn invoke_helper<T: serde::de::DeserializeOwned>(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("The test was cancelled.".into());
+            }
             Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -202,10 +211,18 @@ pub fn compatible<T: serde::de::DeserializeOwned>(
     path_env: &str,
     ssl_cert_file: Option<PathBuf>,
     payload: serde_json::Value,
+    cancel: &AtomicBool,
 ) -> Result<T, String> {
-    invoke_helper(paths, path_env, ssl_cert_file, "square_compatible", payload)?
-        .info
-        .ok_or_else(|| "No result from the provider helper.".to_string())
+    invoke_helper(
+        paths,
+        path_env,
+        ssl_cert_file,
+        "square_compatible",
+        payload,
+        Some(cancel),
+    )?
+    .info
+    .ok_or_else(|| "No result from the provider helper.".to_string())
 }
 
 pub fn exchange_code(
@@ -225,6 +242,7 @@ pub fn exchange_code(
             "code": code,
             "code_verifier": verifier,
         }),
+        None,
     )?;
     let key = reply
         .key
@@ -254,6 +272,7 @@ pub fn validate_key(
             "action": action,
             "key": key.trim(),
         }),
+        None,
     )?;
     Ok(reply.info.unwrap_or_default())
 }

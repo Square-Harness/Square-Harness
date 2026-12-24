@@ -337,7 +337,7 @@
         if (receipt && selection) {
           submission.desktop_inspection = parse(stringify(selection))
           awaiting = { receipt, selection }
-        }
+        } else sent()
         return receipt
       } catch {
         // No automatic execution if the active origin, folder or mode changed.

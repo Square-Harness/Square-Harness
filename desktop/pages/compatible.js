@@ -73,6 +73,9 @@ function showResults(report) {
   $('probe-note').textContent = !ready
     ? 'Square needs chat, streaming with usage, routing and tools. Retry the test or choose another model.'
     : report.required && report.named ? 'Ready for Square.' : 'Chat is available. Steps that need an unsupported tool choice are unavailable.';
+  if (ready && report.steps === false) {
+    $('probe-note').textContent += ' This context leaves room for one action per message. Work in a linked folder needs a larger one.';
+  }
   $('use-profile').hidden = !ready;
 }
 
@@ -162,6 +165,7 @@ $('probe').onsubmit = event => {
   event.preventDefault();
   run(async () => {
     $('probe-result').hidden = $('use-profile').hidden = true;
+    $('cancel-test').disabled = false;
     const report = await invoke('probe_compatible', {
       profileId: trial.profile.profile_id, model: $('endpoint-model').value.trim(),
       context: $('context').valueAsNumber, output: $('output').valueAsNumber,

@@ -639,6 +639,7 @@ class ChatCapture:
         # The launcher reports this transition after the job exists, including on resume.
         self._flush()
         text = {'pending': 'Review the command in this conversation…',
+                'reading': 'Choose whether Square can read the linked folder…',
                 'changes': 'Review the proposed edits in Changes…',
                 'running': 'Running the command…', None: ''}[phase]
         self._publish('progress', text=text, command_phase=phase)
@@ -4388,7 +4389,8 @@ class Hub:
                 # A saved chain is not sent to another endpoint (or an image to a model without images) unasked: its
                 # events are held with a line that says why, and Resume all tries again (after a change back).
                 store.hold_message(self.root, chat_id, chain_id, [e for e in ids if e not in resumes],
-                                   notice=f'The work of an earlier message is waiting: {exc} Resume tries again.',
+                                   notice=f'The work of an earlier message is waiting: {exc}'
+                                          + ('' if state.get('desktop_private') else ' Resume tries again.'),
                                    taking=resumes)
             else:
                 # Retain an undeliverable worker update for Resume and let other messages through.
@@ -4590,7 +4592,7 @@ class Hub:
         resumable = ('interrupted', 'running', 'incomplete') + (('waiting',) if wake else ())
         if resume:
             if saved.get('desktop_private'):
-                raise ProviderChanged('This turn used private folder evidence. Choose Focus next message in the folder menu and send a fresh request.')
+                raise ProviderChanged('This turn used the linked folder, so it cannot resume. Send a new message to continue.')
             if saved.get('status') not in resumable:
                 raise ValueError('This Assistant turn is not paused or recoverable.')
             current_transport = assistant_transport(self.args)

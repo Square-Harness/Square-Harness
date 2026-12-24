@@ -21,6 +21,7 @@ pub struct Capabilities {
     tools: Option<bool>,
     required: Option<bool>,
     named: Option<bool>,
+    steps: Option<bool>,
 }
 
 impl Capabilities {
@@ -268,6 +269,7 @@ pub async fn discover_compatible(
         let info: Discovery = contract::compatible(
             &launcher.paths, &launcher.path_env(), launcher.ssl_cert_file(),
             json!({"action":"discover", "base_url":profile.base_url, "key":key, "no_key":profile.no_key}),
+            &cancel,
         )?;
         let _idle = launcher.idle()?;
         if cancel.load(Ordering::Relaxed) || info.base_url != profile.base_url {
@@ -308,6 +310,7 @@ pub async fn probe_compatible(
             &launcher.path_env(),
             launcher.ssl_cert_file(),
             payload,
+            &cancel,
         )?;
         let _idle = launcher.idle()?;
         let mut state = launcher.compatible.lock().unwrap();
