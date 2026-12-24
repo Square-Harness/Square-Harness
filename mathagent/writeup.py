@@ -15,6 +15,7 @@ decide whether it is ready to go into a paper or a draft; no model gives that ve
 the mathematics: the user writes up results they have checked, and the document is theirs to read.
 """
 from .reporting import usage_footer
+from collections import Counter
 import copy
 from difflib import SequenceMatcher
 from functools import cache
@@ -1481,7 +1482,7 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
         finally:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):  # macOS says "not permitted" of a group that has just ended
                 pass
             process.wait()
         log_path, pdf_path = Path(folder, 'document.log'), Path(folder, 'document.pdf')
@@ -3708,8 +3709,34 @@ def same_mathematics(before, after):
     return sorted(old) == sorted(new) or ''.join(sorted(old)) == ''.join(sorted(new))
 
 
+_DISPLAYS = {'equation', 'align', 'gather', 'multline', 'flalign', 'alignat'}
 _RELATION = re.compile(r'[=<>]|\\(?:le|ge|leq|geq|neq|ne|to|in|notin|subset|subseteq|supset|sim|simeq|approx|equiv|ll|gg|'
                        r'rightarrow|Rightarrow|iff|implies|mapsto|lesssim|gtrsim|leqslant|geqslant|longrightarrow)(?![A-Za-z])')
+
+
+# Fonts, structure and definitions: a repair that changes only these leaves the mathematics alone.
+_PLAIN_COMMANDS = (r'(?<!\\)\\[()]|\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}|\\(?:text\w*|[hm]box|operatorname|mathrm|mathbf|bold\w*|rm|bf|it|em|emph|item|par|noindent|label|(?:re)?newcommand'
+                   r'|providecommand|limits|displaystyle|centering|protect|enspace)(?![A-Za-z])')
+REPAIR_CHANGED = 'A repair of the LaTeX also changed the text. Check it: '
+
+
+def reworded(before, after):
+    """What a LaTeX repair changed in the text itself: words, numbers, symbols and references, without layout, fonts and the
+    names of environments. '' when only LaTeX changed."""
+    names = '|'.join(sorted(_THEOREM_LIKE | _DISPLAYS))
+    drop = re.compile(r'\\(?:begin|end|label)\s*\{[^{}]*\}|\\[A-Za-z]+\s*\{(?:' + names + r')\*?\}|' + _PLAIN_COMMANDS + '|' + _LAYOUT_TOKENS.pattern)
+    said = lambda lines: re.findall(r"\\[A-Za-z]+|[^\W_]+|[-=<>+*/|!'^()]", drop.sub(' ', '\n'.join(lines)))
+    old, new = (re.sub(r'(\\(?:le|ge|ne))q(?![A-Za-z])', r'\1', _uncommented(text)).split('\n') for text in (before, after))
+    changes = []
+    # Lines first: a long text with changes far apart is compared in seconds.
+    for kind, a, b, c, d in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if kind != 'equal':
+            gone, come = said(old[a:b]), said(new[c:d])
+            changes += [(gone[i:j], come[k:m]) for step, i, j, k, m in SequenceMatcher(None, gone, come, autojunk=len(gone) > 2000).get_opcodes()
+                        if step != 'equal']
+    show = lambda tokens: '"' + ' '.join(tokens)[:120] + '"' if tokens else 'nothing'
+    return '; '.join([f'{show(gone)} became {show(come)}' for gone, come in changes[:5]]
+                     + ([f'and {len(changes) - 5} more changes'] if len(changes) > 5 else []))
 
 
 def numbered(text, first=1, comments=True):
@@ -5207,7 +5234,7 @@ class WriteupRunner(ResearchRunner):
         if pieces is None:  # every call reads the whole material: for the estimate, an even split
             share = {s['heading']: material[:len(material) // max(1, len(outline['sections']))] for s in outline['sections']}
         else:
-            share = {piece['sections'][0]: piece['text'] for piece in pieces}
+            share = {heading: piece['text'] for piece in pieces for heading in piece['sections']}
         # About one call's output: the text, not the reasoning, well under the allowance (a section of a paper is
         # about one and a half times the notes it covers, plus its lead-in).
         output = min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS),
@@ -5225,10 +5252,11 @@ class WriteupRunner(ResearchRunner):
                 continue
             last = units[-1] if units else None
             sub = section.get('level', 1) == 2 and last and not last.get('frame')  # a subsection stays with its section
-            if sub or (last and not last.get('frame') and last['estimate'] + estimate <= target
-                       and (whole or len(last['text']) + len(text) <= room * 0.6)):
-                last.update(sections=last['sections'] + [section['heading']], text=last['text'] + text,
-                            estimate=last['estimate'] + estimate)
+            added = '' if last and text in last['text'] else text  # two sections can start at the same place
+            if sub or (last and not last.get('frame') and last['estimate'] + 1500 + 1.5 * len(added) <= target
+                       and (whole or len(last['text']) + len(added) <= room * 0.6)):
+                last.update(sections=last['sections'] + [section['heading']], text=last['text'] + added,
+                            estimate=last['estimate'] + 1500 + 1.5 * len(added))
             else:
                 units.append({'sections': [section['heading']], 'text': text, 'estimate': estimate})
         parts = []
@@ -5272,7 +5300,7 @@ class WriteupRunner(ResearchRunner):
     def _section_pieces(self):
         """The material cut where the outline's sections start, as [{text, sections (headings)}] in order: a section
         starts where the first inventory item it covers is found (cut at the paragraph before); a section that cannot
-        be located goes with the one before. None when fewer than two sections can be located, or not in order."""
+        be located, or starts at the same place, goes with the one before. None with fewer than two places, or not in order."""
         outline, material = self.state['outline'], self._whole_material()
         where = {}
         for item in outline['inventory']:
@@ -5282,7 +5310,10 @@ class WriteupRunner(ResearchRunner):
                 where[item['id']] = found.start()
         starts = [min((where[c] for c in s['covers'] if c in where), default=None) for s in outline['sections']]
         located = [start for start in starts if start is not None]
-        if len(located) < 2 or located != sorted(located):
+        if located != sorted(located):
+            return None
+        located = sorted(set(located))  # an introduction often starts from the same item as the first section
+        if len(located) < 2:
             return None
         cuts = [max(0, material.rfind('\n\n', 0, start) + 2) for start in located[1:]]
         bounds = [0] + cuts + [len(material)]
@@ -9712,6 +9743,8 @@ class WriteupRunner(ResearchRunner):
             self.state['phase'] = 'check'
             return
         if result['complete'] and fixed and not empty_body(fixed) and len(fixed) >= 0.6 * len(body):
+            macros = [f for f in fixes if re.search(r'\\(?:(?:new|renew|provide)command|def|DeclareMathOperator)(?![A-Za-z])', '\n'.join(f['old']))]
+            self._tell_reworded(*('\n'.join([*(line for f in macros for line in f[side]), text]) for side, text in (('old', body), ('new', fixed))))
             self.state['body'] = tidy_numbering(self._take_bibtex(fixed), self._material_labels(), self._material_text())
             self.state['model_definitions'] = (self.state.get('model_definitions', '') + '\n' + definitions).strip()
             self.state.setdefault('document_fixes', []).extend(fixes)
@@ -9899,7 +9932,9 @@ class WriteupRunner(ResearchRunner):
     def _repair_guard(self, before, after):
         """Why a repaired text is refused, or '' when it only fixed LaTeX: the labels (a new one only for a reference
         that had none; one nothing refers to is removed afterwards by tidy_numbering), the citation keys, the figures,
-        the code listings, the theorem-like environments and the displays stay as they were, and the text does not shrink below 0.6 of its length."""
+        the code listings, the theorem-like environments and the displays stay as they were, and the text does not shrink below 0.6 of its length.
+        An environment that the broken text opened or closed only once may come back whole, with the text that was there:
+        LaTeX could not read it."""
         old, new = (_uncommented(before), _uncommented(after))
         labels = lambda text: {label.strip() for label in _LABEL.findall(text)}
         if labels(old) - labels(new):
@@ -9915,18 +9950,30 @@ class WriteupRunner(ResearchRunner):
         if listings(before) != listings(after):
             return 'the code listings changed'
         names = sorted(_THEOREM_LIKE | set(_EXERCISES) | set(self.state.get('theorems') or []), key=len, reverse=True)
-        environments = lambda text: sorted(re.findall(r'\\begin\{(' + '|'.join(map(re.escape, names)) + r')\*?\}', text))
-        if environments(old) != environments(new):
+        marks = lambda side, text: Counter(re.findall(r'\\' + side + r'\{(' + '|'.join(map(re.escape, names)) + r')\*?\}', text))
+        opened, come = marks('begin', old), marks('begin', new)
+        if not opened <= come <= opened | marks('end', old):
             return 'the theorem-like environments changed'
-        displays = lambda text: (len(re.findall(r'\\\[|\\begin\{(?:equation|align|gather|multline|flalign|alignat)\*?\}', text))
-                                 + text.count('$$') // 2)
-        if displays(old) != displays(new):
+        restored = come != opened
+        displays = lambda side, text: len(re.findall(
+            (r'\\\[' if side == 'begin' else r'\\\]') + r'|\\' + side + r'\{(?:' + '|'.join(_DISPLAYS) + r')\*?\}', text))
+        opened, dollars, come = displays('begin', old), old.count('$$'), displays('begin', new) + new.count('$$') // 2
+        if not opened + dollars // 2 <= come <= max(opened, displays('end', old)) + (dollars + 1) // 2:
             return 'the displays changed'
+        if (restored or come != opened + dollars // 2) and (changed := reworded(old, new)):
+            return 'a restored environment came with another text: ' + changed
         if len(after) < 0.6 * len(before):
             return 'the text got much shorter'
-        if doubled_labels(after, names) > doubled_labels(before, names):
+        if labels(new) - labels(old) and doubled_labels(after, names) > doubled_labels(before, names):
             return 'two labels on one display or statement'
         return ''
+
+    def _repair_notes(self):
+        return [w for w in self.state.get('warnings') or [] if w.startswith(REPAIR_CHANGED)]
+
+    def _tell_reworded(self, before, after):
+        if changed := reworded(before, after):
+            self.state['warnings'].append(REPAIR_CHANGED + changed + '.')
 
     def _repair_passages(self, last=True):
         """Repair the passage around each error line (its paragraph, widened until its environments balance, at most
@@ -9956,6 +10003,7 @@ class WriteupRunner(ResearchRunner):
             except ResearchBudget:
                 break
             if fixed is not None:
+                self._tell_reworded('\n'.join(lines[a:b + 1]), fixed)
                 lines[a:b + 1] = fixed.split('\n')
                 replaced += 1
         if not replaced:
@@ -10580,7 +10628,7 @@ class WriteupRunner(ResearchRunner):
         if choices := self._open_choices():
             parts.append('Decisions only you can make (for example two demands of the request that cannot both hold); '
                          'the document took one way, so say if you want the other: ' + '; '.join(choices) + '.')
-        parts += self._template_notes()
+        parts += self._template_notes() + self._repair_notes()
         if unmet:
             # Said first: the request was not done as asked, and what was produced instead.
             parts.insert(0, 'Not done as asked: ' + unmet + '.')
@@ -10596,6 +10644,7 @@ class WriteupRunner(ResearchRunner):
             parts.insert(0, 'Not done as asked: ' + unmet + '.')
         if retitled := self._title_note():
             parts.append(retitled)
+        parts += self._repair_notes()
         # Each TODO whole: cut at 200 characters, the message ended a sentence in the middle when it was the reply.
         todos = [' '.join(t.split()).rstrip('.') for t in todo_comments(s.get('body') or '') if t.strip()]
         if len(todos) == 1:

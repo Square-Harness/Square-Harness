@@ -24,7 +24,7 @@ from .reporting import usage_footer
 from .agent import AgentError, with_worker_notes, worker_messages
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError
 from .literature import LiteratureError, UNLIMITED_SOURCE
-from .source_tasks import scoped_literature
+from .source_tasks import ONE_PART, scoped_literature
 from .ledger import MAX_FILE_BYTES, _atomic_write, _bytes, _directory, _publish_job, _read, _regular, _now, _ID, MAX_STREAM_BYTES
 from .proof import count_input
 from .tools import schema, unicode_source, is_source_archive
@@ -177,7 +177,7 @@ def research_assignment(context, sources, room, objective):
             + '\n\nDelegated objective (assistant proposal):\n' + objective
             + '\nUse the user messages, including earlier turns, for the actual question and constraints. '
               'Preserve the direction of claims. Check speculative leads independently and flag conflicting '
-              'restatements. Never attribute a lead to the user on the strength of the assignment.')
+              'restatements. Never attribute a lead to the user on the strength of the assignment. ' + ONE_PART)
 
 
 def _working_reference_prompt(value, source_files=(), *, room=None):

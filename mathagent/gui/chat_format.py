@@ -5,8 +5,10 @@
 
 Version 2 keeps the first occurrence in place. Only the designated fields below
 can refer to it. Nothing inside a user's text, a tool result or a model's JSON
-is interpreted as a reference. Versions 3 and 4 use the same encodings as
-1 and 2 while a conversation has work requiring the current scheduler.
+is interpreted as a reference. Versions 5 and 6 use the same encodings as
+1 and 2 while a conversation has unfinished work: its workers' state is in
+their own files, which earlier versions do not know. Versions 3 and 4 marked
+unfinished work saved inside the conversation, and are still read.
 The in-memory format is always version 1.
 """
 import codecs
@@ -16,6 +18,7 @@ import json
 import re
 
 
+UNFINISHED = 4  # added to the version of a conversation with unfinished work
 _SUFFIX = '_chat_ref'
 # A reference carries the position among inline long strings and a checksum.
 # Eight hex digits cover even one entry per byte of a 64 MiB chat. The position
@@ -136,8 +139,8 @@ def pack(chat):
 
 def unpack(chat, size, limit):
     """Validate references and bound the restored JSON before any consumer can expand it."""
-    if isinstance(chat, dict) and chat.get('version') in (3, 4):
-        chat = dict(chat, version=chat['version'] - 2)
+    if isinstance(chat, dict) and chat.get('version') in (3, 4, 5, 6):
+        chat = dict(chat, version=2 - chat['version'] % 2)
     if not isinstance(chat, dict) or chat.get('version') != 2:
         return chat, size
     texts = {}

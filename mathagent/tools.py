@@ -746,6 +746,7 @@ class Workspace:
         self.notes = None  # memory.Memory, read-only here: the direct chat path and the terminal
         self.result_chars = MAX_RESULT  # set from the model's context by its Agent (result_budget)
         self.pinned = set()
+        self.documents = {}  # path -> {'content': text}: saved in memory, read with the file tools, never on disk
         self.excluded_files = set()  # Explicit per-turn file exclusions.
         self.selected_files_only = False
         self.encodings = {}  # path -> encoding of the last read, for files that are not UTF-8
@@ -778,6 +779,12 @@ class Workspace:
             self.pinned.clear()
         self.pinned.update(paths - self.excluded_files)
 
+    def add_documents(self, texts):
+        """Let the file tools read these texts under their names, such as the long records of a conversation."""
+        found = {self.root / name: {'content': text} for name, text in texts.items()}
+        self.documents.update(found)
+        self.pinned.update(found)
+
     def _excluded(self, path):
         """Check the current file, including case aliases on some volumes and hard links."""
         if not self.excluded_files or path in self.excluded_files:
@@ -794,6 +801,8 @@ class Workspace:
         if not isinstance(filename, str) or not filename:
             raise ValueError('Provide a nonempty relative filename')
         rel = Path(filename)
+        if self.root / rel in self.documents:
+            return self.root / rel
         if rel.is_absolute() or '..' in rel.parts or any(p.startswith('.') for p in rel.parts):
             raise ValueError('Use a relative path; parent traversal and hidden paths are excluded')
         requested = self.root / rel
@@ -948,6 +957,8 @@ class Workspace:
         return '\n'.join(selected) or '(no readable files at this offset)'
 
     def _document_lines(self, p, deadline=None, needle=None):
+        if p in self.documents:
+            return self.documents[p]['content'].splitlines(), (), ''
         if p.suffix.lower() != '.pdf':
             text = self.text(p, deadline=deadline)
             return (text.splitlines() if not needle or needle in text.casefold() else []), (), ''
@@ -1150,6 +1161,9 @@ class Workspace:
         line_pins = {p for p in pins if p.suffix.lower() not in OFFICE_SUFFIXES}
         paths = sorted(set(self.files(self.readable - {'.pdf'})) | line_pins | set(pdfs))
         scope = ''
+        inside = [p for p in paths if self.root / path in p.parents] if isinstance(path, str) and path else []
+        if inside:  # a folder, the saved records of the conversation included: only files already allowed above
+            paths, path, scope = inside, None, 'the same path, '
         if path is not None:
             # Narrow the usual search set, including the saved reader's aliases and exclusions.
             target = self.path(path, pdf=True)
@@ -1381,7 +1395,7 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 # Also clean up ordinary descendants after an early parent exit.
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):  # macOS says "not permitted" of a group that has just ended
                     pass
                 p.wait()
             out.seek(0)
