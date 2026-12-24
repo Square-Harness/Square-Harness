@@ -32,7 +32,13 @@ _GENERATED = {
 }
 
 
-def _protected(path, directory=False):
+def generated(path, directory=False):
+    """Build output or dependencies, or in them."""
+    parts = path.casefold().split('/')
+    return any(part in _GENERATED for part in (parts if directory else parts[:-1]))
+
+
+def _secret(path):
     parts = path.casefold().split('/')
     for name in parts:
         stripped = name.lstrip('.')
@@ -44,7 +50,11 @@ def _protected(path, directory=False):
                 or name.rpartition('.')[2] in (
                     'pem', 'key', 'p12', 'pfx', 'jks', 'kdbx', 'env', 'keychain', 'keychain-db')):
             return True
-    return any(part in _GENERATED for part in (parts if directory else parts[:-1]))
+    return False
+
+
+def _protected(path, directory=False):
+    return _secret(path) or generated(path, directory)
 
 
 def same_name(path):
@@ -102,11 +112,14 @@ def _directory(parent, name):
 
 
 class Files:
-    def __init__(self, root, selection: Selection, check, ignored, *, identity=None):
+    """`output`: open build output and dependencies too, for the user's own eyes (square_folder.py). Never for a model."""
+
+    def __init__(self, root, selection: Selection, check, ignored, *, identity=None, output=False):
         if not root.is_absolute() or '..' in root.parts or not isinstance(selection, Selection):
             raise FilesError('invalid')
         self.root, self.identity = root, identity
         self.selection, self.check, self.ignored = selection, check, ignored
+        self._refuses = (lambda path, directory=False: _secret(path)) if output else _protected
         self.closed = False
         self._names = {}
         self._explicit = set()
@@ -121,7 +134,7 @@ class Files:
 
     def allows(self, path):
         """Lexical file scope also used for paths observed in Git."""
-        return not self.closed and path_valid(path) and self.selection.includes(path) and not _protected(path)
+        return not self.closed and path_valid(path) and self.selection.includes(path) and not self._refuses(path)
 
     def _navigate(self, path):
         return any((t.kind == 'tree' and t.contains(path, navigate=True))
@@ -176,7 +189,7 @@ class Files:
         if not path_valid(path, root=directory):
             raise FilesError('invalid')
         selected = self._navigate(path) if directory else self.selection.includes(path)
-        if not selected or _protected(path, directory):
+        if not selected or self._refuses(path, directory):
             raise FilesError('denied')
         key = path + '/' if directory and path else path
         with self._root() as fd, ExitStack() as stack:
@@ -253,7 +266,7 @@ class Files:
                 path = prefix + name
                 if not self.selection.includes(path, navigate=True):
                     continue
-                if not path_valid(path) or _protected(path):
+                if not path_valid(path) or self._refuses(path):
                     omissions.add('excluded')
                     continue
                 try:
@@ -261,7 +274,7 @@ class Files:
                 except OSError:
                     omissions.add('unreadable')
                     continue
-                if not kind or kind == 'directory' and name.casefold() in _GENERATED:
+                if not kind or kind == 'directory' and self._refuses(path, True):
                     omissions.add('excluded')
                     continue
                 selected = self._navigate(path) if kind == 'directory' else self.allows(path)

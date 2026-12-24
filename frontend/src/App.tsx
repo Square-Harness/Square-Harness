@@ -14,7 +14,7 @@ import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './compo
 import { MODES } from './modes'
 import { chatViewKey } from './pageMotion'
 import { usePanelHidden } from './panels'
-import { useListFolds } from './components/PanelResize'
+import { useListCrowds, useListFolds } from './components/PanelResize'
 import { fileTabKey, href, PAGE_MODES, useRoute, type Route } from './router'
 import { setPageSection } from './panels'
 import { dismissFolderNotice, getState, setProjectFilter, useApp } from './store'
@@ -60,7 +60,12 @@ export function App() {
   // the page.
   const folds = useListFolds()
   const notebookOpen = ['free', 'critic', 'explore'].includes(route.mode) && !!route.id && !!(route.panel || route.viewer || route.result)
-  const foldedForNotebook = folds && notebookOpen && !hiddenByChoice
+  // In a wide window it folds only while the conversation is too narrow, and it can be opened again where it was: it
+  // then stays, until there has been room for both.
+  const crowds = useListCrowds()
+  const [reopened, setReopened] = useState(false)
+  useEffect(() => { if (!crowds) setReopened(false) }, [crowds])
+  const foldedForNotebook = notebookOpen && !hiddenByChoice && (folds || crowds && !reopened)
   const listHidden = hiddenByChoice || foldedForNotebook
   const feedbackChatId = ['free', 'critic', 'explore'].includes(route.mode) ? route.id
     : app.chats?.some((chat) => chat.id === route.from) ? route.from : null
@@ -127,7 +132,7 @@ export function App() {
         <Sidebar route={route} account={account} />
       </div>
       <Warmup />
-      {listHidden && <SideSpine route={route} onOpen={foldedForNotebook ? openMenu : undefined} />}
+      {listHidden && <SideSpine route={route} onOpen={!foldedForNotebook ? undefined : folds ? openMenu : () => setReopened(true)} inPlace={!(foldedForNotebook && folds)} />}
       {drawer && <div className="scrim" onClick={() => setDrawer(false)} />}
       <main className="main" tabIndex={-1}>
         {!conversation && <TopBar route={route} onMenu={openMenu} />}

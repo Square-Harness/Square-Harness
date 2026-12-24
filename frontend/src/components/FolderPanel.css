@@ -11,7 +11,10 @@
 
 .explorer-panel { position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--paper-2); font: var(--ui); color: var(--text); }
 .explorer-panel[hidden] { display: none; }
-.explorer-panel-column { flex: none; width: 216px; box-sizing: border-box; border-right: 1px solid var(--line); } /* FILES_WIDTH (panels.ts) */
+/* --files-width: WorkPanel. The open file keeps PANEL_MIN (PanelResize.tsx) where it can, the files FILES_MIN (panels.ts). */
+.explorer-panel-column { flex: none; width: var(--files-width); max-width: max(120px, 100% - 304px); box-sizing: border-box; border-right: 1px solid var(--line); }
+.explorer-panel-column .explorer-tabs { padding-inline: 6px; }
+.explorer-edge { position: relative; flex: none; width: 0; }
 /* Over the tabs, which keep their size: an editor behind stays where it was. */
 .explorer-panel-full { position: absolute; inset: 0; z-index: 3; }
 .explorer-panel-menu {
@@ -54,12 +57,30 @@
 .explorer-row em.explorer-mark-new { color: var(--green-text); }
 .explorer-row em.explorer-mark-conflicted { color: var(--red); }
 .explorer-row em.explorer-unsaved { color: var(--text); font-size: 12px; }
+/* The linked folder itself, over its tree. */
+.explorer-root { display: block; box-sizing: border-box; width: 100%; padding: 4px 12px; border: 0; background: none; color: var(--text-2); font: var(--small); font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: pre; cursor: pointer; }
+.explorer-root:hover { background: var(--hover); }
+.explorer-root:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* Where a new item goes. */
+.explorer-row-place { box-shadow: inset 2px 0 0 var(--ink); }
+.explorer-row-place:not(.explorer-root) { background: var(--hover); }
+/* Dragging a row to a folder. */
+.explorer-row { user-select: none; -webkit-user-select: none; }
+.explorer-dragging, .explorer-dragging button { cursor: grabbing; }
+.explorer-drop, .explorer-drop:hover { background: var(--ink-soft); outline: 1.5px solid var(--ink); outline-offset: -1.5px; }
+.explorer-ghost { position: fixed; z-index: 30; left: 0; top: 0; translate: -999px 0; max-width: 220px; padding: 3px 9px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--sheet); color: var(--text); font: var(--small); box-shadow: var(--shadow-lg); overflow: hidden; text-overflow: ellipsis; white-space: pre; pointer-events: none; }
+.explorer-moving { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 0 10px 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.explorer-moving p { flex: 1 0 100%; margin: 0; font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
+.explorer-moving strong { color: var(--text); }
 /* The menu of an item, over the end of its row. */
 .explorer-item { position: relative; }
 .explorer-dots { position: absolute; right: 6px; top: 50%; translate: 0 -50%; display: grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: var(--paper-3); color: var(--text-2); cursor: pointer; opacity: 0; }
 .explorer-item:hover > .explorer-dots, .explorer-item-open > .explorer-dots, .explorer-dots:focus-visible { opacity: 1; }
 .explorer-item-open > .explorer-row { background: var(--hover); }
 .explorer-menu { position: absolute; z-index: 5; width: 180px; max-width: calc(100% - 8px); box-sizing: border-box; padding: 4px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--sheet); box-shadow: var(--shadow-lg); }
+/* The column may be narrower than its menu. */
+.explorer-panel-column > .explorer-menu { max-width: none; }
+.explorer-menu p { margin: 2px 10px 4px; font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
 .explorer-menu button { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: var(--ui); text-align: left; cursor: pointer; }
 .explorer-menu button:hover, .explorer-menu button:focus { background: var(--hover); outline: none; }
 .explorer-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

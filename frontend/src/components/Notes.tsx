@@ -77,8 +77,7 @@ export function NotesDocument({ text, linkBase, onEdit, onToggle, onAsk, asked =
   }
   const tick = (event: MouseEvent<HTMLDivElement>, block: NoteBlock) => {
     const input = event.target instanceof Element ? event.target.closest('input.task-box') : null
-    if (!input) return
-    event.preventDefault()
+    if (!input) return  // not prevented: the browser would then put back the box as it was, over what is drawn here
     const boxes = Array.from(event.currentTarget.querySelectorAll('input.task-box'))
     const line = block.tasks[boxes.indexOf(input)]
     if (line !== undefined) onToggle?.(line)

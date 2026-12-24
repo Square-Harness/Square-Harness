@@ -1756,6 +1756,12 @@
   function changed() {
     if (session) refresh(session)
   }
+  // The page's own button for the menu of folders (FolderPanel.tsx). Only a real click opens it: it lists the user's folders.
+  listen(window, 'click', event => {
+    const s = session
+    if (!event.isTrusted || !s?.chat || !s.folder || s.busy || s.stale || !(event.target instanceof Element)) return
+    if (event.target.closest('button[data-square-link]')) folderPanel(s)
+  })
   listen(window, 'square-command-changed', changed)
   listen(window, 'hashchange', changed)
   listen(document, 'visibilitychange', changed)

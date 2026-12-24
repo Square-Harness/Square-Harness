@@ -4,12 +4,12 @@
 // The text file editor, on CodeMirror 6 (FileEditor.tsx loads it). It draws only the lines shown, so
 // nothing may read the text or a place from its elements: EditorHandle answers instead.
 
-import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
-import { defaultKeymap, history, historyKeymap, indentLess, indentMore, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands'
+import { closeBrackets, insertBracket } from '@codemirror/autocomplete'
+import { history, indentLess, indentMore, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands'
 import { bracketMatching, indentOnInput, indentService, indentUnit, syntaxTree } from '@codemirror/language'
 import { diff } from '@codemirror/merge'
 import { openSearchPanel } from '@codemirror/search'
-import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, type Extension, type Range as Marked, type Text } from '@codemirror/state'
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, Text, type Extension, type Range as Marked } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, layer, lineNumbers, RectangleMarker, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
@@ -21,7 +21,8 @@ import { useInFront } from '../keptTabs'
 import { actionOf } from '../shortcuts'
 import type { EditorHandle } from './handle'
 import { centre } from './place'
-import { fileSearch, searchKeys } from './search'
+import { editorKeys } from './keys'
+import { fileSearch } from './search'
 import './CodeMirrorEditor.css'
 
 const texts = new WeakMap<Text, string>()
@@ -129,18 +130,25 @@ export const colours = (name: string) => ViewPlugin.fromClass(class {
   }
 }, { decorations: (plugin) => plugin.decorations })
 
-/** One indentation as the file writes it: a tab, or the step most of its indented lines take; four spaces when none is. */
-function indentationOf(doc: Text): string {
+const FOUR = '    '
+/** One indentation as the file writes it: a tab, or the step most of its indented lines take; four spaces when none is.
+ * `known`: the one in use, for a file open here. Several of it on a line (Tab pressed again) are not a longer one, and it
+ * stays when nothing tells otherwise. `apart`: the lines being indented now, which tell nothing. */
+function indentationOf(doc: Text, known?: string, apart?: (line: number) => boolean): string {
   const steps = new Map<string, number>()
-  let before = 0
+  let before = 0, number = 0
   for (const line of doc.iterLines()) {
-    if (!line.trim()) continue
+    if (apart?.(++number) || !line.trim()) continue
     const spaces = /^ */.exec(line)![0].length
-    const step = line.startsWith('\t') ? '\t' : spaces - before > 1 ? ' '.repeat(spaces - before) : ''
+    let step = line.startsWith('\t') ? '\t' : spaces - before > 1 ? ' '.repeat(spaces - before) : ''
+    if (step && known && known !== '\t' && step !== '\t' && step.length % known.length === 0) step = known
     if (step) steps.set(step, (steps.get(step) ?? 0) + 1)
     before = spaces
   }
-  return [...steps].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '    '
+  const most = [...steps].sort((a, b) => b[1] - a[1])[0]
+  if (!most) return known ?? FOUR
+  // Seen once, 8 or 12 spaces are rather two or three times the four that Tab writes here.
+  return !known && most[1] === 1 && most[0] !== '\t' && most[0].length % FOUR.length === 0 ? FOUR : most[0]
 }
 
 /** Set by the viewer (Reload, a block edited elsewhere), not typed here. */
@@ -286,9 +294,11 @@ function codeMirrorHandle(view: EditorView, scroller: HTMLElement, listeners: Se
 }
 
 const unit = new Compartment()
-/** Indent as the file is indented now. */
-function fileUnit(view: EditorView) {
-  const now = indentationOf(view.state.doc)
+/** Indent as the file is indented now. `lines`: the selected lines are about to be indented. */
+function fileUnit(view: EditorView, lines = false) {
+  const { doc, selection } = view.state
+  const chosen = lines ? selection.ranges.map(({ from, to }) => [doc.lineAt(from).number, doc.lineAt(to).number]) : []
+  const now = indentationOf(doc, view.state.facet(indentUnit), (line) => chosen.some(([first, last]) => first <= line && line <= last))
   if (view.state.facet(indentUnit) !== now) view.dispatch({ effects: unit.reconfigure(indentUnit.of(now)) })
 }
 
@@ -320,6 +330,22 @@ const pairsOf = (name: string) => {
   return EditorState.languageData.of(() => [{ closeBrackets: { brackets } }])
 }
 
+/** A bracket typed on whole lines selected by clicks or with Shift+↓, whose last line break is selected too, goes around
+ * their text: its closing half does not start the next line. */
+const aroundLines = EditorView.inputHandler.of((view, from, to, text) => {
+  const { state } = view, { doc, selection } = state
+  if (view.compositionStarted || state.readOnly || from !== selection.main.from || to !== selection.main.to) return false
+  const ranges = selection.ranges.map((range) => {
+    if (range.empty || doc.lineAt(range.to).from !== range.to) return range
+    return range.anchor < range.head ? EditorSelection.range(range.anchor, range.head - 1) : EditorSelection.range(range.anchor - 1, range.head)
+  })
+  if (ranges.every((range, i) => range === selection.ranges[i])) return false
+  const typed = insertBracket(state.update({ selection: EditorSelection.create(ranges, selection.mainIndex) }).state, text)
+  if (!typed) return false
+  view.dispatch({ changes: typed.changes, selection: typed.selection, effects: typed.effects, scrollIntoView: true, userEvent: 'input.type' })
+  return true
+})
+
 /** The bracket at the caret and the one that goes with it, while the caret is in the text. */
 const framed = new Compartment()
 
@@ -335,8 +361,6 @@ function insertUnit(view: EditorView) {
   view.dispatch(view.state.update(view.state.replaceSelection(view.state.facet(indentUnit)), { scrollIntoView: true, userEvent: 'input' }))
   return true
 }
-
-const unbound = new Set(['Mod-Enter'])  // saves and compiles (FileView)
 
 /** Puts the editor of a text in the page; DiffEditor.tsx has its own, with the version before. `scroller`: what scrolls it. */
 export type Mount = (parent: HTMLElement, state: { doc: string; extensions: Extension }) => { view: EditorView; scroller: HTMLElement; destroy: () => void }
@@ -368,18 +392,16 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     let pressed: EditorSelection | null = null  // the selection when the pointer went down
     const { view: made, scroller, destroy } = mount(box.current!, { doc: value, extensions: [
       history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
-      unit.of(indentUnit.of('    ')), grammar.of([]), closeBrackets(), framed.of([]), indentOnInput(), fileSearch,
+      unit.of(indentUnit.of(indentationOf(Text.of(value.split(/\r\n?|\n/))))), grammar.of([]), aroundLines, closeBrackets(), framed.of([]), indentOnInput(), fileSearch,
       EditorView.focusChangeEffect.of((_, focusing) => framed.reconfigure(focusing ? bracketMatching() : [])),
       // Cmd+click goes to the PDF.
       EditorState.allowMultipleSelections.of(true), EditorView.clickAddsSelectionRange.of((event) => event.altKey), otherSelections,
       keymap.of([
         // Escape, then Tab, leaves the editor (CodeMirror's own rule).
-        { key: 'Tab', run: (view) => { if (view.state.readOnly) return false; fileUnit(view); return view.state.selection.main.empty ? insertUnit(view) : indentMore(view) },
-          shift: (view) => { fileUnit(view); return indentLess(view) } },
+        { key: 'Tab', run: (view) => { if (view.state.readOnly) return false; fileUnit(view, true); return view.state.selection.main.empty ? insertUnit(view) : indentMore(view) },
+          shift: (view) => { fileUnit(view, true); return indentLess(view) } },
         { key: 'Enter', run: (view) => { fileUnit(view); return insertNewlineAndIndent(view) }, shift: insertNewlineAndIndent },
-        ...searchKeys, ...closeBracketsKeymap, ...historyKeymap,
-        // Escape that leaves one caret does not also close the file, as it does on a narrow screen.
-        ...defaultKeymap.filter((binding) => !unbound.has(binding.key ?? '')).map((binding) => binding.key === 'Escape' ? { ...binding, stopPropagation: true } : binding),
+        ...editorKeys,
       ]),
       EditorView.domEventHandlers({
         // What was redrawn without the focus (colours, a reload) may have moved the browser's caret: the editor's own is put back.

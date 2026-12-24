@@ -39,7 +39,7 @@
 }
 
 /* Revert, on a row of its own above its change; when the versions are side by side, over the end of the line before, which both
-   sides show, so that they stay face to face. */
+   sides show, so that they stay face to face; that line leaves it its place. */
 .diff-revert { display: flex; justify-content: flex-end; padding: 3px 12px 3px 0; font: var(--ui); user-select: none; }
 .diff-revert .btn, .diff-hide .btn { min-height: 24px; padding: 0 10px; font: 600 12px/16px var(--font-ui); }
 .diff-revert:is([data-on]) .btn { border-color: var(--ink); }
@@ -47,6 +47,7 @@
 .code-editor-diff .cm-mergeView .diff-revert .btn, .diff-hide .btn { position: absolute; top: 0; right: 8px; box-shadow: var(--shadow-sm); }
 .code-editor-diff .cm-mergeView .diff-revert .btn { top: -20px; opacity: 0.85; min-height: 20px; }
 .code-editor-diff .cm-mergeView .diff-revert .btn:is(:hover, :focus-visible) { opacity: 1; }
+.code-editor-diff.code-editor.code-editor-cm .cm-mergeView .cm-line.diff-beside-revert { padding-right: 84px; }
 .diff-hide .btn { opacity: 0; }
 .code-editor-diff:hover .diff-hide .btn, .diff-hide .btn:focus-visible { opacity: 1; }
 @media (hover: none) { .diff-hide .btn { opacity: 1; } }

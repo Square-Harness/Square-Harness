@@ -918,12 +918,12 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   }, [tasks, asked, path])
   /** Tick or untick a task box of the rendered notes: saved at once, as a click in a checklist would be. */
   const tick = (line: number) => {
-    if (saving || dirty) return
-    const next = toggleTask(draft, line)
-    if (next === draft) return
+    const text = now.current.state.text, next = toggleTask(text, line)
+    if (next === text) return
     setDraft(next)
     if (linked) return  // only its Save button, or its shortcut, writes in the linked folder
-    void Promise.resolve(save(next)).then((ok) => { if (!ok) setDraft(original?.text ?? draft) })
+    // Not saved, the box goes back to what the file says, unless there is other unsaved text: that stays, with the tick.
+    void Promise.resolve(save(next)).then((ok) => { if (!ok && !dirty && now.current.state.text === next) setDraft(text) })
   }
   /** Leave the editor of Markdown notes for their rendering, saved first. */
   const saveAndView = async () => {

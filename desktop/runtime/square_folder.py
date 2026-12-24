@@ -26,12 +26,12 @@ from mathagent.images import _SUFFIXES
 from mathagent.revisions import rows
 from mathagent.source_views.contracts import Selection, Target
 from mathagent.tools import MAX_BYTES, decode_text
-from square_files import Files, FilesError
+from square_files import Files, FilesError, _kind, _version, generated
 from square_git import Git, GitError
 from square_journal import Changed
 
 
-VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts'))
+VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts', 'stamp'))
 ACTS = frozenset(('save', 'create', 'rename', 'trash'))
 
 # Neither is a limit on what can be found: an answer that stops at one of them carries `next_cursor`.
@@ -41,8 +41,8 @@ _OVERTAKEN = 'A newer search replaced this one.'
 AROUND = 200  # characters shown on each side of a match. `clipped` says when the line has more.
 
 _WHY = {
-    'denied': 'This file stays closed in Square. It may hold secrets, or it is in a folder left out here: Git’s own '
-              'files, dependencies, build output or another repository.',
+    'denied': 'This file stays closed in Square. It may hold secrets, or it is one of Git’s own files or in '
+              'another repository.',
     'missing': 'This file is no longer in the folder.',
     'unsupported': 'Square does not follow links and opens regular files only.',
     'unavailable': 'This file could not be read. Check its permissions.',
@@ -58,6 +58,49 @@ OF_FILE = frozenset(('denied', 'missing', 'unsupported', 'unavailable', 'too_lar
 def refusal(path, code, limit=MAX_BYTES):
     note = _WHY.get(code) or f'Files up to {limit // (1024 * 1024)} MiB can be opened here.'
     return {'path': path, 'refused': code, 'note': note}
+
+
+def shown(journal):
+    """The files the user may look at: those of the journal, and build output and dependencies, which it never changes."""
+    return Files(journal.root, Selection('local', (Target('', 'tree'),)), journal.authorize, lambda paths: set(),
+                 identity=journal.identity, output=True)
+
+
+def _seen(root, path):
+    try:
+        info = os.lstat(root / path)
+    except (OSError, ValueError):
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def stamp(files, directory):
+    """What the tree shows of one folder, and the state of the files in it, as two digests of metadata: nothing is opened.
+    The first holds the ignore rules too, which decide what is grey."""
+    names, contents = sha256(), sha256()
+    above = [directory[:i] for i, c in enumerate(directory) if c == '/'] + [directory] if directory else []
+    for rules in ('.git/info/exclude', '.gitignore', *(path + '/.gitignore' for path in above)):
+        names.update(repr(_seen(files.root, rules)).encode())
+    try:
+        with files._open(directory, directory=True) as fd:
+            for name in sorted(os.listdir(fd)):
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                kind = _kind(info, files.identity[0])
+                names.update(repr((name, kind)).encode())
+                if kind == 'file':  # a folder's own date only says that something changed deeper, which is not shown
+                    contents.update(repr((name, _version(info))).encode())
+    except FilesError as error:
+        if not directory and error.code != 'stale' or error.code == 'revoked':
+            raise
+        return [error.code, error.code]
+    return [names.hexdigest(), contents.hexdigest()]
+
+
+def git_stamp(root):
+    return sha256(repr([_seen(root, '.git/' + name) for name in ('HEAD', 'index', 'logs/HEAD')]).encode()).hexdigest()
 
 
 def _text(request, key):
@@ -147,10 +190,10 @@ class Folder:
         head = {'path': path, 'name': path.rpartition('/')[2], 'kind': kind}
         try:
             if kind in ('image', 'pdf'):  # its bytes come with `raw`
-                with journal.files._open(path, directory=False) as fd:
+                with shown(journal)._open(path, directory=False) as fd:
                     info = os.fstat(fd)
                     return dict(head, size=info.st_size, modified_at=_date(info.st_mtime_ns))
-            data, version = journal.files.read_bytes(path, MAX_BYTES)
+            data, version = shown(journal).read_bytes(path, MAX_BYTES)
         except FilesError as error:
             if error.code not in OF_FILE:
                 raise
@@ -159,7 +202,8 @@ class Folder:
             text, encoding = decode_text(data, head['name'])
         except (ValueError, LookupError):
             return refusal(path, 'binary' if b'\0' in data else 'encoding')
-        fixed = f'Square writes only UTF-8 files here, and this one is in {encoding}.' if encoding else journal.fixed(path)
+        fixed = f'Square writes only UTF-8 files here, and this one is in {encoding}.' if encoding else \
+            'Square does not change dependencies or build output.' if generated(path) else journal.fixed(path)
         return dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), modified_at=_date(version[4]),
                     text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data), fixed=fixed)
 
@@ -171,6 +215,11 @@ class Folder:
         plain = lambda value: value.replace('\r\n', '\n').replace('\r', '\n')
         shown, truncated = rows(plain(found['text']), plain(_text(request, 'text')))
         return {'path': found['path'], 'sha256': found['sha256'], 'rows': shown, 'truncated': truncated}
+
+    def _stamp(self, journal, request):
+        files = shown(journal)
+        return {'levels': [stamp(files, directory) for directory in _text(request, 'text').split('\0')],
+                'git': git_stamp(journal.root)}
 
     def _drafts(self, journal, request):
         return {}  # What it tells is in every request: the files with unsaved changes (Changes.redeem).
@@ -216,7 +265,7 @@ class Folder:
         if kind not in ('image', 'pdf'):
             return refusal(path, 'not_shown')
         try:
-            data, _ = journal.files.read_bytes(path, VIEW_RAW_BYTES)
+            data, _ = shown(journal).read_bytes(path, VIEW_RAW_BYTES)
         except FilesError as error:
             if error.code not in OF_FILE:
                 raise
@@ -225,6 +274,11 @@ class Folder:
         return {'path': path, 'type': mime, 'size': len(data), 'sha256': _sha(data), 'data': b64encode(data).decode()}
 
     def _compare(self, journal, request):
+        before = git_stamp(journal.root)  # what changes meanwhile is seen next time
+        return dict(self._states(journal), stamp=before)
+
+    @staticmethod
+    def _states(journal):
         # Ignored files are part of the answer, so only the lexical exclusions filter the names.
         git = Git(journal.root, journal.files.allows, lambda: None, identity=journal.identity, page_size=1,
                   read_working=journal.files.read)

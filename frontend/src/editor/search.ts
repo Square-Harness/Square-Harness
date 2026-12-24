@@ -3,7 +3,7 @@
 
 // Find and replace in the open file (CodeMirrorEditor.tsx): CodeMirror's search under a bar of our own. What is typed
 // is searched as it is: `\n` is the start of `\nabla`, not a line break. The key that opens it is in shortcuts.ts, which
-// also lists the keys below, so that no shortcut takes them.
+// is told the keys below (keys.ts), so that no shortcut takes them.
 
 import { closeSearchPanel, findNext, findPrevious, getSearchQuery, replaceAll, replaceNext, search, SearchQuery, selectNextOccurrence, selectSelectionMatches, setSearchQuery } from '@codemirror/search'
 import type { Text } from '@codemirror/state'

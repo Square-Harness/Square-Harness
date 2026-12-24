@@ -101,6 +101,13 @@ fn seen(folder: &File, leaf: &CString) -> Option<((u64, u64), i64, u64)> {
     ))
 }
 
+/// The real path of an item, reached from the linked folder without following any link.
+pub fn inside(root: &Path, folder: &File, path: &str) -> Result<PathBuf, String> {
+    let (parent, leaf) = parent(folder, path)?;
+    seen(&parent, &leaf).ok_or("This is no longer in the folder.")?;
+    Ok(root.join(path))
+}
+
 /// Move the item the user was asked about, and no other. `act` is the call to the system (`system`, below); it gives the
 /// new place when it knows it. What the disk says afterwards is the outcome, whatever `act` answered.
 pub fn carry(

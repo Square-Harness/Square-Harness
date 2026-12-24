@@ -13,8 +13,8 @@ import uuid
 
 from mathagent.source_views.changes import Proposal, propose
 from mathagent.tools import schema
-from square_files import FilesError, same_name
-from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal
+from square_files import FilesError, generated, same_name
+from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal, shown, stamp
 from square_git import Git, GitError
 from square_journal import Journal
 import square_review
@@ -495,12 +495,15 @@ class Changes:
         directory = request['directory']
         if not isinstance(directory, str):
             raise FilesError('invalid')
+        # The panel shows build output and dependencies to the user. The picker, whose choice goes to the model, does not.
+        files = shown(journal) if panel else journal.files
+        found = {'stamp': stamp(files, directory)} if panel else {}  # first: what changes meanwhile is seen next time
         try:
-            entries, coverage = journal.files.entries(directory)
+            entries, coverage = files.entries(directory)
         except FilesError as error:
             if not panel or not directory or error.code not in OF_FILE:
                 raise
-            return dict(refusal(directory, error.code), entries=[], omitted=[])
+            return dict(refusal(directory, error.code), entries=[], omitted=[], **found)
         git = Git(journal.root, journal.files.allows, journal.authorize, identity=journal.identity,
                   page_size=1, read_working=None)
         rows = {e.path + ('/' if e.kind == 'directory' else ''): e for e in entries
@@ -516,7 +519,12 @@ class Changes:
         journal.authorize()
         listing = {'entries': [{'path': e.path, 'kind': 'tree' if e.kind == 'directory' else 'file',
                                 'ignored': key in ignored} for key, e in rows.items()]}
-        return dict(listing, omitted=list(gaps)) if panel else listing
+        if not panel:
+            return listing
+        for row in listing['entries']:
+            if generated(row['path'], row['kind'] == 'tree'):
+                row['generated'] = True
+        return dict(listing, omitted=list(gaps), **found)
 
     def _trash(self, chat, scope, request):
         """Tell the native part what the item holds. It took the path from the signed request itself, asks the user, and

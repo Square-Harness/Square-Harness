@@ -42,7 +42,8 @@ export function usePanelHidden(panel: Panel): boolean {
   return useSyncExternalStore(subscribe, () => hidden[panel])
 }
 
-type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab; expanded?: boolean }
+/** `files`: the width of the linked folder's files (filesWidth). */
+type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab; expanded?: boolean; files?: number }
 
 export function workPreferences(): WorkPreference {
   try {
@@ -51,6 +52,7 @@ export function workPreferences(): WorkPreference {
       open: typeof value?.open === 'boolean' ? value.open : undefined,
       expanded: value?.expanded === true || undefined,
       width: typeof value?.width === 'number' && Number.isFinite(value.width) ? value.width : undefined,
+      files: typeof value?.files === 'number' && Number.isFinite(value.files) ? value.files : undefined,
       // The earlier Agents and Results tabs are now Contents.
       tab: ['agents', 'outputs', 'contents'].includes(value?.tab) ? 'contents' : ['record', 'plan'].includes(value?.tab) ? value.tab : undefined,
     }
@@ -89,9 +91,12 @@ export function notebookPages(chat: string): string[] {
   } catch { return [] }
 }
 
-/** The width of the linked folder's files beside a notebook tab (FolderPanel). The notebook grows by as much, so that
- * showing them moves nothing in the open file. */
-export const FILES_WIDTH = 216
+/** The width of the linked folder's files beside a notebook tab (FolderPanel): the one the reader set, or this one. The
+ * notebook grows by as much, so that showing them moves nothing in the open file. */
+const FILES_WIDTH = 216
+/** Narrower, the names could no longer be read. */
+export const FILES_MIN = 120
+export const filesWidth = () => Math.max(FILES_MIN, workPreferences().files ?? FILES_WIDTH)
 /** Show them: the linked folder's name was clicked in the desktop card (ChatView to WorkPanel). */
 export const SHOW_FILES = 'square-show-files'
 const filesOpen = (): string[] => {

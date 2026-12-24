@@ -89,7 +89,7 @@ def _new_name(path, directory):
     """A path the user typed, for something that is not there yet."""
     _require(path_valid(path) and path.rpartition('/')[2].strip() and path.isprintable(), 'This name cannot be used.')
     _require(not _protected(path, directory), 'Square leaves this name out: it is one of Git’s own files, dependencies, build output or '
-                                              'files that may hold secrets, so it would not show here.')
+                                              'files that may hold secrets, which it does not create here.')
 
 
 def _typed(name, pair, text=None):

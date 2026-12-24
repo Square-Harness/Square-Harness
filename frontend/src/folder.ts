@@ -13,9 +13,12 @@ export interface FolderRefusal { path: string; refused: string; note: string }
 /** The folder an answer comes from. Give it back as `folder` and the answer is refused once another one is linked.
  * `folder_name` is for display. */
 interface Answer { folder: string; folder_name: string }
-export interface FolderEntry { path: string; kind: 'tree' | 'file'; ignored: boolean }
+/** `generated`: build output or dependencies, or in them. Shown and read, never changed here. */
+export interface FolderEntry { path: string; kind: 'tree' | 'file'; ignored: boolean; generated?: boolean }
+/** What the disk looked like just before a folder was listed: its names, then the state of its files (folderStamp). */
+export type Stamp = [names: string, contents: string]
 /** `omitted` holds `ignore_rules` when Git's rules could not be read: `ignored` is then false everywhere. */
-export type FolderListing = Answer & { entries: FolderEntry[]; omitted: string[] } & Partial<FolderRefusal>
+export type FolderListing = Answer & { entries: FolderEntry[]; omitted: string[]; stamp?: Stamp } & Partial<FolderRefusal>
 /** `text` is the file as decoded, with its own line breaks, as for a file of the workspace. `fixed` says why it cannot be
  * edited here, '' when it can. */
 export interface FolderText {
@@ -34,6 +37,8 @@ export interface FolderChanges extends Answer {
   /** An ignored folder is one entry, ending with '/'. */
   files: { path: string; state: FolderState }[]
   omitted: string[]
+  /** What the repository looked like just before. */
+  stamp?: string
 }
 /** What a save wrote (`text`, with \n line breaks), or why nothing was: the file is no longer the one shown. */
 export type FolderSaved = Answer & { path: string; text: string } & ({ sha256: string; size: number; modified_at: string } | FolderRefusal)
@@ -92,6 +97,9 @@ export const listFolder = (directory = '', folder?: string): Promise<FolderListi
   ask({ verb: 'browse', directory, folder })
 export const readFolderFile = (path: string, folder?: string): Promise<FolderFile> => ask({ verb: 'read', path, folder })
 export const folderChanges = (folder?: string): Promise<FolderChanges> => ask({ verb: 'compare', folder })
+/** Whether these folders, or what Git knows, changed since they were read: metadata only, nothing is opened. */
+export const folderStamp = (directories: string[], folder?: string): Promise<Answer & { levels: Stamp[]; git: string }> =>
+  ask({ verb: 'stamp', text: directories.join('\0'), folder })
 /** The file on the disk beside `text`, as the changes from the first to the second. */
 export const folderDiff = (path: string, text: string, folder?: string): Promise<FolderDiff> => ask({ verb: 'differ', path, text, folder })
 /** A file of the linked folder was saved here. */
@@ -113,8 +121,9 @@ export function saveFolderFiles(): Promise<FolderSaved>[] {
 /** What was done to one file or folder. `to`: its new path. `moved`: whether it went to the trash, `drafts` being the
  * unsaved texts the question named. */
 export type FolderDone = Answer & { path: string; kind: 'file' | 'tree'; to?: string; moved?: boolean; drafts?: string[] }
-/** Create, rename or send to the trash what the gesture under way named: a click on a button with `data-square-act`, then
- * Enter in the field with `data-square-name` for a name. Call it at once, in the event. */
+/** Create, rename, move, show in the file manager or send to the trash what the gesture under way named: a click on a
+ * button with `data-square-act`, then Enter in the field with `data-square-name` for a name; or a row let go on a folder
+ * (`data-square-drag`, `data-square-drop`). Call it at once, in the event. */
 export function folderAct(): Promise<FolderDone> {
   const act = hasFolder() && (globalThis as { squareFolderAct?: () => Promise<FolderDone> }).squareFolderAct
   return act ? act() : Promise.reject(new Error('Linked folders are available in the desktop app only.'))

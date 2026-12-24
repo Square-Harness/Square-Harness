@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { EASE, reducedMotion } from '../pageMotion'
 
 /** The side panels beside a conversation (the notebook, the file viewer) sit beside it from this width; below, they
  * cover the page. */
@@ -19,6 +20,8 @@ export const NOTEBOOK_BESIDE = '(min-width: 761px)'
 export const FOLDS_LIST = '(min-width: 761px) and (max-width: 1199px)'
 export const CONVERSATION_MIN = 480
 const SPINE = 30
+/** The conversation list (shell.css, .sidebar). */
+const LIST = 264
 
 function useMedia(query: string) {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
@@ -59,6 +62,103 @@ export function useFittedNotebook(width: number) {
   return folds ? Math.max(PANEL_MIN, Math.min(width, windowWidth - SPINE - CONVERSATION_MIN)) : width
 }
 
+// In a wide window the list folds too while it leaves the conversation less than CONVERSATION_MIN. Counted with the width
+// the reader gave the notebook, not the one it has while it gives way (useGiveWay): a click never moves the list.
+let notebook = 0
+const watchers = new Set<() => void>()
+function watch(listener: () => void) {
+  watchers.add(listener)
+  window.addEventListener('resize', listener)
+  return () => { watchers.delete(listener); window.removeEventListener('resize', listener) }
+}
+/** Tells the page the width the reader gave the notebook of a conversation, 0 when it is closed. */
+export function useNotebookRoom(width: number) {
+  useLayoutEffect(() => {
+    const tell = (value: number) => { notebook = value; watchers.forEach((listener) => listener()) }
+    tell(width)
+    return () => tell(0)
+  }, [width])
+}
+/** Whether the list, if it were shown, would leave the conversation too narrow beside the open notebook. */
+export const useListCrowds = () => useSyncExternalStore(watch, () => notebook > 0 && window.innerWidth - LIST - notebook < CONVERSATION_MIN)
+
+/** A click is one only once a second press has not made it a double-click, which selects a word: nothing moves before. */
+const DOUBLE_CLICK = 300
+/** The time (ms) the notebook takes to give way. */
+const SLIDE = 180
+const ACTS = 'a, button, input, textarea, select, label, summary, [role="button"], [contenteditable="true"], .composer'
+
+/** The notebook gives way to the conversation: a click on what is said there narrows it, until the conversation has the
+ * width of its column (never below `floor`), and a click in the notebook gives it its width back, as does another tab
+ * (`shown`). With room enough nothing moves; nor for a selection, or a click on something that acts. `width` is the one the
+ * reader chose, and is kept. Gives the width to draw, and what to call when the reader sets another. */
+export function useGiveWay(pane: RefObject<HTMLElement | null>, { width, floor, active, shown }: { width: number; floor: number; active: boolean; shown: string }) {
+  /** What the conversation and the notebook share, and the conversation's column; null: the notebook has its width. */
+  const [room, setRoom] = useState<{ all: number; column: number } | null>(null)
+  const given = room && active ? Math.min(width, Math.max(floor, room.all - room.column)) : width
+  const clicked = useRef<{ element: Element; top: number; end: boolean; from: number } | null>(null)
+  useEffect(() => { setRoom(null) }, [shown, active])
+  useEffect(() => {
+    const beside = pane.current?.parentElement
+    if (!active || !beside) return
+    let timer = 0
+    const stop = () => window.clearTimeout(timer)
+    const click = (event: MouseEvent) => {
+      stop()
+      const target = event.target instanceof Element ? event.target : null
+      const conversation = target?.closest('.chat'), inside = !!target && !!pane.current?.contains(target)
+      if (!target || !conversation && !inside || conversation && (event.defaultPrevented || target.closest(ACTS))) return
+      if (inside && target.closest('.work-panel-grip')) return
+      timer = window.setTimeout(() => {
+        if (!window.getSelection()?.isCollapsed) return
+        const column = conversation?.querySelector('.chat-inner')
+        const box = target.closest('.chat-scroll')
+        clicked.current = { element: target, top: target.getBoundingClientRect().top, from: pane.current?.offsetWidth ?? 0,
+          end: !!box && box.scrollHeight - box.scrollTop - box.clientHeight < 80 }
+        setRoom(conversation ? { all: beside.clientWidth, column: column && parseFloat(getComputedStyle(column).maxWidth) || CONVERSATION_MIN } : null)
+      }, DOUBLE_CLICK)
+    }
+    beside.addEventListener('click', click)
+    document.addEventListener('pointerdown', stop, true)
+    return () => { stop(); beside.removeEventListener('click', click); document.removeEventListener('pointerdown', stop, true) }
+  }, [active, pane])
+  // The window, or the list, changes what they share.
+  const giving = !!room
+  useEffect(() => {
+    const beside = pane.current?.parentElement
+    if (!giving || !beside) return
+    const observer = new ResizeObserver(() => setRoom((now) => now && now.all !== beside.clientWidth ? { ...now, all: beside.clientWidth } : now))
+    observer.observe(beside)
+    return () => observer.disconnect()
+  }, [giving, pane])
+  // The passage clicked stays where it is while the conversation wraps again.
+  useLayoutEffect(() => {
+    const at = clicked.current, panel = pane.current
+    clicked.current = null
+    if (!at || !panel || at.from === given) return
+    // At its end, the conversation stays there by itself (ChatView).
+    const box = at.element.closest<HTMLElement>('.chat-scroll'), scroller = box && !at.end ? box : null
+    // The browser's own way to keep the view would move it a second time.
+    if (scroller) scroller.style.overflowAnchor = 'none'
+    if (!reducedMotion()) panel.animate([{ width: at.from + 'px' }, { width: given + 'px' }], { duration: SLIDE, easing: EASE })
+    const start = performance.now()
+    let frame = requestAnimationFrame(function follow(now) {
+      if (scroller && at.element.isConnected) scroller.scrollTop += at.element.getBoundingClientRect().top - at.top
+      if (now - start < SLIDE + 50) frame = requestAnimationFrame(follow); else stop()  // and what is measured again after it
+    })
+    const stop = () => {
+      cancelAnimationFrame(frame)
+      if (scroller) scroller.style.overflowAnchor = ''
+      window.removeEventListener('wheel', stop); window.removeEventListener('pointerdown', stop)
+    }
+    // The reader scrolls or presses: the view is theirs again.
+    window.addEventListener('wheel', stop, { passive: true })
+    window.addEventListener('pointerdown', stop)
+    return stop
+  }, [room, pane])
+  return [given, () => setRoom(null)] as const
+}
+
 /** A panel's width, from the stored preference. A narrower window lowers it; the preference is kept for later. */
 export function usePanelWidth(preferred: () => number) {
   const [width, setWidth] = useState(() => clampPanel(preferred()))
@@ -82,24 +182,29 @@ export function usePublishedWidth(pane: RefObject<HTMLElement | null>, width: nu
   }, [pane, width])
 }
 
-/** The panel's left edge: drag it, or focus it and use the arrow keys (Home and End for the narrowest and widest). */
-export function PanelGrip({ label, width, onWidth, onCommit, onDragging }: {
+/** The panel's left edge: drag it, or focus it and use the arrow keys (Home and End for the narrowest and widest).
+ * `right`: the right edge instead, of a column whose width stays between these two. */
+export function PanelGrip({ label, width, onWidth, onCommit, onDragging, right }: {
   label: string; width: number; onWidth: (value: number) => void; onCommit: (value: number) => void
+  right?: { min: number; max: number }
   /** While dragging, frames (a PDF) must not swallow the pointer. */
   onDragging?: (dragging: boolean) => void
 }) {
   const drag = useRef<{ x: number; width: number } | null>(null)
+  const min = right?.min ?? PANEL_MIN, max = right?.max ?? panelMax(), way = right ? -1 : 1
+  const clamp = (value: number) => Math.max(min, Math.min(max, Math.round(value)))
+  const dragged = (x: number) => clamp(drag.current!.width + way * (drag.current!.x - x))
   const end = () => { drag.current = null; onDragging?.(false) }
   return <div role="separator" aria-label={label} aria-orientation="vertical" tabIndex={0}
-    aria-valuemin={PANEL_MIN} aria-valuemax={panelMax()} aria-valuenow={width} className="work-panel-grip"
+    aria-valuemin={min} aria-valuemax={max} aria-valuenow={width} className="work-panel-grip"
     onPointerDown={(e) => { if (e.button !== 0) return; drag.current = { x: e.clientX, width }; e.currentTarget.setPointerCapture(e.pointerId); onDragging?.(true) }}
-    onPointerMove={(e) => { if (drag.current) onWidth(clampPanel(drag.current.width + drag.current.x - e.clientX)) }}
-    onPointerUp={(e) => { if (drag.current) { const value = clampPanel(drag.current.width + drag.current.x - e.clientX); onWidth(value); onCommit(value) } end() }}
+    onPointerMove={(e) => { if (drag.current) onWidth(dragged(e.clientX)) }}
+    onPointerUp={(e) => { if (drag.current) { const value = dragged(e.clientX); onWidth(value); onCommit(value) } end() }}
     onPointerCancel={end}
     onKeyDown={(e) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
       e.preventDefault()
-      const value = e.key === 'Home' ? PANEL_MIN : e.key === 'End' ? panelMax() : clampPanel(width + (e.key === 'ArrowLeft' ? 1 : -1) * (e.shiftKey ? 64 : 16))
+      const value = e.key === 'Home' ? min : e.key === 'End' ? max : clamp(width + way * (e.key === 'ArrowLeft' ? 1 : -1) * (e.shiftKey ? 64 : 16))
       onWidth(value); onCommit(value)
     }} />
 }

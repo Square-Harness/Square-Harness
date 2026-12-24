@@ -2,13 +2,15 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useState } from 'react'
-import { ACTION_IDS, actionName, assign, isChanged, keysShown, MAC, reset, useShortcuts, type ActionId } from '../shortcuts'
+import { ACTION_IDS, actionName, assign, isChanged, keysShown, loadEditorKeys, MAC, reset, useShortcuts, type ActionId } from '../shortcuts'
 
 /** The keyboard shortcuts (shortcuts.ts), changed in place: a click on one, then the new keys. */
 export function Shortcuts() {
   const keys = useShortcuts()
   const [listening, setListening] = useState<ActionId | null>(null)
   const [message, setMessage] = useState('')
+  // Without them (the server was stopped), the keys said in shortcuts.ts are still refused.
+  useEffect(() => { loadEditorKeys().catch(() => {}) }, [])
   useEffect(() => {
     if (!listening) return
     // Before anything else on the page: the keys pressed are the answer, not a shortcut.

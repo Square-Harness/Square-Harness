@@ -67,9 +67,13 @@
   // iterator, which the page can replace.
   const page = '' + nonce(new bytes(16))
   let asked = 0
-  const linkedEpoch = async () => {
+  /** `folder`: the one a gesture named, when nothing after this checks it. */
+  const linkedEpoch = async folder => {
     const state = await invoke('command_list')
-    if (state?.linked && !state.disconnected) return state.epoch
+    if (state?.linked && !state.disconnected) {
+      if (folder !== undefined && state.revision !== folder) throw Error('This conversation is now linked to another folder.')
+      return state.epoch
+    }
     const error = Error('Link a folder to this conversation first.')
     error.unlinked = !!state && !state.linked
     throw error
@@ -77,7 +81,7 @@
   Object.defineProperty(window, 'squareFolder', {value:async question => {
     const { verb, folder, directory, path, text, match_case, cursor } = question
     if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare' &&
-        verb !== 'differ' && verb !== 'drafts') {
+        verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp') {
       throw Error('The page can only read the linked folder.')
     }
     const plain = value => value === undefined || typeof value === 'string'
@@ -99,12 +103,16 @@
   // call that follows: a script cannot save by itself, nor give another file or another text to a gesture. The page
   // draws the button and holds the text, so what it shows before the gesture is what is signed.
   // One click can save several files (data-square-saves, "Save and send"): all of them are taken at the click.
-  // Creating, renaming and the trash follow the same rule (data-square-act), and never take more than one item.
+  // Creating, renaming, moving, the file manager and the trash follow the same rule (data-square-act), and never take more
+  // than one item. A move is a click on a button that names both places, or a real drag of one row to a folder: the item
+  // is taken as it is pressed (data-square-drag), the folder as it is let go (data-square-drop).
   // Read events and elements with the browser's own functions, which the page cannot replace afterwards.
   const own = (type, name) => Function.call.bind(Object.getOwnPropertyDescriptor(type.prototype, name).get)
   const targetOf = own(Event, 'target'), keyOf = own(KeyboardEvent, 'key'), composing = own(KeyboardEvent, 'isComposing')
   const meta = own(KeyboardEvent, 'metaKey'), ctrl = own(KeyboardEvent, 'ctrlKey'), valueOf = own(HTMLInputElement, 'value')
   const modifier = Function.call.bind(KeyboardEvent.prototype.getModifierState)
+  const mouse = name => own(MouseEvent, name), xOf = mouse('clientX'), yOf = mouse('clientY'), buttonOf = mouse('button')
+  const pointerOf = own(PointerEvent, 'pointerId')
   const closest = Function.call.bind(Element.prototype.closest), attribute = Function.call.bind(Element.prototype.getAttribute)
   const later = window.setTimeout.bind(window), Pending = Promise
   const under = (event, selector) => {
@@ -112,7 +120,7 @@
     return target instanceof Element ? closest(target, selector) : null
   }
   const gestureButton = 'button[data-square-save],button[data-square-saves],button[data-square-act]', nameField = 'input[data-square-name]'
-  let taken, naming, pressed, writing, keyHeld, keyFreed
+  let taken, naming, pressed, dragged, writing, keyHeld, keyFreed
   /** What the gesture under way allows, once, until the event ends. */
   const take = what => {
     taken = what
@@ -142,19 +150,25 @@
     } catch { return }
     if (files.length) take({ __proto__:null, saves:files })
   }
+  /** The item, under the same name, in the folder `into` ('' is the linked folder). */
+  const moveOf = ({ chat, folder, path }, into) => ({ __proto__:null, chat, folder, path, verb:'rename',
+    to:(into ? into + '/' : '') + execute(/[^/]*$/, path)[0] })
   // The trash takes what its button names: the native part then asks the user, with the real path. A new name is typed:
   // the button says what it is for, and only Enter in the field that follows gives it. Anything done elsewhere ends it.
   const captureAct = button => {
     const act = attribute(button, 'data-square-act'), place = placeOf(attribute(button, 'data-square-at'))
     if (!place) return
     if (act === 'trash') { if (place.path) take({ __proto__:null, act:{ ...place, __proto__:null, verb:'trash' } }) }
-    else if (act === 'create_file' || act === 'create_folder' || (act === 'rename' || act === 'move') && place.path) naming = { ...place, __proto__:null, act }
+    else if (act === 'reveal') { if (place.path) take({ __proto__:null, act:{ ...place, __proto__:null, verb:'reveal' } }) }
+    else if (act === 'move') {
+      const into = attribute(button, 'data-square-into')
+      if (place.path && typeof into === 'string') take({ __proto__:null, act:moveOf(place, into) })
+    } else if (act === 'create_file' || act === 'create_folder' || act === 'rename' && place.path) naming = { ...place, __proto__:null, act }
   }
   const captureName = field => {
     const { chat, folder, path, act } = naming, name = valueOf(field)
-    const active = { __proto__:null, chat, folder, path, verb:act === 'rename' || act === 'move' ? 'rename' : 'create' }
-    if (act === 'move') active.to = name
-    else if (execute(/\//, name)) active.refused = 'A name cannot contain “/”.'
+    const active = { __proto__:null, chat, folder, path, verb:act === 'rename' ? 'rename' : 'create' }
+    if (execute(/\//, name)) active.refused = 'A name cannot contain “/”.'
     else if (act === 'rename') active.to = execute(/^(?:[^]*\/)?/, path)[0] + name
     else {
       active.path = path ? path + '/' + name : name
@@ -180,6 +194,23 @@
     keyFreed?.()
   }
   window.addEventListener('pointerdown', press, true)
+  window.addEventListener('pointerdown', event => {
+    if (!event.isTrusted) return
+    const row = buttonOf(event) === 0 ? under(event, '[data-square-drag]') : null
+    const place = row && placeOf(attribute(row, 'data-square-drag'))
+    dragged = place?.path ? { __proto__:null, place, x:xOf(event), y:yOf(event), pointer:pointerOf(event) } : undefined
+  }, true)
+  window.addEventListener('pointerup', event => {
+    if (!event.isTrusted) return
+    const from = dragged
+    dragged = undefined
+    if (!from || pointerOf(event) !== from.pointer) return
+    const x = xOf(event) - from.x, y = yOf(event) - from.y
+    if (x * x + y * y < 25) return  // a click (DRAG, 5 px, in FolderPanel.tsx)
+    const target = under(event, '[data-square-drop]'), into = target && placeOf(attribute(target, 'data-square-drop'))
+    if (into && into.chat === from.place.chat && into.folder === from.place.folder) take({ __proto__:null, act:moveOf(from.place, into.path) })
+  }, true)
+  window.addEventListener('pointercancel', () => { dragged = undefined }, true)
   window.addEventListener('keyup', release, true)
   window.addEventListener('keyup', freed, true)
   window.addEventListener('blur', freed)
@@ -256,6 +287,10 @@
     if (!active) throw Error('Choose this again in the list of files.')
     const { chat, refused, ...request } = active, from = naming
     if (refused) throw Error(refused)
+    if (request.verb === 'reveal') {
+      if (currentChat() !== chat) throw Error('Return to the original conversation.')
+      return invoke('command_reveal', { epoch:await linkedEpoch(request.folder), path:request.path })
+    }
     if (request.verb !== 'trash') {
       const { answer } = await send(chat, request)
       if (naming === from) naming = undefined  // done: Enter does nothing more

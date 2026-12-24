@@ -21,6 +21,7 @@ const ACTIONS = {
   search: ['Search conversations', 'Mod+K'],
   openFile: ['Open a file of the linked folder', 'Mod+P', 'desktop'],
   searchFiles: ['Search in all files of the linked folder', 'Shift+Mod+F', 'desktop'],
+  toggleFiles: ['Show or hide the files of the linked folder', 'Mod+B', 'desktop'],
 } as const
 export type ActionId = keyof typeof ACTIONS
 const desktopOnly = (id: ActionId) => ACTIONS[id].length > 2
@@ -46,11 +47,20 @@ export function keysShown(combo: string, join = MAC ? '' : '+') {
 
 const original = (id: ActionId) => here(ACTIONS[id][1])
 
-/** What the editor, the text fields and the system already do with some keys. The editor's own keys come from
- * CodeMirror (its default keymap, its history, and search.ts): it answers before any shortcut of this list. */
-const USED = new Map(([
+const saying = (list: string[][]) => new Map(list.flatMap(([does, ...combos]) => combos.map((combo) => [here(combo), does] as const)))
+
+/** What the text fields and the system already do with some keys. */
+const SYSTEM = saying([
   ['copies text', 'Mod+C'], ['cuts text', 'Mod+X'], ['pastes text', 'Mod+V', 'Shift+Mod+V'], ['selects everything', 'Mod+A'],
   ['undoes the last change', 'Mod+Z'], ['redoes the last change', 'Shift+Mod+Z', ...(MAC ? [] : ['Mod+Y'])],
+  ...(MAC ? [
+    ['moves the cursor', ...['B', 'F', 'P', 'N', 'E'].flatMap((key) => ['Ctrl+' + key, 'Shift+Ctrl+' + key]), 'Ctrl+A', 'Ctrl+V'],
+    ['edits text', 'Ctrl+D', 'Ctrl+H', 'Ctrl+K', 'Ctrl+O', 'Ctrl+T', 'Ctrl+Alt+H'],
+    ['closes, hides or quits', 'Mod+W', 'Mod+H', 'Mod+M', 'Mod+Q'],
+  ] : []),
+])
+/** What the editor does with its keys, said in words. Which keys it has is not decided here: `editorHas`. */
+const IN_EDITOR = saying([
   ['goes back to an earlier selection in the editor', 'Mod+U'],
   ['goes forward to a later selection in the editor', MAC ? 'Shift+Mod+U' : 'Alt+U'],
   ['selects the next occurrence in the editor', 'Mod+D'], ['selects every occurrence in the editor', 'Shift+Mod+L'],
@@ -58,13 +68,26 @@ const USED = new Map(([
   ['selects more around the cursor in the editor', 'Mod+I'], ['changes the indentation in the editor', 'Mod+[', 'Mod+]', 'Alt+Mod+\\'],
   ['deletes the line in the editor', 'Shift+Mod+K'], ['goes to the matching bracket in the editor', 'Shift+Mod+\\'],
   ['comments the line in the editor', 'Mod+/'], ['comments the selection in the editor', 'Shift+' + (MAC ? 'Ctrl' : 'Alt') + '+A'],
-  ['selects the line in the editor', MAC ? 'Ctrl+L' : 'Alt+L'],
-  ...(MAC ? [
-    ['moves the cursor', ...['B', 'F', 'P', 'N', 'E'].flatMap((key) => ['Ctrl+' + key, 'Shift+Ctrl+' + key]), 'Ctrl+A', 'Ctrl+V'],
-    ['edits text', 'Ctrl+D', 'Ctrl+H', 'Ctrl+K', 'Ctrl+O', 'Ctrl+T', 'Ctrl+Alt+H'],
-    ['closes, hides or quits', 'Mod+W', 'Mod+H', 'Mod+M', 'Mod+Q'],
-  ] : [['changes what Tab does in the editor', 'Mod+M']]),
-] as string[][]).flatMap(([does, ...combos]) => combos.map((combo) => [here(combo), does] as const)))
+  ['selects the line in the editor', MAC ? 'Ctrl+L' : 'Alt+L'], ...(MAC ? [] : [['changes what Tab does in the editor', 'Mod+M']]),
+])
+/** The editor's own keys, from the lists it loads (editor/keys.ts): it answers before any shortcut of this list. Until
+ * they are loaded, those said above. */
+let editorHas: ReadonlySet<string> = new Set(IN_EDITOR.keys())
+/** Loads them, with the editor: before a shortcut is chosen, not with the page. */
+export const loadEditorKeys = () => import('./editor/keys')
+const HELD_AS: Record<string, string> = { cmd: 'Meta', meta: 'Meta', m: 'Meta', control: 'Ctrl', ctrl: 'Ctrl', c: 'Ctrl', alt: 'Alt', a: 'Alt', shift: 'Shift', s: 'Shift', mod: 'Mod' }
+/** Told by editor/keys.ts, as CodeMirror writes keys: 'Shift-Mod-k'. */
+export function keepForEditor(keys: string[]) {
+  editorHas = new Set(keys.map((name) => {
+    const [first] = name.split(' ')  // keys pressed one after the other: the first is enough
+    const at = first.lastIndexOf('-', first.length - 2), key = first.slice(at + 1)
+    const held = at > 0 ? first.slice(0, at).split('-').map((one) => HELD_AS[one.toLowerCase()] ?? one) : []
+    // A capital letter is the one Shift makes: 'Alt-A' is Alt+Shift+A, and leaves Alt+A free.
+    if (key.length === 1 && key !== key.toLowerCase()) held.push('Shift')
+    return here([...held, key.length > 1 ? key : key.toUpperCase()].join('+'))
+  }))
+  update(inUse())  // a shortcut kept from before may be one of them
+}
 
 const isFunctionKey = (key: string) => key[0] === 'F' && Number(key.slice(1)) > 0
 /** Why this combination cannot be a shortcut, whatever the action; '' when it can. */
@@ -75,8 +98,8 @@ function refusal(combo: string): string {
   // Option on a Mac, AltGr (seen as Ctrl+Alt) on Windows.
   if (key.length === 1 && held.includes('Alt') && !held.includes('Meta') && held.includes('Ctrl') !== MAC)
     return `${keysShown(combo)} types a character on some keyboards. ${MAC ? 'Add ⌘ or ⌃.' : 'Use Ctrl or Alt alone.'}`
-  const does = USED.get(combo)
-  return does ? `${keysShown(combo)} already ${does}.` : ''
+  const taken = editorHas.has(combo), does = SYSTEM.get(combo) ?? (taken ? IN_EDITOR.get(combo) : undefined)
+  return does ? `${keysShown(combo)} already ${does}.` : taken ? `${keysShown(combo)} is already used by the editor.` : ''
 }
 
 /** The combinations a key press can stand for, the one to show first. The character counts before the place of the key:
@@ -152,7 +175,7 @@ export function actionOf(event: KeyboardEvent): ActionId | undefined {
   // On a Mac, Ctrl also stands for Cmd in a shortcut left as it was, unless Ctrl has a use of its own there.
   const withCtrl = (id: ActionId) => now[id].replace('Meta', 'Ctrl')
   return MAC ? ACTION_IDS.find((id) => now[id] === original(id) && now[id].startsWith('Meta+') && combos.includes(withCtrl(id))
-    && !(desktopOnly(id) && USED.has(withCtrl(id)))) : undefined  // Ctrl+P moves the cursor up, in the message too
+    && !(desktopOnly(id) && SYSTEM.has(withCtrl(id)))) : undefined  // Ctrl+P moves the cursor up, in the message too
 }
 
 export const isChanged = (id: ActionId) => now[id] !== original(id) && now[id] !== ''

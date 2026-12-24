@@ -3,18 +3,22 @@
 
 // What the user can do to an item of the linked folder (FolderPanel): its menu, and the field for a name. The buttons and
 // the field carry what the desktop bridge signs on a real gesture (data-square-act, data-square-name in
-// command_bridge.js): a click here only says what is asked, and the native part or Enter in the field does it.
+// command_bridge.js): a click here only says what is asked, and the native part or Enter in the field does it. Only
+// showing an item in the file manager is done by the click. `Move…` opens a list of folders (FolderPanel).
 
 import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent } from 'react'
 import { linkedKey } from '../router'
+import { MAC } from '../shortcuts'
 
-export type FolderAct = 'create_file' | 'create_folder' | 'rename' | 'move' | 'trash'
-const LABELS: Record<FolderAct, string> = { create_file: 'New file', create_folder: 'New folder', rename: 'Rename', move: 'Move…', trash: 'Move to Trash' }
-const INSIDE: FolderAct[] = ['create_file', 'create_folder'], ITSELF: FolderAct[] = ['rename', 'move', 'trash']
+export type FolderAct = 'create_file' | 'create_folder' | 'rename' | 'move' | 'reveal' | 'trash'
+const LABELS: Record<FolderAct, string> = { create_file: 'New file', create_folder: 'New folder', rename: 'Rename', move: 'Move…',
+  reveal: MAC ? 'Show in Finder' : /^Win/.test(navigator.platform) ? 'Show in File Explorer' : 'Show in file manager', trash: 'Move to Trash' }
+const INSIDE: FolderAct[] = ['create_file', 'create_folder'], ITSELF: FolderAct[] = ['rename', 'move', 'reveal', 'trash']
 
-/** The menu of the item `path`, a folder or not; '' is the linked folder itself. Opens under `from`. */
-export function ItemMenu({ folder, path, tree, from, onAct, onClose }: {
-  folder: string; path: string; tree: boolean; from: HTMLElement
+/** The menu of the item `path`, a folder or not; '' is the linked folder itself. Opens under `from`. `into`: only what
+ * can be created there, under this folder's name. `fixed`: an item that Square does not change. */
+export function ItemMenu({ folder, path, tree, into, fixed, from, onAct, onClose }: {
+  folder: string; path: string; tree: boolean; into?: string; fixed?: boolean; from: HTMLElement
   /** Called in the click itself. */
   onAct: (act: FolderAct) => void; onClose: (focus: boolean) => void
 }) {
@@ -40,8 +44,9 @@ export function ItemMenu({ folder, path, tree, from, onAct, onClose }: {
     event.preventDefault(); event.stopPropagation()
   }
   return <div ref={box} className="explorer-menu" role="menu" aria-label={path || 'The linked folder'} onKeyDown={keys}>
-    {[...tree ? INSIDE : [], ...path ? ITSELF : []].map((act) => <button key={act} type="button" role="menuitem" tabIndex={-1}
-      data-square-act={act} data-square-at={linkedKey(folder, path)} onClick={() => onAct(act)}>{LABELS[act]}</button>)}
+    {into !== undefined && <p role="presentation">In {into}</p>}
+    {(fixed ? ['reveal' as const] : [...tree ? INSIDE : [], ...path && into === undefined ? ITSELF : []]).map((act) => <button key={act} type="button" role="menuitem" tabIndex={-1}
+      {...act !== 'move' && { 'data-square-act': act, 'data-square-at': linkedKey(folder, path) }} onClick={() => onAct(act)}>{LABELS[act]}</button>)}
   </div>
 }
 
@@ -53,11 +58,11 @@ export function NameField({ act, value, error, busy, depth, onEnter, onCancel }:
   useLayoutEffect(() => {
     const field = input.current!, name = value.lastIndexOf('/') + 1, dot = value.lastIndexOf('.')
     field.scrollIntoView({ block: 'nearest' }); field.focus({ preventScroll: true })
-    field.setSelectionRange(act === 'move' ? 0 : name, dot > name && act !== 'move' ? dot : value.length)
+    field.setSelectionRange(name, dot > name ? dot : value.length)
   }, [])
   return <div className="explorer-naming" role="none" style={{ '--depth': depth } as CSSProperties}>
     <input ref={input} type="text" data-square-name defaultValue={value} readOnly={busy} spellCheck={false} autoComplete="off" autoCapitalize="off"
-      aria-label={act === 'move' ? 'New place in the folder' : act === 'rename' ? 'New name' : act === 'create_folder' ? 'Folder name' : 'File name'}
+      aria-label={act === 'rename' ? 'New name' : act === 'create_folder' ? 'Folder name' : 'File name'}
       aria-invalid={!!error} placeholder={act === 'create_folder' ? 'Folder name' : act === 'create_file' ? 'File name' : undefined}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return
@@ -68,7 +73,6 @@ export function NameField({ act, value, error, busy, depth, onEnter, onCancel }:
       }}
       // Left for something else in the page, it closes. Left for another application, it waits.
       onBlur={(event) => { if (!busy && document.activeElement !== event.currentTarget) onCancel(false) }} />
-    {act === 'move' && !error && <p>A path in the folder, such as sections/notes.md</p>}
     {error && <p className="explorer-refused" role="alert">{error}</p>}
   </div>
 }

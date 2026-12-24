@@ -7,8 +7,8 @@
 // what is searched stay when the form changes. It reads names one folder at a time. Its menus create, rename and send to
 // the trash (FolderActions.tsx).
 
-import { createContext, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { FOLDER_LINKED, FOLDER_SAVED, folderAct, folderChanges, folderNames, folderText, listFolder, tellDrafts, type FolderChanges, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState } from '../folder'
+import { createContext, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type PointerEvent as Press, type ReactNode } from 'react'
+import { FOLDER_LINKED, FOLDER_SAVED, folderAct, folderChanges, folderNames, folderStamp, folderText, listFolder, tellDrafts, type FolderChanges, type FolderDone, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState, type Stamp } from '../folder'
 import { dropTrashed, hasDraft, linkedPath, moveDrafts, movedPath, textsIn, useUnsavedFiles } from '../fileDrafts'
 import { notebookPages } from '../panels'
 import { closeGoneTabs, linkedKey, moveTabs, openViewer, parse, type LineRange, type ViewerTarget } from '../router'
@@ -28,6 +28,7 @@ export type FilesAsked = { what: 'names' | 'text' | null; text?: string }
 const twice = <T,>(ask: () => Promise<T>) => ask().catch(ask)
 const names = new Intl.Collator(undefined, { numeric: true })
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+const plain = (id: string) => id.replace(/\/$/, '')
 const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 /** The folders a file is in, from the outermost. */
 const parents = (path: string) => path.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))
@@ -40,22 +41,35 @@ const LEFT_OUT: Record<string, string> = {
   ignored: 'files ignored by Git', binary: 'files that are not text', unreadable: 'items that could not be read',
   excluded: 'secrets, links, dependencies, build output and other repositories',
 }
-const leftOut = (kinds: string[]) => kinds.flatMap((kind) => LEFT_OUT[kind] ?? []).join('; ')
+/** The tree shows dependencies and build output; the searches do not look in them. */
+const NOT_SHOWN = { ...LEFT_OUT, excluded: 'secrets, links and other repositories' }
+const leftOut = (kinds: string[], what = LEFT_OUT) => kinds.flatMap((kind) => what[kind] ?? []).join('; ')
+
+/** How often the tree looks at the disk while it is on screen, in ms: soon enough to follow another program beside
+ * Square. A look reads metadata only, and one that takes long makes the next wait 20 times as long. */
+const LOOK = 2000
+/** A press that moves less than this, in px, is a click. command_bridge.js has the same. */
+const DRAG = 5
 
 type RowProps = {
   id: string; name: string; title: string; folder?: boolean; open?: boolean; depth?: number; where?: string
   ignored?: boolean; state?: FolderState; on: boolean; reached: boolean; act: (id: string) => void
   unsaved?: boolean; more?: (id: string, button: HTMLElement) => void; menu?: boolean
+  generated?: boolean
+  /** New items go in this folder. */
+  place?: boolean
+  /** What the bridge signs when this row is dragged, and when another is let go on it ('': refused there). */
+  drag?: string; drop?: string; over?: boolean
 }
-const Row = memo(function Row({ id, name, title, folder, open, depth, where, ignored, state, on, reached, act, unsaved, more, menu }: RowProps) {
+const Row = memo(function Row({ id, name, title, folder, open, depth, where, ignored, state, on, reached, act, unsaved, more, menu, generated, place, drag, drop, over }: RowProps) {
   const mark = state && MARKS[state], tree = depth !== undefined
-  const row = <button type="button" data-row={id} tabIndex={reached ? 0 : -1} title={title} onClick={() => act(id)}
-    className={'explorer-row' + (ignored ? ' explorer-row-ignored' : '') + (on ? ' explorer-row-on' : '')} style={{ '--depth': depth ?? 0 } as CSSProperties}
+  const row = <button type="button" data-row={id} tabIndex={reached ? 0 : -1} title={title} onClick={() => act(id)} data-square-drag={drag} data-square-drop={drop} aria-description={place ? 'New files and folders go here' : undefined}
+    className={'explorer-row' + (ignored || generated ? ' explorer-row-ignored' : '') + (on ? ' explorer-row-on' : '') + (place ? ' explorer-row-place' : '') + (over ? ' explorer-drop' : '')} style={{ '--depth': depth ?? 0 } as CSSProperties}
     {...tree ? { role: 'treeitem', 'aria-level': depth + 1, 'aria-selected': on, 'aria-expanded': folder ? !!open : undefined } : { 'aria-current': on || undefined }}>
     {tree && <span className={'explorer-row-fold' + (open ? ' explorer-row-open' : '')}>{folder && <ChevronIcon size={11} />}</span>}
     {folder ? <FolderIcon size={15} /> : <FileIcon size={15} />}
     <span className="explorer-row-name">{name}{where && <small> {where}</small>}</span>
-    {ignored && <span className="sr-only">, ignored by Git</span>}
+    {(generated || ignored) && <span className="sr-only">{generated ? ', build output or dependencies' : ', ignored by Git'}</span>}
     {unsaved ? <><em className="explorer-unsaved" title="Unsaved changes" aria-hidden="true">●</em><span className="sr-only">, unsaved changes</span></>
       : mark && <><em className={'explorer-mark-' + state} title={mark[1]} aria-hidden="true">{mark[0]}</em><span className="sr-only">, {mark[1]}</span></>}
   </button>
@@ -155,7 +169,10 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const [git, setGit] = useState<FolderChanges | null>(null)
   const [error, setError] = useState('')
+  const [unlinkedNow, setUnlinkedNow] = useState(false)  // no folder is linked, as opposed to one that cannot be read
   const [moved, setMoved] = useState('')
+  /** The folder last clicked, or that of the file last clicked: `+` creates there. */
+  const [chosenPlace, setPlace] = useState('')
   const [reached, setReached] = useState('')
   const shown = form !== null
   // What the answers that come late read: the state of now, or nothing once the conversation is left.
@@ -163,13 +180,31 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   now.current.root = root; now.current.open = open
   useEffect(() => { const held = now.current; held.alive = true; return () => { held.alive = false } }, [])
 
-  /** Read one folder of the tree. A folder that stays closed says why in its place. */
-  const loadLevel = (directory: string, folder: string) => twice(() => listFolder(directory, folder))
+  /** Read folders of the tree, and show them together: rows that come and go one folder after another would slip away from
+   * under the mouse. A folder that stays closed says why in its place. */
+  const loadLevels = async (directories: Iterable<string>, folder: string, top?: FolderListing) => {
+    const read = await Promise.all([...directories].map((directory) => twice(() => listFolder(directory, folder))
     .catch((reason: Error): FolderListing => ({ folder, folder_name: '', entries: [], omitted: [], path: directory, refused: 'unavailable', note: reason.message }))
-    .then((level) => { if (now.current.alive && now.current.root?.folder === folder) setLevels((all) => new Map(all).set(directory, level)) })
+      .then((level) => [directory, level] as const)))
+    if (!now.current.alive || now.current.root?.folder !== folder) return
+    show(top ? [['', top], ...read] : read)
+  }
+  const show = (read: (readonly [string, FolderListing])[], other = false) => {
+    for (const [directory, level] of read) keep(directory, level)
+    setLevels((all) => new Map([...other ? [] : all, ...read]))
+  }
+  // What the disk looked like when each folder, and the state since the last commit, were read.
+  const seen = useRef({ levels: new Map<string, Stamp>(), git: '' })
+  const keep = (directory: string, level: FolderListing) => { if (level.stamp) seen.current.levels.set(directory, level.stamp); else seen.current.levels.delete(directory) }
+  const loadState = async (folder: string) => {
+    const state = await twice(() => folderChanges(folder))
+      .catch((reason: Error): FolderChanges => ({ folder, folder_name: '', git: 'unavailable', files: [], omitted: [], note: `The state since the last commit could not be read. ${reason.message}` }))
+    if (now.current.alive && now.current.root?.folder === folder) { seen.current.git = state.stamp ?? ''; setGit(state) }
+  }
 
   // Nothing announces a change on the disk. The unfolded folders and the state since the last commit are read again when
-  // the reader comes back to the window or to this panel, and when the conversation moves on. One reading at a time.
+  // the reader comes back to the window or to this panel, and when the conversation moves on. In between, the tree on
+  // screen looks for a change (`look`) and reads again only what did. One reading at a time.
   const running = useRef<'' | 'once' | 'again'>('')
   const unlinked = useRef<Root | null>(null)  // the folder shown before it was unlinked
   const refresh = useEffectEvent(async () => {
@@ -182,30 +217,71 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
         if (!now.current.alive) break
         const { folder } = top, last = now.current.root ?? unlinked.current, other = last !== null && last.folder !== folder
         if (other) {
-          setOpen(new Set()); setGit(null); now.current.open = new Set()
+          setOpen(new Set()); setGit(null); setPlace(''); setMoving(null); now.current.open = new Set(); seen.current = { levels: new Map(), git: '' }
           setMoved(`This conversation is now linked to “${top.folder_name}”.`)
         }
         now.current.root = { folder, name: top.folder_name }
-        setRoot(now.current.root); setError('')
-        setLevels((all) => new Map(other ? [] : all).set('', top))
-        await Promise.all([...now.current.open].map((directory) => loadLevel(directory, folder)))
-        const state = await twice(() => folderChanges(folder))
-          .catch((reason: Error): FolderChanges => ({ folder, folder_name: '', git: 'unavailable', files: [], omitted: [], note: `The state since the last commit could not be read. ${reason.message}` }))
-        if (now.current.alive && now.current.root?.folder === folder) setGit(state)
+        setRoot(now.current.root); setError(''); setUnlinkedNow(false)
+        if (other || !levels.size) show([['', top]], other)
+        await loadLevels(now.current.open, folder, top)
+        await loadState(folder)
       } catch (reason) {
         // Unlinked, moved or not permitted any more: its old list would only mislead. What was unfolded is kept. With no
         // folder linked, nothing of the last one stays on screen, its search results included.
         if (now.current.alive) {
           setError((reason as Error).message); setLevels(new Map()); setGit(null)
+          setUnlinkedNow(!!(reason as { unlinked?: boolean }).unlinked)
           if ((reason as { unlinked?: boolean }).unlinked) {
             unlinked.current = now.current.root ?? unlinked.current; now.current.root = null
-            setRoot(null); setMenu(null); setNaming(null); setOutcome(null); setMoved('')
+            setRoot(null); setMenu(null); setNaming(null); setMoving(null); setOutcome(null); setMoved('')
           }
         }
       }
     } while (now.current.alive && (running.current as string) === 'again')
     running.current = ''
   })
+  const look = useEffectEvent(async () => {
+    const { root, open } = now.current
+    if (!root || running.current || held.current) return
+    if (error) { await refresh(); return }  // it may be readable again
+    running.current = 'once'
+    let done = false
+    try {
+      const folders = ['', ...open], got = await folderStamp(folders, root.folder)
+      if (now.current.root !== root) return
+      const changed = (i: number, what: 0 | 1) => seen.current.levels.get(folders[i])?.[what] !== got.levels[i][what]
+      const renamed = folders.filter((_, i) => changed(i, 0))
+      if (renamed.length || got.git !== seen.current.git || folders.some((_, i) => changed(i, 1))) {
+        folders.forEach((directory, i) => seen.current.levels.set(directory, got.levels[i]))
+        await loadLevels(renamed, root.folder)
+        await loadState(root.folder)
+      }
+      done = true
+    } catch { /* read everything again: that says what is wrong */ } finally {
+      const again = (running.current as string) === 'again'
+      running.current = ''
+      if (now.current.alive && (!done || again)) await refresh()
+    }
+  })
+  const looking = shown && tab === 'names'
+  useEffect(() => {
+    if (!looking) return
+    let timer = 0, turn = 0
+    const start = () => {
+      const mine = ++turn
+      clearTimeout(timer)
+      if (document.visibilityState !== 'visible') return
+      const next = async () => {
+        const from = performance.now()
+        await look()
+        if (mine === turn) timer = window.setTimeout(next, Math.max(LOOK, 20 * (performance.now() - from)))
+      }
+      timer = window.setTimeout(next, LOOK)
+    }
+    start()
+    document.addEventListener('visibilitychange', start)
+    return () => { turn++; clearTimeout(timer); document.removeEventListener('visibilitychange', start) }
+  }, [looking])
   const moves = useTick(chat)
   useEffect(() => { if (shown) void refresh() }, [shown, moves])
   useEffect(() => {
@@ -215,11 +291,12 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     document.addEventListener('visibilitychange', back)
     window.addEventListener(FOLDER_SAVED, back)
     // The app says that something changed in its card, not what: any answer tells whether another folder is linked.
-    window.addEventListener('square-command-changed', tellDrafts)
+    const changed = () => { tellDrafts(); if (!now.current.root) back() }
+    window.addEventListener('square-command-changed', changed)
     window.addEventListener(FOLDER_LINKED, back)
     return () => {
       window.removeEventListener('focus', back); window.removeEventListener(FOLDER_SAVED, back); document.removeEventListener('visibilitychange', back)
-      window.removeEventListener('square-command-changed', tellDrafts); window.removeEventListener(FOLDER_LINKED, back)
+      window.removeEventListener('square-command-changed', changed); window.removeEventListener(FOLDER_LINKED, back)
     }
   }, [shown])
 
@@ -237,11 +314,12 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   }
   const found = useSearch<FolderName>(folderNames, name.trim(), false, ({ path }, folder) => openFile(path, folder, undefined, true))
   const hits = useSearch<FolderMatch>(folderText, text, exact, (hit, folder) => openFile(hit.path, folder, { start: hit.line, end: hit.line }, true))
-  const linkedNow = root?.folder, was = useRef(linkedNow)
+  const linkedNow = root?.folder, was = useRef(linkedNow), lost = useRef(false)
   useEffect(() => {
-    if (was.current && linkedNow !== was.current) { found.again(); hits.again() }  // they were the other folder's
+    if (linkedNow !== was.current && (was.current || lost.current)) { found.again(); hits.again() }  // they were the other folder's
+    lost.current = !linkedNow && !!(was.current || lost.current || unlinkedNow)
     was.current = linkedNow
-  }, [linkedNow])
+  }, [linkedNow, unlinkedNow])
 
   // Asked for by a shortcut, the button or the file's name.
   useLayoutEffect(() => {
@@ -254,16 +332,20 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     input.current?.focus({ preventScroll: true }); input.current?.select()
   }, [asked, shown])
 
+  const unfold = (directories: string[], folder: string) => {
+    const missing = directories.filter((directory) => !now.current.open.has(directory))
+    if (!missing.length) return
+    now.current.open = new Set([...now.current.open, ...missing])
+    setOpen(now.current.open)
+    void loadLevels(missing, folder)
+  }
   // The file in front is found in the tree: the folders around it unfold, once, when it comes in front.
   const frontPath = front?.kind === 'folder' && front.folder === linkedNow ? front.path : ''
   const revealing = useRef(false)
   useEffect(() => {
     if (!frontPath || !linkedNow || !shown) return
     revealing.current = true
-    const missing = parents(frontPath).filter((directory) => !now.current.open.has(directory))
-    if (!missing.length) return
-    setOpen((all) => new Set([...all, ...missing]))
-    for (const directory of missing) void loadLevel(directory, linkedNow)
+    unfold(parents(frontPath), linkedNow)
   }, [frontPath, linkedNow, shown])
   useEffect(() => {
     if (!revealing.current) return
@@ -280,28 +362,81 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   press.current = (id) => {
     const folder = byName ? found.found?.folder : linkedNow
     if (!folder) return
-    if (!id.endsWith('/')) { openFile(id, folder); return }
+    if (!id.endsWith('/')) { if (!byName) setPlace(folderOf(id)); openFile(id, folder); return }
     const directory = id.slice(0, -1), next = new Set(open)
-    if (!next.delete(directory)) { next.add(directory); void loadLevel(directory, folder) }
+    if (moving) { if (moving.busy) return; setMoving({ ...moving, into: directory, error: '' }) } else setPlace(directory)
+    if (!next.delete(directory)) { next.add(directory); void loadLevels([directory], folder) }
     setOpen(next)
   }
-  // Creating, renaming, the trash. `id` is a row's: a folder's ends with '/', and '' is the linked folder.
-  const [menu, setMenu] = useState<{ id: string; from: HTMLElement } | null>(null)
+  /** What the tree shows of a path, once its folder is read. */
+  const entryOf = (path: string) => levels.get(folderOf(path))?.entries.find((entry) => entry.path === path)
+  // The place chosen may have gone since, or be one where Square creates nothing: then the folder around it.
+  let place = chosenPlace
+  while (place) { const entry = entryOf(place); if (entry?.kind === 'tree' && !entry.generated) break; place = folderOf(place) }
+  // Creating, renaming, moving, the trash. `id` is a row's: a folder's ends with '/', and '' is the linked folder.
+  const [menu, setMenu] = useState<{ id: string; from: HTMLElement; plus?: boolean } | null>(null)
   const [naming, setNaming] = useState<{ act: FolderAct; id: string; error: string; busy: boolean } | null>(null)
+  /** Move…: the tree shows the folders only, for one to be chosen (`into`). */
+  const [moving, setMoving] = useState<{ id: string; into: string; error: string; busy: boolean } | null>(null)
   const [outcome, setOutcome] = useState<{ text: string; failed?: boolean } | null>(null)
   const openMore = useRef<(id: string, from: HTMLElement) => void>(() => {})
-  openMore.current = (id, from) => { setNaming(null); setOutcome(null); setMenu(menu?.from === from ? null : { id, from }) }
+  openMore.current = (id, from) => { setNaming(null); setOutcome(null); setMenu(menu?.from === from ? null : { id, from, plus: !!from.closest('.explorer-plus') }) }
   const more = useCallback((id: string, from: HTMLElement) => openMore.current(id, from), [])
   const focusRow = (id: string) => requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`)?.focus())
-  const plain = (id: string) => id.replace(/\/$/, '')
   /** What went wrong. Without an answer, only the list can tell. */
-  const failure = (reason: unknown) => reason instanceof TypeError ? 'Square could not tell whether this was done. The list shows the folder as it is.' : (reason as Error).message
+  const failure = (reason: unknown) => typeof reason === 'string' ? reason  // from the native part
+    : reason instanceof TypeError ? 'Square could not tell whether this was done. The list shows the folder as it is.' : (reason as Error).message
   const again = () => window.dispatchEvent(new Event(FOLDER_SAVED))  // this list, and the open files, are read again
   const chosen = (act: FolderAct) => {
     const { id } = menu!
-    if (act === 'trash') { setMenu(null); void trash(plain(id)); return }
-    setMenu(null); setNaming({ act, id, error: '', busy: false })
-    if (act.startsWith('create') && id && !open.has(plain(id))) press.current(id)  // unfolded, to show the new item
+    setMenu(null)
+    if (act === 'trash') { void trash(plain(id)); return }
+    if (act === 'reveal') { folderAct().catch((reason) => setOutcome({ text: failure(reason), failed: true })); return }
+    if (act === 'move') {
+      const into = folderOf(plain(id))
+      setMoving({ id, into, error: '', busy: false }); unfold([...parents(plain(id))], linkedNow!)
+      return
+    }
+    setNaming({ act, id, error: '', busy: false })
+    if (act.startsWith('create') && id) unfold([...parents(plain(id)), plain(id)], linkedNow!)  // to show the new item
+  }
+  /** An item has another path: its unsaved text, its tabs, and what is unfolded or chosen here, go with it. */
+  const relocated = (got: FolderDone, path: string) => {
+    const to = got.to
+    if (to === undefined || to === path) return
+    moveDrafts(got.folder, path, to)
+    const follow = (at: string) => movedPath(at, path, to) ?? at
+    now.current.open = new Set([...now.current.open].map(follow))
+    setOpen(now.current.open); setPlace(follow)
+    moveTabs({ folder: got.folder, from: path, to })
+  }
+  /** Whether an item can go in this folder: not where it is, nor in itself. */
+  const movable = (id: string, into: string) => into !== folderOf(plain(id)) && movedPath(into, plain(id), '') === undefined
+  /** Called in the gesture itself, on the button or as the row is let go: the bridge took both paths from it. Nothing may
+   * come before folderAct(). */
+  const move = async (id: string, into: string) => {
+    const path = plain(id), to = (into ? into + '/' : '') + nameOf(path), kept = textAt(path, to)
+    const doing = kept ? null : folderAct(), said = (error: string) => {
+      if (moving) setMoving({ ...moving, error, busy: false }); else setOutcome({ text: error, failed: true })
+    }
+    setOutcome(null)
+    if (moving) setMoving({ ...moving, error: '', busy: true })
+    if (!doing) { said(await whyNot(to, kept!)); return }
+    try {
+      const got = await doing
+      relocated(got, path)
+      if (!now.current.alive) { again(); return }
+      setMoving(null)
+      unfold([...parents(to)], got.folder)
+      again()
+      setOutcome({ text: `“${nameOf(path)}” is now in ${into || now.current.root?.name || 'the linked folder'}.` })
+      setReached(to + (id.endsWith('/') ? '/' : ''))
+      if (moving) focusRow(to + (id.endsWith('/') ? '/' : ''))
+    } catch (reason) {
+      if (!now.current.alive) return
+      said(failure(reason))
+      if (reason instanceof TypeError) { setMoving(null); setOutcome({ text: failure(reason), failed: true }); again() }
+    }
   }
   /** Enter in the field: the bridge has just taken the name from it. Nothing may come before folderAct(). */
   const named = async () => {
@@ -309,13 +444,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     setNaming({ act, id, error: '', busy: true })
     try {
       const got = await doing, to = got.to ?? got.path
-      if (got.to !== undefined && got.to !== path) {  // even if this list has closed since
-        moveDrafts(got.folder, path, got.to)
-        const follow = (at: string) => movedPath(at, path, got.to!) ?? at
-        now.current.open = new Set([...now.current.open].map(follow))
-        setOpen(now.current.open)
-        moveTabs({ folder: got.folder, from: path, to: got.to })
-      }
+      relocated(got, path)  // even if this list has closed since
       if (!now.current.alive) { again(); return }
       setNaming(null)
       again()
@@ -329,13 +458,22 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     }
   }
   /** A file gone from the disk can still have unsaved text here: another item does not take its name, and its text. */
+  const textAt = (path: string, to: string) => [...textsIn(linkedNow!, to).keys()].map(linkedPath).find((at) => movedPath(at, path, path) === undefined)
+  /** Why `to` is not free for another item, `kept` being the unsaved text there: only the disk tells. */
+  const whyNot = async (to: string, kept: string) => {
+    const same = (path: string) => path.normalize('NFD').toLowerCase()
+    const level = await twice(() => listFolder(folderOf(to), linkedNow)).catch(() => null)
+    const taken = level?.entries.find((entry) => same(entry.path) === same(to))
+    return taken ? `“${nameOf(taken.path)}” already exists.`
+      : `“${kept}” ${level && !level.refused ? 'is no longer in the folder, but has' : 'has'} unsaved changes here. Close its tab first.`
+  }
   const occupied = (typed: string) => {
-    const { act, id } = naming!, path = plain(id)
-    if (act !== 'rename' && act !== 'move') return false
-    const to = act === 'move' ? typed : path.slice(0, path.lastIndexOf('/') + 1) + typed
-    const kept = [...textsIn(linkedNow!, to).keys()].map(linkedPath).find((at) => movedPath(at, path, path) === undefined)
-    if (kept) setNaming({ act, id, error: `“${kept}” is no longer in the folder, but has unsaved changes here. Close its tab first.`, busy: false })
-    return !!kept
+    const { act, id } = naming!, path = plain(id), to = path.slice(0, path.lastIndexOf('/') + 1) + typed
+    const kept = act === 'rename' ? textAt(path, to) : undefined
+    if (!kept) return false
+    setNaming({ act, id, error: '', busy: true })
+    void whyNot(to, kept).then((error) => setNaming((now) => now?.id === id && now.act === act ? { act, id, error, busy: false } : now))
+    return true
   }
   /** The native part asks the user, with the real path, then moves the item to the system trash. */
   const trash = async (path: string) => {
@@ -350,28 +488,83 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     } catch (reason) { setOutcome({ text: failure(reason), failed: true }) }
     again()
   }
+  // A row dragged to a folder, with the mouse or a pen: a finger scrolls. Not the browser's own drag and drop, which the
+  // desktop window keeps for files dropped from outside. The bridge sees the same press and release.
+  const held = useRef<(() => void) | null>(null)
+  const ghost = useRef<HTMLDivElement>(null)
+  const [drag, setDrag] = useState<{ id: string; over: string | null } | null>(null)
+  const drop = useEffectEvent((id: string, into: string) => void move(id, into))
+  const canDrop = useEffectEvent((id: string, into: string) => movable(id, into))
+  const linger = useEffectEvent((into: string) => { if (into && linkedNow) unfold([into], linkedNow) })
+  const grab = (event: Press) => {
+    const row = (event.target as Element).closest<HTMLElement>('[data-square-drag]'), id = row?.dataset.row
+    if (!id || event.button || event.ctrlKey || event.pointerType === 'touch' || held.current || naming) return
+    const { clientX, clientY, pointerId } = event, stop = new AbortController(), listen = { capture: true, signal: stop.signal }
+    let live = false, over: string | null = null, open = 0, scroll = 0, y = clientY
+    const end = () => { stop.abort(); clearTimeout(open); clearInterval(scroll); held.current = null; setDrag(null) }
+    const far = (at: PointerEvent) => Math.hypot(at.clientX - clientX, at.clientY - clientY) >= DRAG
+    const follow = (at: PointerEvent) => {
+      if (at.pointerId !== pointerId) return
+      if (!at.buttons) { end(); return }  // let go outside the window
+      if (!live && !far(at)) return
+      y = at.clientY
+      const target = document.elementFromPoint(at.clientX, y)?.closest<HTMLElement>('[data-square-drop]')?.dataset.squareDrop
+      const into = target ? linkedPath(target) : null, next = into !== null && canDrop(id, into) ? into : null
+      if (!live) scroll = window.setInterval(() => {  // near an end of the list, it scrolls
+        const box = list.current?.getBoundingClientRect()
+        if (box) list.current!.scrollTop += y < box.top + 24 ? -12 : y > box.bottom - 24 ? 12 : 0
+      }, 40)
+      if (!live || next !== over) {
+        setDrag({ id, over: next })
+        clearTimeout(open)
+        if (next) open = window.setTimeout(() => linger(next), 700)  // held over a folder, it unfolds
+      }
+      live = true; over = next
+      requestAnimationFrame(() => { if (ghost.current) ghost.current.style.translate = `${at.clientX + 12}px ${at.clientY + 8}px` })
+    }
+    held.current = end
+    window.addEventListener('pointermove', follow, listen)
+    window.addEventListener('pointerup', (at) => {
+      if (at.pointerId !== pointerId) return
+      const into = over
+      end()
+      if (!live) return
+      // Let go on the row it left, it is not a click.
+      const click = (event: Event) => { event.preventDefault(); event.stopPropagation() }
+      window.addEventListener('click', click, true)
+      setTimeout(() => window.removeEventListener('click', click, true))
+      if (into !== null && far(at)) drop(id, into)
+    }, listen)
+    window.addEventListener('keydown', (at) => { if (live && at.key === 'Escape') { at.preventDefault(); at.stopPropagation(); end() } }, listen)
+    for (const name of ['pointercancel', 'blur', 'contextmenu']) window.addEventListener(name, (at) => { if (at.target === window || name !== 'blur') end() }, listen)
+  }
+  useEffect(() => () => held.current?.(), [])
   const field = (depth: number, value: string) => <NameField key="naming" act={naming!.act} value={value} error={naming!.error} busy={naming!.busy} depth={depth}
     onEnter={(typed) => { if (typed === value) setNaming(null); else if (!occupied(typed)) void named() }}
     onCancel={(focus) => { setNaming(null); if (focus) { if (naming!.id) focusRow(naming!.id); else input.current?.focus() } }} />
   const creating = naming?.act.startsWith('create') ? plain(naming.id) : null
   const unsaved = useUnsavedFiles()
   const omitted = new Set<string>()
-  const walk = (directory: string, depth: number) => {
-    const level = levels.get(directory), say = (what: string) => tree.push(<p key={directory + '/?'} className="explorer-note" style={{ '--depth': depth } as CSSProperties}>{what}</p>)
+  const key = (path: string) => linkedKey(linkedNow ?? '', path)
+  const walk = (directory: string, depth: number, closed = false) => {
+    const level = levels.get(directory), say = (what: string) => tree.push(<p key={directory + '/?'} className="explorer-note" data-square-drop={closed ? '' : key(directory)} style={{ '--depth': depth } as CSSProperties}>{what}</p>)
     if (!level) { say('Loading…'); return }
     if (level.note) { say(level.note); return }
     if (creating === directory) tree.push(field(depth, ''))
     for (const kind of level.omitted) omitted.add(kind)
-    if (!level.entries.length) say('This folder is empty.')
+    if (!level.entries.length && !moving) say('This folder is empty.')
     const sorted = [...level.entries].sort((a, b) => Number(b.kind === 'tree') - Number(a.kind === 'tree') || names.compare(a.path, b.path))
-    for (const { path, kind, ignored } of sorted) {
+    for (const { path, kind, ignored, generated } of sorted) {
       const folder = kind === 'tree', id = folder ? path + '/' : path, unfolded = folder && open.has(path)
-      if (naming?.id === id && creating === null) { tree.push(field(depth, naming.act === 'move' ? path : nameOf(path))); continue }
+      if (moving && (!folder || generated || id === moving.id)) continue
+      if (naming?.id === id && creating === null) { tree.push(field(depth, nameOf(path))); continue }
       rows.push(id)
       tree.push(<Row key={id} id={id} name={nameOf(path)} title={path} folder={folder} open={unfolded} depth={depth} state={states.get(id)}
-        ignored={ignored || states.get(id) === 'ignored'} on={path === frontPath && !folder} reached={id === reached} act={act}
-        unsaved={!folder && unsaved.includes(linkedKey(level.folder, path))} more={more} menu={menu?.id === id} />)
-      if (unfolded) walk(path, depth + 1)
+        ignored={ignored || states.get(id) === 'ignored'} on={moving ? path === moving.into : path === frontPath && !folder} reached={id === reached} act={act}
+        generated={generated} place={!moving && folder && path === place} over={!!folder && drag?.over === path}
+        drag={generated || moving ? undefined : key(path)} drop={generated ? '' : key(folder ? path : directory)}
+        unsaved={!folder && unsaved.includes(linkedKey(level.folder, path))} more={moving ? undefined : more} menu={menu?.id === id && !menu.plus} />)
+      if (unfolded) walk(path, depth + 1, generated)
     }
   }
   if (tab === 'names' && !byName && !error) { if (levels.size) walk('', 0); else tree.push(<p key="?" className="explorer-note">Loading…</p>) }
@@ -388,10 +581,12 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     const all = [...list.current?.querySelectorAll<HTMLElement>('[data-row]') ?? []], here = all.indexOf(document.activeElement as HTMLElement)
     const field = event.target === input.current, id = all[here]?.dataset.row ?? ''
     let to = -1
+    if (event.key === 'Escape' && moving) { event.preventDefault(); event.stopPropagation(); stay(); return }
     if (event.key === 'Escape') {
       const typed = tab === 'names' ? name : text
       if (typed && (field || here >= 0)) { if (tab === 'names') setName(''); else setText(''); input.current?.focus() }
       else if (form === 'menu') onClose(true)
+      else if (place && here >= 0) setPlace('')
       else return
       event.preventDefault(); event.stopPropagation(); return
     }
@@ -409,6 +604,13 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     event.preventDefault()
     all[to]?.focus()
   }
+
+  const movingId = moving?.id
+  useLayoutEffect(() => {
+    if (movingId) (list.current?.querySelector<HTMLElement>('.explorer-row-on') ?? list.current?.querySelector('button'))?.focus()
+  }, [movingId])
+  /** Move… given up. */
+  const stay = () => { const { id } = moving!; setMoving(null); focusRow(id) }
 
   // The menu closes on a click elsewhere, or when the keyboard leaves it.
   const close = useEffectEvent(onClose)
@@ -430,7 +632,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   const active = tab === 'names' ? found : hits
   const said = !(tab === 'names' ? name.trim() : text) ? '' : active.busy && !active.found?.next ? 'Searching…' : active.found && !active.error ? count(active.found.items.length, !!active.found.next) : ''
   const choose = (next: 'names' | 'text') => { setTab(next); requestAnimationFrame(() => input.current?.focus()) }
-  const gap = leftOut([...omitted])
+  const gap = leftOut([...omitted], NOT_SHOWN)
   return <section ref={box} className={'explorer-panel' + (form ? ' explorer-panel-' + form : '')} hidden={!shown} aria-label={'Files of ' + (root?.name || 'the linked folder')}
     style={form === 'menu' && at ? { left: at.left, top: at.top } : undefined}
     onKeyDown={keys} onPointerEnter={() => void refresh()}
@@ -441,26 +643,39 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     </div>
     <div className="explorer-find" role="search">
       {/* First here, last on screen: Tab goes from the field to the list. */}
-      {tab === 'names' && !byName && !error && linkedNow && <button type="button" className="explorer-plus" aria-label="New file or folder" title="New file or folder" aria-haspopup="menu" aria-expanded={menu?.id === ''}
-        onClick={(event) => more('', event.currentTarget)}><PlusIcon size={16} /></button>}
+      {tab === 'names' && !byName && !error && linkedNow && !moving && <button type="button" className="explorer-plus" aria-label="New file or folder" title={'New file or folder in ' + (place || root!.name)} aria-haspopup="menu" aria-expanded={!!menu?.plus}
+        aria-description={'In ' + (place || root!.name)} onClick={(event) => more(place && place + '/', event.currentTarget)}><PlusIcon size={16} /></button>}
       <input ref={input} type="text" value={value} spellCheck={false} autoComplete="off" autoCapitalize="off" aria-label={label} title={label + hint(tab === 'names' ? shortcuts.openFile : shortcuts.searchFiles)}
         placeholder={tab === 'names' && shortcuts.openFile ? `${label}  ${keysShown(shortcuts.openFile)}` : label} onChange={(event) => change(event.target.value)} />
       {value && <button type="button" className="icon-btn" aria-label="Clear" title="Clear" onClick={() => { change(''); input.current?.focus() }}><CloseIcon size={13} /></button>}
       {tab === 'text' && <button type="button" className="explorer-exact" aria-pressed={exact} aria-label="Match case" title="Match case" onClick={() => setExact(!exact)}>Aa</button>}
     </div>
-    {menu && linkedNow && <ItemMenu key={menu.id} folder={linkedNow} path={plain(menu.id)} tree={!menu.id || menu.id.endsWith('/')} from={menu.from} onAct={chosen}
+    {menu && linkedNow && <ItemMenu key={menu.id + !!menu.plus} into={menu.plus ? plain(menu.id) || root!.name : undefined} fixed={entryOf(plain(menu.id))?.generated} folder={linkedNow} path={plain(menu.id)} tree={!menu.id || menu.id.endsWith('/')} from={menu.from} onAct={chosen}
       onClose={(focus) => { setMenu(null); if (focus) menu.from.focus() }} />}
     {outcome && <p className={'explorer-note' + (outcome.failed ? ' explorer-refused' : '')} role={outcome.failed ? 'alert' : 'status'}>{outcome.text}</p>}
     {moved && <p className="explorer-note" role="status">{moved}</p>}
     <p className="explorer-count" role="status">{said}</p>
-    <div ref={list} className={'explorer-list' + (active.busy && !active.found?.next ? ' explorer-list-old' : '')} onFocus={reach}>
-      {error && !(tab === 'names' ? byName : text) && <p className="explorer-note" role="alert">{error} <button type="button" className="link-btn" onClick={() => void refresh()}>Try again</button></p>}
+    {moving && linkedNow && <div className="explorer-moving" role="group" aria-label={'Move ' + nameOf(plain(moving.id))}>
+      <p>Move <strong>{nameOf(plain(moving.id))}</strong> to <strong>{moving.into || root!.name}</strong></p>
+      {moving.error && <p className="explorer-refused" role="alert">{moving.error}</p>}
+      <button type="button" className="btn btn-small" onClick={stay}>Cancel</button>
+      <button type="button" className="btn btn-small btn-primary" disabled={moving.busy || !movable(moving.id, moving.into)} data-square-act="move" data-square-at={key(plain(moving.id))} data-square-into={moving.into}
+        onClick={() => void move(moving.id, moving.into)}>Move here</button>
+    </div>}
+    {drag && <div ref={ghost} className="explorer-ghost" aria-hidden="true">{nameOf(plain(drag.id))}</div>}
+    <div ref={list} data-square-drop={linkedNow && key('')} onPointerDown={grab} onClick={(event) => { if (event.target === event.currentTarget || (event.target as Element).role === 'tree') setPlace('') }}
+      className={'explorer-list' + (drag ? ' explorer-dragging' : '') + (active.busy && !active.found?.next ? ' explorer-list-old' : '')} onFocus={reach}>
+      {unlinkedNow ? <p className="explorer-note" role="alert">{error} <button type="button" className="btn btn-small" data-square-link>Link a folder…</button></p>
+        : error && !(tab === 'names' ? byName : text) && <p className="explorer-note" role="alert">{error} <button type="button" className="link-btn" onClick={() => void refresh()}>Try again</button></p>}
+      {!!tree.length && !!levels.size && linkedNow && <button type="button" tabIndex={moving ? 0 : -1} data-square-drop={key('')} aria-pressed={moving ? !moving.into : !place} title={root!.name + ', the linked folder'}
+        className={'explorer-root' + (moving ? moving.into ? '' : ' explorer-row-on' : place ? '' : ' explorer-row-place') + (drag?.over === '' ? ' explorer-drop' : '')}
+        onClick={() => { if (!moving) setPlace(''); else if (!moving.busy) setMoving({ ...moving, into: '', error: '' }) }}>{root!.name}</button>}
       {!!tree.length && <div role="tree" aria-label={'Files of ' + (root?.name || 'the linked folder')}>{tree}</div>}
-      {byName && <>
+      {byName && !unlinkedNow && <>
         {found.found?.items.map(({ path }) => <Row key={path} id={path} name={nameOf(path)} where={folderOf(path)} title={path} state={states.get(path)} on={path === frontPath} reached={path === reached} act={act} />)}
         <SearchEnd search={found} none="No file with this name." />
       </>}
-      {tab === 'text' && (text ? <>
+      {tab === 'text' && !unlinkedNow && (text ? <>
         {hits.found?.items.map((hit, i, all) => {
           const id = `${hit.path}:${hit.line}:${hit.column}`
           return <div key={id}>

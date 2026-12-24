@@ -111,12 +111,14 @@ export function Sidebar({ route, account }: { route: Route; account: Account | n
 }
 
 /** What is left of the list once it slides away: the notebook's spine, to pull it back. */
-export function SideSpine({ route, onOpen }: { route: Route; onOpen?: () => void }) {
+export function SideSpine({ route, onOpen, inPlace }: { route: Route; onOpen?: () => void
+  /** The list opens where it was, not over the page. */
+  inPlace?: boolean }) {
   const app = useApp()
   const info = MODES[notebook(route.mode)]
   const running = activeTasks(app.snapshot).length > 0
   return (
-    <button type="button" className="spine side-spine" onClick={() => { if (onOpen) { onOpen(); return } setPanelHidden('sidebar', false); focusSoon('.side-hide') }}
+    <button type="button" className="spine side-spine" onClick={() => { if (onOpen) onOpen(); else setPanelHidden('sidebar', false); if (inPlace) focusSoon('.side-hide') }}
       title={`Show the ${info.historyLabel} list`} aria-label={`Show the ${info.historyLabel} list`}>
       <ChevronIcon size={16} />
       <HistoryMark mode={info.mode} />

@@ -493,6 +493,13 @@ impl Commands {
         ))
     }
 
+    /// One item of the linked folder, for the file manager. The page supplies a relative path only.
+    pub fn linked_entry(&self, chat: &str, epoch: &str, path: &str) -> Result<PathBuf, String> {
+        self.linked_directory(chat, epoch)?;
+        let root = self.inner.lock().unwrap().for_pick(chat, epoch)?.root;
+        crate::trash::inside(&root.path, &root.open()?, path)
+    }
+
     pub fn picker_start(&self, chat: &str, epoch: &str) -> Result<PathBuf, String> {
         let mut s = self.inner.lock().unwrap();
         let scope = s.for_pick(chat, epoch)?;

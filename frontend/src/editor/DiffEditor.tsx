@@ -143,6 +143,17 @@ const runsField = (first: Run[], toggle: (id: number, open: boolean) => void) =>
   })
 }
 
+/** Side by side, Revert stands over the end of the line before its change: that line keeps clear of it, in both versions, so
+ * that it wraps alike and they stay face to face. */
+const besideRevert = (blocks: Block[], doc: Text, side: 'a' | 'b') => blocks.filter((block) => block[side].from > 0)
+  .map((block) => Decoration.line({ class: 'diff-beside-revert' }).range(doc.line(block[side].from).from))
+const setBeside = StateEffect.define<DecorationSet>()
+const besideField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update: (value, transaction) => transaction.effects.reduce((now, effect) => effect.is(setBeside) ? effect.value : now, value),
+  provide: (field) => EditorView.decorations.from(field),
+})
+
 /** `server`: the server's blocks, while the text is the one it compared; null: they are found as the text is typed. */
 type Told = { server: Block[] | null; revertable: boolean }
 const setTold = StateEffect.define<Told>()
@@ -316,36 +327,49 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
         return read(transaction.state, transaction.docChanged ? { ...value, server: null } : value)
       },
     })
-    const bars = EditorView.decorations.compute([review], (state) => state.field(review).revertable ? Decoration.set(state.field(review).blocks.map(({ a, b }, index) => {
+    const bars = EditorView.decorations.compute([review], (state) => state.field(review).revertable ? Decoration.set([...split ? besideRevert(state.field(review).blocks, state.doc, 'b') : [], ...state.field(review).blocks.map(({ a, b }, index) => {
       const label = b.to > b.from ? 'Revert the change at ' + said(b) : 'Put back the removed ' + said(a), last = b.from >= state.doc.lines
       return Decoration.widget({ block: true, side: last ? 2 : -2, widget: new Bar('diff-revert', 'Revert', label, 'Put this change back as it was before, and keep the others', index, split ? 0 : 30, revert) })
         .range(last ? state.doc.length : state.doc.line(b.from + 1).from)
-    }), true) : Decoration.none)
+    })], true) : Decoration.none)
     const runsB = runsField(runs[1], toggle), runsA = runsField(runs[0], toggle)
-    let other: EditorView | null = null
+    let other: EditorView | null = null, both: MergeView | null = null
+    const facing = ({ blocks, revertable }: Review) => other?.dispatch({ effects: setBeside.of(Decoration.set(revertable ? besideRevert(blocks, A, 'a') : [], true)) })
+    // Side by side, the lines are measured again when a font comes after the first drawing (they wrap otherwise), and the space
+    // that keeps the two face to face after each change of height: MergeView skips one that comes while it is about to
+    // measure. A change of none of its options is the way to ask it.
+    const again = () => { other?.requestMeasure(); view.requestMeasure() }
+    const level = EditorView.updateListener.of((update) => { if (update.heightChanged) both?.reconfigure({}) })
     const follow = EditorView.updateListener.of(({ state, startState, view }) => {
       const value = state.field(review), chosen = state.field(runsB)
       // A run that a change has come into is no longer one.
       const spoilt = value.chunks === startState.field(review).chunks ? [] : chosen.filter(({ from, to }) => value.chunks.some((chunk) => chunk.fromB <= to && chunk.endB >= from))
       if (spoilt.length) queueMicrotask(() => { if (now.current?.view === view) view.dispatch({ effects: setRuns.of(stateOf(view.state.field(runsB).filter(({ id }) => !spoilt.some((run) => run.id === id)))) }) })
       if (other && !sameRuns(chosen, other.state.field(runsA))) other.dispatch({ effects: setRuns.of(stateOf(chosen)) })
-      if (value.blocks !== startState.field(review).blocks) live.current.onBlocks(value.blocks)
+      const shown = startState.field(review)
+      if (value.blocks !== shown.blocks || value.revertable !== shown.revertable) facing(value)
+      if (value.blocks !== shown.blocks) live.current.onBlocks(value.blocks)
     })
     const file: Extension = [extensions, review, bars, runsB, wordMarks('B'), follow, before ? historyField.init(() => before.history) : []]
     const config = { diffConfig: diffFrom(initial), gutter: false, highlightChanges: false }
     let view: EditorView, destroy: () => void
     if (split) {
-      const merge = new MergeView({ parent, ...config, b: { doc: B, selection: before?.selection, extensions: file },
-        a: { doc: A, extensions: [marks, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), EditorState.readOnly.of(true), colours(name), runsA, wordMarks('A'),
+      const merge = new MergeView({ parent, ...config, b: { doc: B, selection: before?.selection, extensions: [file, level] },
+        a: { doc: A, extensions: [marks, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), EditorState.readOnly.of(true), colours(name), runsA, besideField, level, wordMarks('A'),
           EditorView.contentAttributes.of({ 'aria-label': name + ' before the changes', 'aria-readonly': 'true' })] } })
-      view = merge.b; other = merge.a; destroy = () => merge.destroy()
+      view = merge.b; other = merge.a; both = merge
+      document.fonts.addEventListener('loadingdone', again)
+      destroy = () => { document.fonts.removeEventListener('loadingdone', again); merge.destroy() }
     } else {
       view = new EditorView({ parent, state: EditorState.create({ doc: B, selection: before?.selection, extensions: [file, removedCopy, removedLines(A, tokens),
         unifiedMergeView({ original: A, ...config, mergeControls: false, syntaxHighlightDeletions: false })] }) })
       destroy = () => view.destroy()
     }
     now.current = { view, review, runs: runsB }
-    if (split) view.dispatch({ effects: setTold.of(live.current.told) })  // its chunks came after its state
+    if (split) {
+      view.dispatch({ effects: setTold.of(live.current.told) })  // its chunks came after its state
+      facing(view.state.field(review))
+    }
     live.current.onBlocks(view.state.field(review).blocks)
     if (before) requestAnimationFrame(() => {
       if (now.current?.view !== view) return

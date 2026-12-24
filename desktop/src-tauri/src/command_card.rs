@@ -132,6 +132,8 @@ enum Request {
         epoch: String,
         #[serde(default)]
         file: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
     },
     CommandRead {
         chat: String,
@@ -257,11 +259,18 @@ pub async fn chat_command(
             return Ok(serde_json::json!({"moved":accepted}));
         }
         Request::CommandList { chat } => return authorized(&window, &chat)?.list(&chat),
-        Request::CommandReveal { chat, epoch, file } => {
+        Request::CommandReveal {
+            chat,
+            epoch,
+            file,
+            path,
+        } => {
             let commands = authorized(&window, &chat)?;
-            let (item, workspace) = match file {
-                Some(name) => commands.linked_item(&chat, &epoch, &name)?,
-                None => (Some(commands.linked_directory(&chat, &epoch)?), false),
+            // `path` is one item of the folder, exactly. `file` is a name as a reply wrote it.
+            let (item, workspace) = match (path, file) {
+                (Some(path), _) => (Some(commands.linked_entry(&chat, &epoch, &path)?), false),
+                (None, Some(name)) => commands.linked_item(&chat, &epoch, &name)?,
+                (None, None) => (Some(commands.linked_directory(&chat, &epoch)?), false),
             };
             let shown = item.is_some();
             if let Some(item) = item {
