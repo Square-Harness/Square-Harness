@@ -14,6 +14,7 @@
   const bytes = Uint8Array
   const encode = Function.call.bind(TextEncoder.prototype.encode, new TextEncoder())
   const array = Array.from.bind(Array)
+  const prototype = Object.setPrototypeOf, whole = Number.isSafeInteger
   const nonce = window.crypto.getRandomValues.bind(window.crypto)
   const cryptoApi = window.crypto.subtle
   const sign = cryptoApi.sign.bind(cryptoApi)
@@ -80,15 +81,16 @@
     throw error
   }
   Object.defineProperty(window, 'squareFolder', {value:async question => {
-    const { verb, folder, directory, path, text, match_case, cursor } = question
+    const { verb, folder, directory, path, text, match_case, cursor, id } = question
     if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare' &&
-        verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp') {
+        verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp' && verb !== 'review_list' && verb !== 'review_read') {
       throw Error('The page can only read the linked folder.')
     }
     const plain = value => value === undefined || typeof value === 'string'
-    if (!plain(folder) || !plain(directory) || !plain(path) || !plain(text) || !plain(cursor) ||
+    if (!plain(folder) || !plain(directory) || !plain(path) || !plain(text) || !plain(cursor) || !plain(id) ||
         match_case !== undefined && typeof match_case !== 'boolean') throw Error('Invalid folder request.')
     const request = { __proto__:null, verb, folder, directory, path, text, match_case, cursor,
+      id:verb === 'review_read' ? id : undefined,
       panel:true, page, order:++asked }
     const chat = currentChat()
     const epoch = await linkedEpoch()
@@ -107,6 +109,8 @@
   // Creating, renaming, moving, the file manager and the trash follow the same rule (data-square-act), and never take more
   // than one item. A move is a click on a button that names both places, or a real drag of one row to a folder: the item
   // is taken as it is pressed (data-square-drag), the folder as it is let go (data-square-drop).
+  // Keep, Undo and Redo (data-square-review) name what the button was drawn for: the files, with the digest of what was shown
+  // of each, and the changes chosen in it. The runtime refuses a file that is no longer as it was shown.
   // A file whose folder the conversation has left is saved where it is, by the same gesture: the native part knows that
   // folder, links nothing, and gives no way to read it. An empty data-square-sha puts back a file that is gone, in the
   // linked folder only.
@@ -123,7 +127,7 @@
     const target = targetOf(event)
     return target instanceof Element ? closest(target, selector) : null
   }
-  const gestureButton = 'button[data-square-save],button[data-square-saves],button[data-square-act]', nameField = 'input[data-square-name]'
+  const gestureButton = 'button[data-square-save],button[data-square-saves],button[data-square-act],button[data-square-review]', nameField = 'input[data-square-name]'
   let taken, naming, pressed, dragged, writing, keyHeld, keyFreed
   /** What the gesture under way allows, once, until the event ends. */
   const take = what => {
@@ -170,6 +174,33 @@
       const into = attribute(button, 'data-square-into')
       if (place.path && typeof into === 'string') take({ __proto__:null, act:moveOf(place, into) })
     } else if (act === 'create_file' || act === 'create_folder' || act === 'rename' && place.path) naming = { ...place, __proto__:null, act }
+  }
+  /** A list for a request to sign: no prototype, so that nothing the page put there can take part in it. */
+  const listOf = (from, check) => {
+    const list = prototype([], null), { length } = from
+    if (!whole(length) || length < 1) throw 0
+    for (let i = 0; i < length; i++) list[i] = check(from[i])
+    return list
+  }
+  const matching = pattern => value => {
+    if (typeof value !== 'string' || !execute(pattern, value)) throw 0
+    return value
+  }
+  const digest = matching(/^sha256:[0-9a-f]{64}$/), operation = matching(/^[0-9a-f]{32}$/)
+  const change = value => {
+    if (!whole(value) || value < 0) throw 0
+    return value
+  }
+  const captureReview = button => {
+    const chat = currentChat()
+    try {
+      const { verb, folder, items, operations } = parse(attribute(button, 'data-square-review'))
+      if (!chat || typeof folder !== 'string' || verb !== 'review_keep' && verb !== 'review_undo' && verb !== 'review_redo') return
+      take({ __proto__:null, review:{ __proto__:null, chat, request:verb === 'review_redo'
+        ? { __proto__:null, verb, folder, operations:listOf(operations, operation) }
+        : { __proto__:null, verb, folder, items:listOf(items, item => ({ __proto__:null, id:digest(item.id), digest:digest(item.digest),
+          changes:item.changes === null ? null : listOf(item.changes, change) })) } } })
+    } catch { /* not a request: the click allows nothing */ }
   }
   const captureName = field => {
     const { chat, folder, path, act } = naming, name = valueOf(field)
@@ -227,6 +258,7 @@
     if (!button || pressed && pressed.button !== button) return
     taken = undefined
     if (attribute(button, 'data-square-act')) captureAct(button)
+    else if (attribute(button, 'data-square-review')) captureReview(button)
     else if (attribute(button, 'data-square-saves')) captureSaves(button)
     else captureSave(button)
   }, true)
@@ -347,6 +379,13 @@
     const { epoch, answer } = await send(chat, request)
     const outcome = await invoke('command_trash', { epoch, id:answer.asked })
     return { ...answer, moved:outcome?.moved === true }
+  }})
+
+  Object.defineProperty(window, 'squareReviewAct', {value:async () => {
+    const active = taken?.review
+    taken = undefined
+    if (!active) throw Error('Click Keep, Undo or Redo again.')
+    return (await send(active.chat, active.request)).answer
   }})
 
   // Only the final Send on a question card can submit its complete answer.

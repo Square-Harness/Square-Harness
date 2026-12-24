@@ -44,6 +44,7 @@ import { WorkspaceSwitch } from '../components/Shell'
 import { FolderBrowser } from '../components/FolderBrowser'
 import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
+import { showInEditor } from '../toReview'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
 import { ReplyFolder, useUnlinked } from '../linkedFile'
@@ -881,6 +882,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           className: 'workspace-switch', chat: id || '', onnewfolder: prepareFolder,
           onworkspace: () => setBrowser('workspace'),
           onfiles: () => window.dispatchEvent(new Event(SHOW_FILES)),
+          // A file the Assistant changed, or its Changes button: the editor shows it, or else the card.
+          oneditor: (event: CustomEvent<string | null>) => { if (id && showInEditor(id, event.detail)) event.preventDefault() },
           // The conversations of this one's project: the card proposes the folders they are linked to first.
           onprojectchats: (event: CustomEvent<(chats: string[]) => void>) =>
             event.detail(currentProject ? (app.chats ?? []).filter((chat) => chat.project_id === currentProject).map((chat) => chat.id) : []),

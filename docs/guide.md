@@ -996,6 +996,10 @@ earlier project requests, replies, reported steps and edit results with
 the same folder, model and destination. Square checks access again on
 each message. If you switch models or choose a one-time focus, include
 the relevant instructions again.
+If you undid some of its changes in the linked folder, your next message tells it which
+files, so that it does not make them again unless you ask. In a message about something
+else it only gets a number of files. In Ask, before you let it read the folder, it gets only
+the names of files it changed itself. The saved conversation does not show this note.
 
 Click a file and line range in the read history or a finding to open
 the passage the Assistant saw while it remains available. Plain locations
@@ -1055,6 +1059,17 @@ an edit, open **Applied by Square** and review **Undo…**. If a file
 has changed, check the proposed reversal. Some files may need manual
 recovery. Check each outcome before trying again. Undo leaves the Git
 index alone and does not reverse shell commands.
+
+**To review.** When the Assistant has changed files in the linked folder, a line at
+the top of the folder's files says how many are left to review, and each has a dot. Open
+one: what was added and removed is coloured in the text, which you can edit. **Keep**
+accepts a change or the whole file, and leaves the file as it is. **Undo** puts the
+earlier lines back and keeps yours. **Redo** brings back what you undid. A changed line
+that you correct and save counts as reviewed. The line at the top lists all the files,
+with **Undo all** and **Keep all**. A file name under a reply, or **Changes** beside the
+message box, opens the editor at the first change left to review. Save your own edits of a
+file before you keep or undo its changes. If a file changed since it was shown, Square asks
+you to look at it again. Files of a repository that is not linked are never listed.
 
 **Checks.** Expand a test or build marked as a check to see its exit
 code, recent output and tracked files. Square tracks files it read or

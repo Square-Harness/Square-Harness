@@ -32,6 +32,10 @@
     .change-row .state::before { content:'±'; color:var(--ink); margin-right:6px; font:600 15px/1 var(--font-mono); }
     .change-row::after { content:'›'; color:var(--text-3); font:600 16px/1 var(--font-mono); }
     .change-row[aria-expanded=true]::after { transform:rotate(90deg); }
+    .edited { display:flex; flex-wrap:wrap; gap:2px 12px; flex:1 0 100%; min-width:0; padding:0 8px 4px; }
+    button.open-file { min-width:0; max-width:100%; padding:2px 0; border:0; background:none; color:var(--ink); font:12.5px/18px var(--font-mono);
+      text-align:left; direction:ltr; unicode-bidi:isolate; overflow-wrap:anywhere; }
+    button.open-file:enabled:hover { text-decoration:underline; }
   `
   const styles = controls + `
     :host { display:block; flex:none; min-height:0; max-height:46vh; margin:0 auto; overflow:auto;
@@ -76,6 +80,7 @@
     .changes .state { font:var(--label); }
     .changes .file { margin-top:10px; border:1px solid var(--line); border-radius:var(--r-control); overflow:hidden; }
     .file-title { display:flex; flex-wrap:wrap; gap:5px 10px; align-items:baseline; background:var(--paper-2); padding:6px 10px; }
+    .file-title .open-file { flex:1 1 150px; }
     .file-title code { min-width:0; flex:1 1 150px; overflow-wrap:anywhere; }
     .file .status { padding:4px 10px; color:var(--text-2); }
     .file label { margin:0 10px; }
@@ -254,6 +259,7 @@
     .history span { flex:0 0 auto; max-width:42%; color:var(--ochre); font-weight:550; }
     .history code { white-space:pre; text-overflow:ellipsis; overflow:hidden; color:var(--text-3); }
     .row { display:flex; align-items:baseline; gap:9px; min-height:24px; }
+    .row:has(.edited) { flex-wrap:wrap; row-gap:0; }
     details { flex:1; min-width:0; }
     summary { display:flex; gap:8px; align-items:center; cursor:pointer; min-height:24px; list-style:none; }
     summary::-webkit-details-marker { display:none; }
@@ -947,8 +953,10 @@
       s.reset.title = 'Clear Code selection'
       s.reset.setAttribute('aria-label', s.reset.title)
       chooseCode(s, s.inspection)
-      s.viewChanges = button(s, 'Changes', 'view-changes', () =>
-        s.opener === s.viewChanges ? closePicker(s) : changesPanel(s, null, s.viewChanges))
+      s.viewChanges = button(s, 'Changes', 'view-changes', () => {
+        if (s.opener === s.viewChanges) closePicker(s)
+        else if (!inEditor(s, null)) changesPanel(s, null, s.viewChanges)
+      })
       s.viewChanges.hidden = !hasChanges(s)
       root.append(s.viewChanges, s.code, s.reset)
     } else if (!disconnected) {
@@ -1126,21 +1134,39 @@
     const labels = [...counts].map(([key, n]) => states[key] + ' × ' + n).join(' · ')
     return {paths:[...paths], totals, scope, labels}
   }
-  function changeRow(s, item, opener) {
+  // Only this leaves for the page: the path to open, on a real click (button). The page answers whether it showed it, and
+  // nothing more. What is still to be approved (a proposal, a command) never goes there: its diff and its buttons stay here.
+  function inEditor(s, path) {
+    return !!s.folderHost && !s.folderHost.dispatchEvent(new CustomEvent('editor', {detail:path, cancelable:true}))
+  }
+  function fileButton(s, path, label = path) {
+    const open = button(s, label, 'open-file', () => inEditor(s, path))
+    open.title = 'Open in the editor · ' + path
+    open.setAttribute('aria-label', 'Open ' + label + ' in the editor')
+    return open
+  }
+  function changedFiles(s, items) {
+    const done = items.filter(item => item.status !== 'proposed'), names = node('div', null, 'edited')
+    const gone = new Set(done.flatMap(item => (item.moves || []).map(pair => pair[0])))
+    for (const path of new Set(done.flatMap(item => item.paths))) if (!gone.has(path)) names.append(fileButton(s, path))
+    return names
+  }
+  function changeRow(s, item, opener, listed = false) {
     const row = button(s, null, 'change-row', () => {
       if (s.opener === row) closePicker(s)
       else changesPanel(s, item, opener || row)
     })
     const label = item.description || item.paths.join(', ')
     const scope = item.paths.length === 1 ? item.paths[0] : summary([item]).scope
-    row.append(node('span', item.waiting ? 'Review changes' : states[item.status], 'state'), node('span', label, 'subject'),
-      node('span', scope, 'subject scope'), delta(item))
+    row.append(node('span', item.waiting ? 'Review changes' : states[item.status], 'state'), node('span', label, 'subject'))
+    if (!listed) row.append(node('span', scope, 'subject scope'))
+    row.append(delta(item))
     row.title = 'View changes · ' + item.paths.join(', ')
     row.setAttribute('aria-expanded', 'false')
     return row
   }
   function turnRow(s, group) {
-    if (group.items.length === 1) return changeRow(s, group.items[0])
+    if (group.items.length === 1) return changeRow(s, group.items[0], null, true)
     const info = summary(group.items)
     const row = button(s, null, 'change-row', () => {
       if (s.opener === row) closePicker(s)
@@ -1408,7 +1434,8 @@
           jump.append(link)
         }
         const kinds = {edit:'Edit', create:'Create', move:'Move', delete:'Delete'}
-        top.append(node('span', kinds[file.kind] || file.kind || 'File', 'state'), node('code', name), delta(file))
+        top.append(node('span', kinds[file.kind] || file.kind || 'File', 'state'),
+          selectable ? node('code', name) : fileButton(s, file.to || file.path, name), delta(file))
         if (!selectable && file.can_undo && view.files.length > 1) {
           top.append(button(s, 'Undo file…', 'change', () => {
             const paths = new Set([file.path])
@@ -1577,7 +1604,7 @@
       if (group.items.every(item => item.waiting)) continue // Already visible at the composer.
       if (!s.changeRows.has(group.key)) {
         const row = node('div', null, 'row')
-        row.append(turnRow(s, group))
+        row.append(turnRow(s, group), changedFiles(s, group.items))
         s.changeRows.set(group.key, row)
       }
       const row = s.changeRows.get(group.key)

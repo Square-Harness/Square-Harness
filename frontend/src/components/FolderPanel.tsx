@@ -11,9 +11,11 @@ import { createContext, memo, useCallback, useEffect, useEffectEvent, useLayoutE
 import { FOLDER_LINKED, FOLDER_SAVED, folderAct, folderChanges, folderNames, folderStamp, folderText, listFolder, tellDrafts, type FolderChanges, type FolderDone, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState, type Stamp } from '../folder'
 import { dropTrashed, hasDraft, linkedPath, moveDrafts, movedPath, textsIn, useUnsavedFiles } from '../fileDrafts'
 import { notebookPages } from '../panels'
-import { closeGoneTabs, linkedKey, moveTabs, openViewer, parse, type LineRange, type ViewerTarget } from '../router'
+import { closeGoneTabs, linkedKey, moveTabs, openViewer, openWorkPanel, parse, type LineRange, type ViewerTarget } from '../router'
 import { keysShown, useShortcuts } from '../shortcuts'
+import { plural } from '../format'
 import { useTick } from '../store'
+import { useReview, type ReviewRow } from '../toReview'
 import { ItemMenu, LinkButton, NameField, type FolderAct } from './FolderActions'
 import { ChevronIcon, CloseIcon, FileIcon, FolderIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons'
 import './FolderPanel.css'
@@ -60,10 +62,12 @@ type RowProps = {
   apart?: boolean; link?: string; onFail?: (reason: unknown) => void
   /** New items go in this folder. */
   place?: boolean
+  /** Changes of the Assistant are left to review in it. */
+  review?: boolean
   /** What the bridge signs when this row is dragged, and when another is let go on it ('': refused there). */
   drag?: string; drop?: string; over?: boolean
 }
-const Row = memo(function Row({ id, name, title, folder, open, depth, where, ignored, state, on, reached, act, unsaved, more, menu, generated, apart, link, onFail, place, drag, drop, over }: RowProps) {
+const Row = memo(function Row({ id, name, title, folder, open, depth, where, ignored, state, on, reached, act, unsaved, more, menu, generated, apart, link, onFail, place, review, drag, drop, over }: RowProps) {
   const mark = state && MARKS[state], tree = depth !== undefined
   const row = <button type="button" data-row={id} tabIndex={reached ? 0 : -1} title={title} onClick={() => act(id)} data-square-drag={drag} data-square-drop={drop} aria-description={place ? 'New files and folders go here' : undefined}
     className={'explorer-row' + (ignored || generated || apart ? ' explorer-row-ignored' : '') + (on ? ' explorer-row-on' : '') + (place ? ' explorer-row-place' : '') + (over ? ' explorer-drop' : '')} style={{ '--depth': depth ?? 0 } as CSSProperties}
@@ -72,6 +76,7 @@ const Row = memo(function Row({ id, name, title, folder, open, depth, where, ign
     {folder ? <FolderIcon size={15} /> : <FileIcon size={15} />}
     <span className="explorer-row-name">{name}{where && <small> {where}</small>}{link && <small className="explorer-apart">Not linked</small>}</span>
     {(generated || ignored) && <span className="sr-only">{generated ? ', build output or dependencies' : ', ignored by Git'}</span>}
+    {review && <><i className="explorer-to-review" title={folder ? 'Files to review in it' : 'Changes to review'} aria-hidden="true" /><span className="sr-only">, to review</span></>}
     {unsaved ? <><em className="explorer-unsaved" title="Unsaved changes" aria-hidden="true">●</em><span className="sr-only">, unsaved changes</span></>
       : mark && <><em className={'explorer-mark-' + state} title={mark[1]} aria-hidden="true">{mark[0]}</em><span className="sr-only">, {mark[1]}</span></>}
   </button>
@@ -152,6 +157,7 @@ function Match({ hit }: { hit: FolderMatch }) {
 }
 
 type Root = { folder: string; name: string }
+const NONE: ReviewRow[] = []
 export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   chat: string; form: 'column' | 'full' | 'menu' | null; asked: FilesAsked | null
   /** Where the menu opens. */
@@ -357,6 +363,9 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
 
   const states = useMemo(() => new Map(git?.files.map(({ path, state }) => [path, state])), [git])
   const byName = tab === 'names' && !!name.trim()
+  // What the Assistant changed in this folder and is left to review: the files, and the folders that hold them.
+  const { list: reviewed } = useReview(chat), toReview = linkedNow && reviewed?.folder === linkedNow ? reviewed.files : NONE
+  const marked = useMemo(() => new Set(toReview.flatMap(({ path }) => [path, ...parents(path).map((directory) => directory + '/')])), [toReview])
   const tree: ReactNode[] = []
   const rows: string[] = []
   const act = useCallback((id: string) => press.current(id), [])
@@ -567,7 +576,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
       rows.push(id)
       tree.push(<Row key={id} id={id} name={nameOf(path)} title={path + (unlinked ? ', another repository, not linked' : '')} folder={folder} open={unfolded} depth={depth} state={apart || unlinked ? undefined : states.get(id)}
         ignored={ignored || states.get(id) === 'ignored'} on={moving ? path === moving.into : path === frontPath && !folder} reached={id === reached} act={act}
-        generated={generated} apart={apart || unlinked} link={unlinked && !moving ? level.folder : undefined} onFail={linkFailed} place={!moving && folder && path === place} over={!!folder && drag?.over === path}
+        generated={generated} apart={apart || unlinked} link={unlinked && !moving ? level.folder : undefined} onFail={linkFailed} place={!moving && folder && path === place} review={!moving && !unfolded && marked.has(id)} over={!!folder && drag?.over === path}
         drag={generated || unlinked || moving ? undefined : key(path)} drop={generated ? '' : key(folder ? path : directory)}
         unsaved={!folder && unsaved.includes(linkedKey(level.folder, path))} more={moving ? undefined : more} menu={menu?.id === id && !menu.plus} />)
       if (unfolded) walk(path, depth + 1, generated, apart || unlinked)
@@ -661,6 +670,8 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     {outcome && <p className={'explorer-note' + (outcome.failed ? ' explorer-refused' : '')} role={outcome.failed ? 'alert' : 'status'}>{outcome.text}</p>}
     {moved && <p className="explorer-note" role="status">{moved}</p>}
     <p className="explorer-count" role="status">{said}</p>
+    {tab === 'names' && !byName && !moving && !!toReview.length && <button type="button" className="explorer-review" title="What the Assistant changed, to keep or undo"
+      onClick={() => { if (form === 'menu') onClose(false); openWorkPanel('review') }}><i className="explorer-to-review" aria-hidden="true" />{plural(toReview.length, 'file')} to review<ChevronIcon size={11} /></button>}
     {moving && linkedNow && <div className="explorer-moving" role="group" aria-label={'Move ' + nameOf(plain(moving.id))}>
       <p>Move <strong>{nameOf(plain(moving.id))}</strong> to <strong>{moving.into || root!.name}</strong></p>
       {moving.error && <p className="explorer-refused" role="alert">{moving.error}</p>}
@@ -678,7 +689,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
         onClick={() => { if (!moving) setPlace(''); else if (!moving.busy) setMoving({ ...moving, into: '', error: '' }) }}>{root!.name}</button>}
       {!!tree.length && <div role="tree" aria-label={'Files of ' + (root?.name || 'the linked folder')}>{tree}</div>}
       {byName && !unlinkedNow && <>
-        {found.found?.items.map(({ path }) => <Row key={path} id={path} name={nameOf(path)} where={folderOf(path)} title={path} state={states.get(path)} on={path === frontPath} reached={path === reached} act={act} />)}
+        {found.found?.items.map(({ path }) => <Row key={path} id={path} name={nameOf(path)} where={folderOf(path)} title={path} state={states.get(path)} review={marked.has(path)} on={path === frontPath} reached={path === reached} act={act} />)}
         <SearchEnd search={found} none="No file with this name." />
       </>}
       {tab === 'text' && !unlinkedNow && (text ? <>

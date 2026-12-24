@@ -63,6 +63,15 @@
 .explorer-row em.explorer-mark-new { color: var(--green-text); }
 .explorer-row em.explorer-mark-conflicted { color: var(--red); }
 .explorer-row em.explorer-unsaved { color: var(--text); font-size: 12px; }
+/* What the Assistant changed and is left to review (Review.tsx). */
+.explorer-to-review { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
+/* The files are not on screen: their button says that some are left. */
+.work-files-toggle { position: relative; }
+.work-files-toggle > .explorer-to-review { position: absolute; top: 5px; right: 4px; }
+.explorer-review { flex: none; display: flex; align-items: center; gap: 8px; margin: 0 8px 8px 10px; padding: 6px 9px; border: 0; border-radius: var(--r-control); background: var(--ink-soft); color: var(--ink); font: var(--small); font-weight: 600; text-align: left; cursor: pointer; }
+.explorer-review:hover { text-decoration: underline; }
+.explorer-review:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.explorer-review svg { margin-left: auto; }
 /* The linked folder itself, over its tree. */
 .explorer-root { display: block; box-sizing: border-box; width: 100%; padding: 4px 12px; border: 0; background: none; color: var(--text-2); font: var(--small); font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: pre; cursor: pointer; }
 .explorer-root:hover { background: var(--hover); }

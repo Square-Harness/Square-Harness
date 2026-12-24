@@ -14,7 +14,8 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
  * tabs) still open from links and show one worker's activity or one result inside Contents. */
 export const WORK_TABS = ['contents', 'agents', 'outputs', 'record', 'plan', 'page'] as const
 /** 'files': the files of the linked folder over the whole notebook (FolderPanel). Desktop app only. */
-export type WorkTab = typeof WORK_TABS[number] | 'files'
+/** 'review': what the Assistant changed in the linked folder and is left to review (Review.tsx). Desktop app only. */
+export type WorkTab = typeof WORK_TABS[number] | 'files' | 'review'
 export type WorkSelection = { tab: WorkTab; selected: string | null }
 /** The key of a file of the linked folder: the folder's revision, then the file's path there. */
 export const linkedKey = (folder: string, path: string) => `folder:${folder}:${path}`
@@ -147,8 +148,8 @@ export function parse(hash: string): Route {
   const params = new URLSearchParams(search)
   const origin = params.get('from')
   const from = id && origin && UUID.test(origin) ? origin : null
-  const panelTab: WorkTab | undefined = params.get('panel') === 'files' ? mode === 'free' && hasFolder() ? 'files' : undefined
-    : WORK_TABS.find((item) => item === params.get('panel'))
+  const panelTab: WorkTab | undefined = (['files', 'review'] as const).find((item) => item === params.get('panel') && mode === 'free' && hasFolder())
+    ?? WORK_TABS.find((item) => item === params.get('panel'))
   const selected = params.get('selected')
   const panel = id && CHAT_MODES.includes(mode) && panelTab
     ? { tab: panelTab, selected: selected && selected.length <= 400 ? selected : null } : undefined
@@ -218,7 +219,7 @@ export function openWorkPanel(tab: WorkTab, selected: string | null = null, auto
   const route = parse(window.location.hash)
   if (!route.id || !CHAT_MODES.includes(route.mode)) return
   if (!automatic && route.viewer && !leaveViewer()) return
-  if (!automatic) rememberWorkPanel(tab === 'files' ? { open: true } : { open: true, tab })
+  if (!automatic) rememberWorkPanel(tab === 'files' || tab === 'review' ? { open: true } : { open: true, tab })
   const url = automatic ? href(route.mode, route.id, route.tab, route.from, { tab, selected }, route.viewer, route.result)
     : href(route.mode, route.id, route.tab, route.from, { tab, selected })
   if (automatic) {

@@ -12,7 +12,7 @@ import type { DiffRow } from './api'
 export interface FolderRefusal { path: string; refused: string; note: string }
 /** The folder an answer comes from. Give it back as `folder` and the answer is refused once another one is linked.
  * `folder_name` is for display. `earlier`: the other revisions this same folder had in this conversation. */
-interface Answer { folder: string; folder_name: string; earlier?: string[]; around?: Around[] }
+export interface Answer { folder: string; folder_name: string; earlier?: string[]; around?: Around[] }
 /** An earlier folder of this conversation, around the one linked now (`outer`) or inside it. `path`: from the outer one to
  * the inner one. */
 type Around = { folder: string; outer: boolean; path: string }
@@ -128,7 +128,8 @@ export const watchLinks = (tell: () => void) => {
   events.forEach((name) => window.addEventListener(name, tell))
   return () => events.forEach((name) => window.removeEventListener(name, tell))
 }
-async function ask(question: Record<string, unknown>) {
+/** Ask the bridge, which signs readings only. */
+export async function ask(question: Record<string, unknown>) {
   const call = bridge()
   if (!call) throw new Error('Linked folders are available in the desktop app only.')
   const chat = chatShown()

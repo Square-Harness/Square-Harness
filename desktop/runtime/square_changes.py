@@ -18,6 +18,7 @@ from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal,
 from square_git import Git, GitError
 from square_journal import Journal
 import square_review
+import square_review_state as review_state
 
 
 POLICY = """
@@ -426,6 +427,16 @@ class Changes:
             return [dict(status=_display_status(r), files=[dict(path=f['path'], status=f['status']) for f in r['files']])
                     for r in reversed(records) if r['metadata']['turn_id'] in turns]
 
+    def undone(self, command, told=None):
+        """What the user undid in the folder of this message and the Assistant was not told (square_review_state.py).
+        `told`: write down that this turn is told of these."""
+        import square_review_state as state
+        scope = self._request(command.chat, 'change_scope')
+        if (scope['binding'], scope['root']) != (command.scope['binding'], command.scope['root']):
+            raise ValueError('The linked folder changed.')
+        journal = self._journal(command.chat, scope)
+        return state.untold(journal, command.answered) if told is None else state.tell(journal, told, command.turn_id)
+
     def applied_paths(self, command):
         """Only live, landed structured changes are check inputs. Never scan chat history."""
         reader = command.inspection
@@ -477,13 +488,13 @@ class Changes:
             result = self.folder.save(request, self._journal(chat, scope))
             return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name)
         # A read decides nothing. Never make an approval or an undo wait for it.
-        with nullcontext() if request['verb'] in FOLDER_VERBS else self.lock:
+        with nullcontext() if request['verb'] in FOLDER_VERBS | review_state.READS else self.lock:
             try:
                 result = self._action(chat, scope, request)
             except OSError:
                 raise ValueError('Unable to verify the change. Check the linked folder.') from None
             # What the user did is done: the folder unlinked since then does not make it a failure.
-            if request['verb'] not in ACTS and self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
+            if request['verb'] not in ACTS | review_state.ACTS and self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
                 raise ValueError('The linked folder changed. Refresh Changes.')
             return result
 
@@ -578,17 +589,55 @@ class Changes:
         self.client.request(chat=chat, action='change_trash', model='', id=scope['id'], submission=dict(facts, drafts=shown))
         return {'path': path, 'kind': facts['kind'], 'drafts': lost, 'asked': scope['id']}
 
+    def _review(self, chat, scope, request):
+        """To review: what the Assistant changed in this folder and the user has not decided on (square_review_state.py)."""
+        def guard(paths):
+            drafts = request.get('drafts')
+            if _edited(scope, paths, drafts if isinstance(drafts, list) else self.drafts, self.folders):
+                raise ValueError('Save your own edits first.')
+
+        verb, journal = request['verb'], self._journal(chat, scope)
+        review = review_state.Review(journal, guard)
+        if verb == 'review_list':
+            result = review.list()
+            result['files'] = [row for row in result['files'] if not self._elsewhere(journal, row['path'])]
+            return result
+        if verb == 'review_read':
+            file = review.read(request.get('id'))
+            # The page compares it with the file it shows.
+            return dict(file, sha256=None if file['after'] is None else sha256(file['after'].encode()).hexdigest())
+        try:
+            if verb == 'review_redo':
+                operations = request.get('operations')
+                if not isinstance(operations, list) or not operations:
+                    raise ValueError('Select a change.')
+                return {'done': review.redo(operations)}
+            return {'done': (review.keep if verb == 'review_keep' else review.undo)(request.get('items'))}
+        finally:
+            self._notify_outcome(chat)
+
+    @staticmethod
+    def _elsewhere(journal, path):
+        """Whether the file is now in a repository inside the folder, which is not linked."""
+        try:
+            return shown(journal).repository(path) is not None
+        except FilesError:
+            return False  # its row says what is wrong with it
+
     def _action(self, chat, scope, request):
         verb = request['verb']
         if request.get('panel') is True:
             # The bridge marks what the page asks for itself. It signs reads, and an action on a real gesture. Check it here too.
-            if verb not in FOLDER_VERBS and verb not in ACTS:
+            acts = verb in ACTS | review_state.ACTS
+            if not acts and verb not in FOLDER_VERBS | review_state.READS:
                 raise ValueError('The page can only read the linked folder.')
             earlier = self._earlier(chat, scope)
-            if request.get('folder') != scope['revision'] and (verb in ACTS or request.get('folder') not in (None, *earlier)):
+            if request.get('folder') != scope['revision'] and (acts or request.get('folder') not in (None, *earlier)):
                 raise ValueError('This conversation is now linked to another folder. Open the file again.')
             if verb == 'browse':
                 result = self._browse(chat, scope, request, panel=True)
+            elif verb in review_state.READS | review_state.ACTS:
+                result = self._review(chat, scope, request)
             elif verb == 'trash':
                 result = self._trash(chat, scope, request)
             elif verb in ACTS:

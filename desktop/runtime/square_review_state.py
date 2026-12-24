@@ -22,6 +22,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import accumulate
 import json
+from pathlib import Path
 from uuid import uuid4
 
 from mathagent.source_views.changes import _lines, _matcher
@@ -30,6 +31,9 @@ from square_journal import MALFORMED, _digest, _encode, _image, _inverse, _persi
 
 _BOM = b'\xef\xbb\xbf'
 _ABSENT = {'digest': None, 'mode': None}
+# What the page asks for (square_changes.py): these read, and those need a click of the user (command_bridge.js).
+READS = frozenset(('review_list', 'review_read'))
+ACTS = frozenset(('review_keep', 'review_undo', 'review_redo'))
 STALE = 'This file changed. Look at it again.'
 GONE = 'This file is no longer in the folder.'
 
@@ -222,7 +226,8 @@ class _State:
         events = []
         for note in journal.notes('.json', '.keep', '.moved'):
             try:
-                events.append(self._event(note, recover))
+                if event := self._event(note, recover):
+                    events.append(event)
             except MALFORMED:
                 self.problems.append({'id': note.stem, 'reason': 'This entry of the change journal cannot be read. '
                                                                  'What it changed may be missing from the list.'})
@@ -235,7 +240,8 @@ class _State:
         journal.authorize()
 
     def _event(self, note, recover):
-        """A record whose shape was checked, so that applying it cannot stop halfway."""
+        """A record whose shape was checked, so that applying it cannot stop halfway. None: it is of a repository inside
+        the folder, whose journal shares this directory (`within` in square_folder.py) and whose files are not reviewed."""
         journal = self.journal
         if note.suffix == '.json':
             record = journal._load(note.stem, recover=recover)
@@ -253,6 +259,8 @@ class _State:
                                       'recovery_path': record.get('retained') or record['pending']['stage']})
         else:
             record = json.loads(note.read_bytes())
+            if note.suffix == '.moved' and journal.root in Path(record['root']).parents and record['folder'] == journal.folder:
+                return None
             _require(record['operation_id'] == note.stem and record['root'] == str(journal.root)
                      and record['folder'] == journal.folder)
             if note.suffix == '.keep':
@@ -403,8 +411,9 @@ class _State:
 class Review:
     """To review, for one conversation and its linked folder. Every method checks the permission of the journal."""
 
-    def __init__(self, journal):
-        self.journal = journal
+    def __init__(self, journal, guard=lambda paths: None):
+        """`guard`: called with the paths of each file about to be kept, undone or redone. It raises to leave them as they are."""
+        self.journal, self.guard = journal, guard
 
     def list(self):
         """Writes nothing. `files`: one row per file, see `_File.row`. `undone`: what Redo can be asked for, latest
@@ -482,6 +491,7 @@ class Review:
         journal = self.journal
         file, chosen = self._shown(state, item)
         _require(not file.unread, file.unread)
+        self.guard([file.path])
         found, _ = journal._observe(file.path)
         _require(found['digest'] == file.found['digest'], STALE)
         point = dict(row=[file.was, file.now], was=file.now, now=file.now, turns=file.turns)
@@ -529,6 +539,7 @@ class Review:
             files, was, now = {file.was or file.now: text}, file.was, file.was
             if None not in (file.was, file.now) and file.was != file.now:
                 files[file.now] = None
+        self.guard(list(files))
         snapshots = self._places(files, file.now, file.found)
         point = dict(row=[file.was, file.now], was=was, now=now, base=self._store(file.base), tip=_image(text),
                      before=file.tip.image, at=file.path, turns=file.turns, group=(file.found or {}).get('group'))
@@ -570,6 +581,7 @@ class Review:
         files = {there or here: text}
         if None not in (here, there) and here != there:
             files[here] = None
+        self.guard(list(files))
         snapshots = self._places(files, here, found)
         review = dict(row=[file.was, file.now] if file else None, was=was, now=there, base=self._store(base),
                       tip=_image(text), before=_image(pair), at=here or there, turns=point['turns'],
@@ -608,3 +620,111 @@ class Review:
 
 class _Taken(ValueError):
     """Another file has this name for now."""
+
+
+# What the Assistant is told of the undos (`Command.tell_undone` in square_desktop.py)
+
+class _Undone(_State):
+    """What the user took back of the Assistant's edits and has not redone, whether from To review (`by: undo`) or from
+    the card of an edit (`undone` in the edit's own record). Read from the journal alone: no text is compared, since
+    this runs for each message."""
+
+    def __init__(self, journal):
+        self.cards, self.live, self.kept, self.own = [], {}, {}, {}
+        super().__init__(journal)
+
+    def _look(self, file):
+        pass
+
+    def _follow(self, file, text):
+        file.tip = text
+
+    def _add(self, record):
+        super()._add(record)
+        with suppress(*MALFORMED):  # a damaged record hides its own undo only
+            self._count(record)
+
+    def _count(self, record):
+        """`live`: by file, the Assistant's edits that were not taken back whole. `kept`: those among them that a Keep
+        covers, which an undo leaves. `own`: the names that the Assistant itself gave, with the turns."""
+        if 'moved' in record:
+            return
+        key, live, kept = record['operation_id'], self.live, self.kept
+        point = record.get('review') or record['metadata'].get('review')
+        if point:
+            old, new = point['row'] and (point['row'][1] or point['row'][0]), point['now']
+            if 'review' in record:
+                kept[old] = kept.get(old, set()) | live.get(old, set())
+            elif key in self.undone:
+                left, safe = live.pop(old, set()), kept.pop(old, set())
+                whole = point['base']['digest'] == point['tip']['digest'] and point['was'] == new
+                live[new or old], kept[new or old] = left & safe if whole else left, safe
+            elif record['metadata']['by'] == 'redo' and all('current' in e for e in record['entries'].values()):
+                live.setdefault(new or old or point['at'], set()).add(key)
+            return
+        meta, entries = record['metadata'], {p: e for p, e in record['entries'].items() if 'current' in e}
+        if not meta.get('by'):
+            for path in entries:
+                self.own.setdefault(path, set()).add(meta.get('turn_id', ''))
+        back = {}
+        for src, dst in meta.get('moves', ()):
+            if src in entries and dst in entries:
+                if entries[dst].get('undone'):
+                    back[dst] = src
+                else:
+                    for names in (live, kept):
+                        names[dst] = names.pop(src, set()) | names.pop(dst, set())
+        for path, entry in entries.items():
+            if not entry.get('undone'):
+                live.setdefault(path, set()).add(key)
+            if 'undone' in entry and path not in back.values():
+                self.cards.append(dict(path=path, back=back.get(path), place=back.get(path) or path,
+                                       fact=[key, path, entry['current']['digest']]))
+
+    def _rename(self, src, dst):
+        super()._rename(src, dst)
+
+        def moved(path):
+            return dst + path[len(src):] if path == src or path.startswith(src + '/') else path
+
+        self.live, self.kept = ({moved(path): keys for path, keys in names.items()} for names in (self.live, self.kept))
+        for card in self.cards:
+            card['place'] = moved(card['place'])
+
+    def rows(self):
+        """One row per file: `path`, `back` its name now if an undone move gave it back, `some` when only part of the
+        Assistant's changes there were undone, `turns` those that named it, `facts` what a `.told` note writes down."""
+        found = [*self.cards]
+        for key, point in self.undone.items():
+            old, now = point['row'] and point['row'][1], point['now']
+            path = old or now
+            found.append(dict(path=path, back=now if now and now != path else None, place=now or path,
+                              fact=[key, '', point['tip']['digest']]))
+        rows = {}
+        for item in found:
+            row = rows.setdefault((item['path'], item['back']), dict(path=item['path'], back=item['back'], some=False, facts=[]))
+            row['some'] |= bool(self.live.get(item['place']))
+            row['turns'] = [self.own.get(name, set()) for name in (item['path'], item['back']) if name]
+            row['facts'].append(item['fact'])
+        return sorted(rows.values(), key=lambda row: row['path'])
+
+
+def untold(journal, answered):
+    """The undos that no answered turn was told of. A turn stopped before its answer told nothing. A note that cannot be
+    read counts for nothing: at worst, an undo is told twice."""
+    with journal._locked():
+        rows, told = _Undone(journal).rows(), []
+        for note in journal.notes('.told'):
+            with suppress(*MALFORMED):
+                record = json.loads(note.read_bytes())
+                if record['turn'] in answered:
+                    told += record['facts']
+    rows = [dict(row, facts=[fact for fact in row['facts'] if fact not in told]) for row in rows]
+    return [row for row in rows if row['facts']]
+
+
+def tell(journal, rows, turn):
+    """Write down that this turn is told of these undos. It counts once the turn is answered."""
+    with journal._locked(write=True):
+        _persist(journal._path(uuid4().hex).with_suffix('.told'),
+                 _encode(dict(turn=turn, facts=[fact for row in rows for fact in row['facts']])))

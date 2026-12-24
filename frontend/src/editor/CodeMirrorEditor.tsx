@@ -5,13 +5,13 @@
 // nothing may read the text or a place from its elements: EditorHandle answers instead.
 
 import { closeBrackets, insertBracket } from '@codemirror/autocomplete'
-import { history, indentLess, indentMore, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands'
+import { history, historyField, indentLess, indentMore, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands'
 import { bracketMatching, indentOnInput, indentService, indentUnit, syntaxTree } from '@codemirror/language'
 import { diff } from '@codemirror/merge'
 import { openSearchPanel } from '@codemirror/search'
 import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, Text, type Extension, type Range as Marked } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, layer, lineNumbers, RectangleMarker, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { colourLines, EditorMargin, useMarginMode, useRevealLines, type EditorProps } from '../components/CodeEditor'
 import { ErrorNote, modalOpen } from '../components/common'
@@ -363,8 +363,28 @@ function insertUnit(view: EditorView) {
   return true
 }
 
+/** What an editor hands to the one that takes its place at once in the same viewer (its `handle`): that of the file, or that
+ * of the file with its changes (DiffEditor.tsx, `diff`). The caret, the undo history, the scroll and the focus go on. */
+type Handed = { diff: boolean; text: string; history: unknown; selection: EditorSelection; line: number; top: number; focused: boolean }
+const handed = new WeakMap<object, Handed>()
+export function handOver(handle: RefObject<EditorHandle | null>, view: EditorView, diff: boolean) {
+  const line = handle.current?.lineInView() ?? 1
+  handed.set(handle, { diff, text: textOf(view.state.doc), history: view.state.field(historyField), selection: view.state.selection, line, top: handle.current?.topInView(line) ?? 0, focused: view.hasFocus })
+  queueMicrotask(() => handed.delete(handle))  // no other editor came in the same drawing
+}
+export const takeOver = (handle: RefObject<EditorHandle | null> | undefined, text: string, diff: boolean) => {
+  const left = handle && handed.get(handle)
+  if (!left || left.diff === diff) return undefined
+  if (left.text === text) return left
+  // The file changed in the same drawing: as when it does under one editor (replaceText).
+  const from = EditorState.create({ doc: left.text, selection: left.selection, extensions: [history(), historyField.init(() => left.history), EditorState.allowMultipleSelections.of(true)] })
+  const { doc } = from, { state, changes } = from.update({ changes: changesTo(left.text, text), annotations: isolateHistory.of('full') })
+  const line = doc.line(Math.min(left.line, doc.lines)).from
+  return { ...left, text, history: state.field(historyField), selection: state.selection, line: state.doc.lineAt(changes.mapPos(line)).number }
+}
+
 /** Puts the editor of a text in the page; DiffEditor.tsx has its own, with the version before. `scroller`: what scrolls it. */
-export type Mount = (parent: HTMLElement, state: { doc: string; extensions: Extension }) => { view: EditorView; scroller: HTMLElement; destroy: () => void }
+export type Mount = (parent: HTMLElement, state: { doc: string; extensions: Extension; selection?: EditorSelection }) => { view: EditorView; scroller: HTMLElement; destroy: () => void }
 const alone: Mount = (parent, state) => {
   const view = new EditorView({ parent, state: EditorState.create(state) })
   return { view, scroller: view.scrollDOM, destroy: () => view.destroy() }
@@ -393,8 +413,9 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   useLayoutEffect(() => {
     const listeners = new Set<() => void>()
     let pressed: EditorSelection | null = null  // the selection when the pointer went down
-    const { view: made, scroller, destroy } = mount(box.current!, { doc: value, extensions: [
-      history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
+    const left = mount === alone ? takeOver(handle, value, false) : undefined
+    const { view: made, scroller, destroy } = mount(box.current!, { doc: value, selection: left?.selection, extensions: [
+      left ? historyField.init(() => left.history) : [], history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
       unit.of(indentUnit.of(indentationOf(Text.of(value.split(/\r\n?|\n/))))), grammar.of([]), aroundLines, closeBrackets(), framed.of([]), indentOnInput(), fileSearch, texPath && !readOnly ? texComplete(texPath) : [],
       EditorView.focusChangeEffect.of((_, focusing) => framed.reconfigure(focusing ? bracketMatching() : [])),
       // Cmd+click goes to the PDF.
@@ -441,7 +462,8 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     const own = codeMirrorHandle(made, scroller, listeners)
     setEditor(own)
     if (handle) handle.current = own  // now, before the viewer's own effects read it
-    return () => { destroy(); view.current = null; if (handle) handle.current = null }
+    if (left) { if (left.focused) made.focus(); own.showLine(left.line, left.top) }
+    return () => { if (handle && mount === alone) handOver(handle, made, false); destroy(); view.current = null; if (handle) handle.current = null }
   }, [])  // the view lives as long as the component: what changes afterwards is told to it below
 
   useLayoutEffect(() => {

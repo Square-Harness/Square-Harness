@@ -23,6 +23,9 @@ export async function loadDiffEditor() {
   return Diff
 }
 
+/** Cmd+click and the shortcuts for places, beside an editor just drawn. */
+export const FileFollow = ({ file, name, handle }: { file: string; name: string; handle: NonNullable<EditorProps['handle']> }) => Follow ? <Follow {...{ file, name, handle }} /> : null
+
 /** The editor of a text file (`file` tells one file from another of the same name), once `loadEditor` is done. */
 export function FileEditor({ file, ...props }: EditorProps & { file: string }) {
   if (Editor) return <><Editor key={file} {...props} texPath={/\.tex$/i.test(file) && !/^(?:folder|writeup):/.test(file) ? file : undefined} />{Follow && props.handle && <Follow key={file + ' '} file={file} name={props.name} handle={props.handle} />}</>

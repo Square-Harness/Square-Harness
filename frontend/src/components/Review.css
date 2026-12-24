@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* "To review" (Review.tsx): the files on the left, the one chosen on the right; one above the other when it is narrow. */
+.review { container: review / inline-size; flex: 1; min-height: 0; display: flex; }
+.review-panes { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.review-list { flex: 0 0 280px; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; overflow-y: auto; border-inline-end: 1px solid var(--line); }
+.review-list > header { display: flex; align-items: center; gap: 6px; min-height: 48px; box-sizing: border-box; padding: 6px 12px; }
+.review-list h2 { flex: 1; min-width: 0; margin: 0; font: 600 13px/18px var(--font-ui); }
+.review-list :is(.btn-small) { flex: none; min-height: 26px; padding: 0 8px; }
+.review-list > header:has(:nth-child(3)) { flex-wrap: wrap; }
+.review-list ul { margin: 0; padding: 0; list-style: none; outline: none; }
+.review-list > .warning-note, .review-list > .error-note, .review-none { margin: 0 12px 8px; }
+.review-outcome { position: sticky; bottom: 0; margin-top: auto; background: var(--paper); }
+.review-outcome:not(:empty) { border-top: 1px solid var(--line); }
+.review-outcome > * { margin: 8px 12px; }
+.review-said { font: var(--ui); }
+.review-said .btn { margin-inline-end: 6px; }
+.review-none { font: var(--small); }
+.review-file { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 12px; border-top: 1px solid var(--line); }
+.review-file-on { background: var(--ink-soft); }
+.review-name { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; padding: 0; border: 0; background: none; color: var(--text); text-align: start; cursor: pointer; }
+.review-name:hover .review-stem { text-decoration: underline; }
+.review-name:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.review-stem, .review-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-stem { font: 600 13px/18px var(--font-ui); }
+.review-where:empty { display: none; }
+.review-where { color: var(--text-2); font: 12px/16px var(--font-ui); }
+.review-counts { flex: 1; font: 12px/16px var(--font-ui); white-space: nowrap; }
+.review-reason { flex: 1 1 100%; margin: 0; color: var(--text-2); font: 12px/16px var(--font-ui); }
+.review-undone { margin: 8px 12px 16px; font: var(--small); }
+.review-undone li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.review-undone li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-pane { min-width: 0; }
+
+/* A file in its own tab, and under it what Keep or Undo has just done: it never moves the button about to be clicked. */
+.review-file-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.review-file-tab > .file-panel-head { min-height: 48px; padding: 6px 12px 6px 24px; border-bottom: 1px solid var(--line); }
+.review-here { flex: none; display: flex; align-items: center; padding-inline-end: 8px; border-top: 1px solid var(--line); }
+.review-here > .review-outcome { flex: 1; min-width: 0; margin: 0; border: 0; }
+
+/* Undo and Keep, above each change. Side by side they stand over the end of the line before, as Revert does (DiffEditor.css). */
+.diff-acts { gap: 6px; }
+.code-editor-diff .cm-mergeView .diff-revert.diff-acts { padding-inline-end: 8px; }
+.code-editor-diff .cm-mergeView .diff-revert.diff-acts .btn { position: relative; flex: none; right: 0; }
+.review .code-editor-diff.code-editor.code-editor-cm .cm-mergeView .cm-line.diff-beside-revert { padding-right: 12px; }
+@container review (min-width: 900px) {
+  .review .code-editor-diff.code-editor.code-editor-cm .cm-mergeView .cm-line.diff-beside-revert { padding-right: 136px; }
+}
+
+@container review (max-width: 700px) {
+  .review-panes { flex-direction: column; }
+  .review-list { flex: none; max-height: 40%; border-inline-end: 0; border-bottom: 1px solid var(--line); }
+  .review-list:only-child { max-height: none; }
+  .review-name { flex: 1 1 0; }
+  .review-counts { flex: none; }
+}

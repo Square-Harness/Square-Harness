@@ -525,6 +525,9 @@ Respect later instructions when the original result arrives.
         self.private_changes = False
         self.interactive_changes = False
         self.dialogue = None
+        self.answered = frozenset()  # the earlier turns of this conversation that got their answer
+        self.undone = None  # what the user undid since then, read once per step
+        self.undone_told = False
         self.landed_paths = set()
         self.succeeded = []  # start and end of each command that exited with 0
         self.user_intent = ''
@@ -647,6 +650,12 @@ Respect later instructions when the original result arrives.
         return self.inspection or self.dialogue and self.dialogue.reader
 
     def prepare_dialogue(self, chat, user_at, model, client):
+        if self.scope:
+            from mathagent.gui import store
+            ended = {r.get('turn_id') for r in chat.get('turn_records') or () if r.get('status') == 'complete'}
+            ended.update(s['id'] for s in store.all_chains(chat) if s.get('status') == 'complete')
+            self.answered = frozenset(item.get('chain') for item in store.turn_material(chat, user_at)['transcript']
+                                      if item.get('role') == 'user' and item.get('chain') in ended)
         if ((self.inspection or self.reader) and self.fresh and not self.review_snapshot
                 and self.scope['inspection']['intent'] == 'ordinary'
                 and self.scope['inspection']['targets'] == [{'path': '', 'kind': 'tree'}]):
@@ -686,6 +695,7 @@ Respect later instructions when the original result arrives.
     def project(self, messages):
         if self.dialogue:
             self.dialogue.project(messages)
+        self.tell_undone(messages)
         if self.inspection is None or not (self.inspection.observations or self.check_observations):
             return
         self.inspection.authorize()
@@ -725,6 +735,49 @@ Respect later instructions when the original result arrives.
                             if row.get('finding_id'):
                                 self.finding_ids[row['finding_id']] = row['citation']
                     self.inspection.presented(message['tool_call_id'])
+
+    def tell_undone(self, messages):
+        """Say what the user undid since the last answered turn, in each call of this turn and never in the saved
+        conversation. File names stay in calls that are private already (`desktop_private` in the orchestrator): any
+        other turn gets a number, and the undo is told again in the next one. Nothing here may stop a message."""
+        if not self.scope or self.review_snapshot is not None or not hasattr(self.client, 'changes'):
+            return
+        changes = self.client.changes
+        try:
+            if self.undone is None:
+                self.undone = changes.undone(self)
+            elif self.undone:  # the folder can be unlinked during the turn
+                current = self.client.binding(self.chat, self.turn_id)
+                if not current.get('linked') or any(current.get(k) != self.scope[k] for k in ('binding', 'root')):
+                    return
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return
+        if not self.undone:
+            return
+        reader = self.private_reader
+        private = bool(reader and (self.dialogue and self.dialogue.active or self.private_changes
+                                   or self.check_observations or self.inspection and self.inspection.observations))
+        named = []
+        for row in self.undone if private else ():
+            # Before the user opens the folder, only names that this model wrote itself, in the turns it can see.
+            if (all(reader.files.allows(name) for name in (row['path'], row['back']) if name)
+                    and (self.inspection or all(turns & self.dialogue.turns for turns in row['turns']))):
+                quote = json.dumps(row['path'], ensure_ascii=False)
+                if row['back']:
+                    quote += ' (moved back to ' + json.dumps(row['back'], ensure_ascii=False) + ')'
+                named.append(quote + (' (only some of your changes there)' if row['some'] else ''))
+        others = len(self.undone) - len(named)
+        if others:
+            named.append(f"{others} {'other ' if named else ''}file{'s' if others > 1 else ''}")
+        messages.insert(1 if self.dialogue and self.dialogue.active else 0, {'role': 'user', 'content': (
+            'The user undid changes you had made in the linked folder, in: ' + ', '.join(named)
+            + '. Do not make those changes again unless the user asks.')})
+        if private and not self.undone_told:
+            self.undone_told = True
+            try:
+                changes.undone(self, told=self.undone)
+            except (OSError, ValueError):
+                pass  # The next turn is told again.
 
     def open_folder(self, name, waiting):
         """In Ask, let the user open the linked folder before the first tool that reads it. Returns

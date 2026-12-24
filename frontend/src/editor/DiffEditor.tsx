@@ -13,7 +13,8 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type 
 import type { EditorProps } from '../components/CodeEditor'
 import { plural } from '../format'
 import { languageOf, MAX_COLOURED, tokensIn, type Token } from '../highlight'
-import CodeMirrorEditor, { changesTo, colours, marks, textOf, type Mount } from './CodeMirrorEditor'
+import CodeMirrorEditor, { changesTo, colours, handOver, marks, takeOver, textOf, type Mount } from './CodeMirrorEditor'
+import { FileFollow } from './FileEditor'
 import type { EditorHandle } from './handle'
 import './DiffEditor.css'
 
@@ -94,19 +95,36 @@ function blocksIn(chunks: readonly Chunk[], A: Text, B: Text): Block[] {
 /** "line 12" or "lines 12–14". */
 const said = ({ from, to }: Lines) => to - from > 1 ? `lines ${from + 1}–${to}` : `line ${from + 1}`
 
+/** What can be done with a change, when it is not Revert. `attributes`: put on its button. */
+export type Act = { text: string; title: string; attributes?: Record<string, string> }
+/** Those of each change, by its number among the server's blocks; null: the text is no longer the one it compared.
+ * `stamp`: another one when they are others. */
+export type Acts = { stamp: string; of: (index: number | null) => Act[] }
+
 class Bar extends WidgetType {
-  constructor(readonly className: string, readonly text: string, readonly label: string, readonly title: string, readonly index: number,
-    readonly height: number, readonly run: (index: number) => void) { super() }
-  eq(other: Bar) { return other.className === this.className && other.text === this.text && other.label === this.label && other.index === this.index && other.run === this.run }
+  readonly buttons: (Act & { label: string })[]
+  constructor(readonly className: string, text: string, label: string, title: string, readonly index: number,
+    readonly height: number, readonly run: (index: number, button: number) => void, buttons?: (Act & { label: string })[]) {
+    super()
+    this.buttons = buttons ?? [{ text, label, title }]
+  }
+  eq(other: Bar) {
+    return other.className === this.className && other.index === this.index && other.run === this.run && other.buttons.length === this.buttons.length
+      && other.buttons.every((button, i) => { const mine = this.buttons[i]; return button.text === mine.text && button.label === mine.label && JSON.stringify(button.attributes) === JSON.stringify(mine.attributes) })
+  }
   toDOM() {
-    const row = document.createElement('div'), button = document.createElement('button')
+    const row = document.createElement('div')
     row.className = this.className
     row.dataset.index = String(this.index)
-    Object.assign(button, { type: 'button', className: 'btn btn-small', textContent: this.text, title: this.title })
-    button.setAttribute('aria-label', this.label)
-    button.addEventListener('mousedown', (event) => event.preventDefault())  // the caret and the scroll stay
-    button.addEventListener('click', () => this.run(this.index))
-    row.append(button)
+    row.append(...this.buttons.map(({ text, label, title, attributes }, i) => {
+      const button = document.createElement('button')
+      Object.assign(button, { type: 'button', className: 'btn btn-small', textContent: text, title })
+      button.setAttribute('aria-label', label)
+      for (const name in attributes) button.setAttribute(name, attributes[name])
+      button.addEventListener('mousedown', (event) => event.preventDefault())  // the caret and the scroll stay
+      button.addEventListener('click', () => this.run(this.index, i))
+      return button
+    }))
     return row
   }
   get estimatedHeight() { return this.height }
@@ -155,7 +173,7 @@ const besideField = StateField.define<DecorationSet>({
 })
 
 /** `server`: the server's blocks, while the text is the one it compared; null: they are found as the text is typed. */
-type Told = { server: Block[] | null; revertable: boolean }
+type Told = { server: Block[] | null; revertable: boolean; acts?: Acts }
 const setTold = StateEffect.define<Told>()
 type Review = Told & { chunks: readonly Chunk[]; blocks: Block[] }
 
@@ -265,13 +283,15 @@ function copyRemoved(event: ClipboardEvent) {
   return true
 }
 
-/** What the editor hands to the one that takes its place, in the other layout. */
-type Left = { text: string; chunks: readonly Chunk[]; runs: [Run[], Run[]]; history: unknown; selection: EditorSelection; line: number; top: number; focused: boolean }
+/** What the editor hands to the one that takes its place, in the other layout or with another version before. */
+type Left = { compared: Compared; text: string; chunks: readonly Chunk[]; runs: [Run[], Run[]]; history: unknown; selection: EditorSelection; line: number; top: number; focused: boolean }
 
-export default function DiffEditor({ split, compared, server, onBlocks, onRevert, diff: api, ...props }: EditorProps & {
+export default function DiffEditor({ split, compared, server, onBlocks, onRevert, acts, onAct, diff: api, file, ...props }: EditorProps & {
+  /** The key of the file, when this stands for the file's own editor: names are followed there too. */
+  file?: string
   /** The version before on the left, the file on the right. */
   split: boolean
-  /** What the text is first compared with; the version before does not change afterwards. */
+  /** What the text is first compared with. Another one is drawn anew: the caret, the undo history and the scroll stay. */
   compared: Compared
   /** The blocks as the server numbers them, while the text is the one it compared. */
   server: Block[] | null
@@ -279,31 +299,40 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
   onBlocks: (blocks: Block[]) => void
   /** Put a block back; none: it cannot be. */
   onRevert?: (block: Block, index: number) => void
+  /** In place of Revert, these for each change, and what a click on one asks: the change, then the button, by number. */
+  acts?: Acts
+  onAct?: (block: number, button: number) => void
   diff: RefObject<DiffHandle | null>
 }) {
   const own = useRef<EditorHandle>(null), handle = props.handle ?? own
-  const { name } = props, told: Told = { server, revertable: !!onRevert }
-  const live = useRef({ onBlocks, onRevert, told })
-  useLayoutEffect(() => { live.current = { onBlocks, onRevert, told } })
+  const { name } = props, told: Told = { server, revertable: !!onRevert || !!acts, acts }
+  const live = useRef({ onBlocks, onRevert, onAct, told })
+  useLayoutEffect(() => { live.current = { onBlocks, onRevert, onAct, told } })
   const left = useRef<Left | null>(null)
   const now = useRef<{ view: EditorView; review: StateField<Review>; runs: StateField<Run[]> } | null>(null)
   const [A, tokens] = useMemo(() => {
     const language = languageOf(name), { before } = compared
     return [Text.of(before.split('\n')), language && before.length <= MAX_COLOURED ? tokensIn(before, language) : []] as const
-  }, [])
+  }, [compared.before])
+  const drawings = useRef({ compared, count: 0 })
+  if (drawings.current.compared !== compared) drawings.current = { compared, count: drawings.current.count + 1 }
 
   const box = useRef<HTMLElement>(null!)
   const mount: Mount = (parent, { doc, extensions }) => {
     box.current = parent.closest<HTMLElement>('.file-view')!  // found now: a ref above is not set yet, and is no longer when all is removed
-    const before = left.current?.text === doc ? left.current : null
+    const same = left.current?.text === doc ? left.current : null, before = same ?? takeOver(handle, doc, true)
     left.current = null
     const B = Text.of(doc.split('\n')), { now: seen, blocks, folds } = compared
     let initial: Change[], runs: [Run[], Run[]]
-    if (before) { initial = flat(before.chunks); runs = before.runs }
+    if (same?.compared === compared) { initial = flat(same.chunks); runs = same.runs }
     else {
       const S = Text.of(seen.split('\n')), changes = changesTo(seen, doc)
       const run = (doc: Text, first: number, count: number) => ({ from: doc.line(first + 1).from, to: doc.line(first + count).to, count, open: false })
-      const kept = folds.map((fold, id) => ({ id, a: run(A, fold.a, fold.count), b: run(S, fold.b, fold.count) })).filter(({ b }) => !changes.touchesRange(b.from, b.to))
+      // With another comparison, the lines the reader had shown stay so, and those of the caret are never folded away.
+      const stay = seen === doc && before ? [...same?.runs[1].filter((run) => run.open) ?? [], ...before.focused ? before.selection.ranges : []] : []
+      const kept = folds.map((fold, id) => ({ id, a: run(A, fold.a, fold.count), b: run(S, fold.b, fold.count) }))
+        .map(({ id, a, b }) => { const shown = { open: stay.some(({ from, to }) => from <= b.to && to >= b.from) }; return { id, a: { ...a, ...shown }, b: { ...b, ...shown } } })
+        .filter(({ b }) => !changes.touchesRange(b.from, b.to))
       runs = [kept.map(({ id, a }) => ({ id, ...a })), kept.map(({ id, b }) => ({ id, ...b, from: changes.mapPos(b.from, 1), to: changes.mapPos(b.to, -1) }))]
       initial = changesIn(blocks, A, S)
       // Unsaved text: compared from the file as the server read it.
@@ -314,9 +343,10 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
       view.dispatch({ effects: setRuns.of(stateOf(view.state.field(runs)).set(id, open)) })
     }
     const revert = (index: number) => { const block = now.current!.view.state.field(review).blocks[index]; if (block) live.current.onRevert?.(block, index) }
-    const read = (state: EditorState, { server, revertable }: Told): Review => {
+    const act = (index: number, button: number) => live.current.onAct?.(index, button)
+    const read = (state: EditorState, { server, revertable, acts }: Told): Review => {
       const chunks = getChunks(state)?.chunks ?? []
-      return { chunks, server, revertable, blocks: server ?? blocksIn(chunks, A, state.doc) }
+      return { chunks, server, revertable, acts, blocks: server ?? blocksIn(chunks, A, state.doc) }
     }
     const review = StateField.define<Review>({
       create: (state) => read(state, live.current.told),
@@ -329,7 +359,10 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
     })
     const bars = EditorView.decorations.compute([review], (state) => state.field(review).revertable ? Decoration.set([...split ? besideRevert(state.field(review).blocks, state.doc, 'b') : [], ...state.field(review).blocks.map(({ a, b }, index) => {
       const label = b.to > b.from ? 'Revert the change at ' + said(b) : 'Put back the removed ' + said(a), last = b.from >= state.doc.lines
-      return Decoration.widget({ block: true, side: last ? 2 : -2, widget: new Bar('diff-revert', 'Revert', label, 'Put this change back as it was before, and keep the others', index, split ? 0 : 30, revert) })
+      const { acts, server } = state.field(review)
+      const buttons = acts?.of(server && index).map((item) => ({ ...item, label: item.text + (b.to > b.from ? ' the change at ' + said(b) : ' the removal of ' + said(a)) }))
+      return Decoration.widget({ block: true, side: last ? 2 : -2, widget: buttons ? new Bar('diff-revert diff-acts', '', '', '', index, split ? 0 : 30, act, buttons)
+        : new Bar('diff-revert', 'Revert', label, 'Put this change back as it was before, and keep the others', index, split ? 0 : 30, revert) })
         .range(last ? state.doc.length : state.doc.line(b.from + 1).from)
     })], true) : Decoration.none)
     const runsB = runsField(runs[1], toggle), runsA = runsField(runs[0], toggle)
@@ -371,16 +404,14 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
       facing(view.state.field(review))
     }
     live.current.onBlocks(view.state.field(review).blocks)
-    if (before) requestAnimationFrame(() => {
-      if (now.current?.view !== view) return
-      handle.current?.showLine(before.line, before.top)
-      if (before.focused) view.focus()
-    })
+    if (before?.focused) view.focus()  // at once: a key pressed before the next frame is not lost
+    if (before) requestAnimationFrame(() => { if (now.current?.view === view) handle.current?.showLine(before.line, before.top) })
     return { view, scroller: box.current, destroy: () => {
       const { state } = view, line = handle.current?.lineInView() ?? 1
-      left.current = { text: textOf(state.doc), chunks: getChunks(state)?.chunks ?? [], history: state.field(historyField), selection: state.selection, line,
+      left.current = { compared, text: textOf(state.doc), chunks: getChunks(state)?.chunks ?? [], history: state.field(historyField), selection: state.selection, line,
         runs: [other?.state.field(runsA) ?? runs[0].flatMap((run) => { const same = state.field(runsB).find(({ id }) => id === run.id); return same ? [{ ...run, open: same.open }] : [] }), state.field(runsB)],
         top: handle.current?.topInView(line) ?? 0, focused: view.hasFocus }
+      handOver(handle, view, true)
       now.current = null
       destroy()
     } }
@@ -389,7 +420,7 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
   useEffect(() => {
     const { view, review } = now.current!
     const known = view.state.field(review)
-    if (known.server !== server || known.revertable !== told.revertable) view.dispatch({ effects: setTold.of(told) })
+    if (known.server !== server || known.revertable !== told.revertable || known.acts?.stamp !== told.acts?.stamp) view.dispatch({ effects: setTold.of(told) })
   })
   useImperativeHandle(api, () => ({
     drawn: () => {
@@ -410,5 +441,7 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
       return !!button
     },
   }), [])
-  return <CodeMirrorEditor key={split ? 'two' : 'one'} {...props} handle={handle} mount={mount} rows={A.lines} className=" code-editor-diff" />
+  const drawing = (split ? 'two' : 'one') + drawings.current.count
+  return <><CodeMirrorEditor key={drawing} {...props} handle={handle} mount={mount} rows={A.lines} className=" code-editor-diff" />
+    {file && <FileFollow key={drawing + file} file={file} name={name} handle={handle} />}</>
 }

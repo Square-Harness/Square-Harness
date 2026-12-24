@@ -57,7 +57,7 @@ function stateNote(revision: Revision): ReactNode {
     {revision.current === 'changed' ? ': the edits made to it since, yours included, are among the changes.' : '.'}</p>
 }
 
-const NONE: number[] = []
+export const NONE: number[] = []
 /** The width of the panel's document from which the diff is shown side by side: VS Code's diff editor switches at
  * this width too (its renderSideBySideInlineBreakpoint), where each side still holds a line of about 50 characters. */
 const SPLIT_FROM = 900
@@ -70,7 +70,7 @@ function liveLine(line: number | null, revision: Revision | null) {
 
 /** Side by side from SPLIT_FROM pixels on, as VS Code's diff editor does; one column below. `drawn`: another one, when the
  * element is another. */
-function useSplit(scroller: RefObject<HTMLDivElement | null>, drawn: unknown, chosen?: Layout) {
+export function useSplit(scroller: RefObject<HTMLDivElement | null>, drawn: unknown, chosen?: Layout) {
   const [wide, setWide] = useState(false)
   useLayoutEffect(() => {
     const box = scroller.current
@@ -277,10 +277,10 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   </ViewerPanel>
 }
 
-type Layout = 'inline' | 'split'
-const LAYOUT = 'square-changes-layout'
+export type Layout = 'inline' | 'split'
+export const LAYOUT = 'square-changes-layout'
 /** The layout the reader chose, kept for the other files; none: the width of the panel decides. */
-function chosenLayout(): Layout | undefined {
+export function chosenLayout(): Layout | undefined {
   try { const value = localStorage.getItem(LAYOUT); return value === 'inline' || value === 'split' ? value : undefined } catch { return undefined }
 }
 
@@ -309,6 +309,25 @@ export function comparedIn(rows: DiffRow[], text: string | null): Compared | nul
 
 const sameLines = (a: Block, b: Block) => a.a.from === b.a.from && a.a.to === b.a.to && a.b.from === b.b.from && a.b.to === b.b.to
 
+/** The changes drawn by the editor: the one gone to last, how to go to one, and their marks beside the scroll bar. */
+export function useBlocks(editor: RefObject<DiffHandle | null>, box: RefObject<HTMLDivElement | null>, blocks: Block[]) {
+  const [at, setAt] = useState(-1)
+  const scrollTo = (index: number) => {
+    const place = editor.current?.drawn()[index], view = box.current
+    if (!place || !view) return
+    setAt(index)
+    // Lines never drawn have an estimated height: again once those around are drawn.
+    view.scrollTop = place.top - view.clientHeight / 3
+    requestAnimationFrame(() => { const again = editor.current?.drawn()[index]; if (again) view.scrollTop = again.top - view.clientHeight / 3 })
+  }
+  useEffect(() => { if (at >= blocks.length) setAt(-1) }, [blocks, at])
+  const marks = useCallback((view: HTMLElement): Mark[] => (editor.current?.drawn() ?? []).map(({ block, top, bottom }) => {
+    const { a, b } = blocks[block] ?? { a: { from: 0, to: 0 }, b: { from: 0, to: 0 } }, total = view.scrollHeight
+    return { block, top: Math.min(1, Math.max(0, top / total)), height: (bottom - top) / total, kind: a.to > a.from ? b.to > b.from ? 'both' : 'del' : 'add' }
+  }), [blocks])
+  return { at, scrollTo, marks }
+}
+
 /** The changes of the file as it is now, edited in place: the text, its unsaved changes and Save are those of the file's
  * own tab (`shown`, from FileViewer). A change is put back in the file as saved, so not while there is unsaved text. */
 function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, note, failure, refocus, onRevertAll, onRevert, onView, onTyped }: {
@@ -336,16 +355,7 @@ function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, 
     const index = matched && !busy ? compared.blocks.findIndex((item) => sameLines(item, block)) : -1
     if (index >= 0) onRevert!(index)
   }
-  const [at, setAt] = useState(-1)
-  const scrollTo = (index: number) => {
-    const place = editor.current?.drawn()[index], view = box.current
-    if (!place || !view) return
-    setAt(index)
-    // Lines never drawn have an estimated height: again once those around are drawn.
-    view.scrollTop = place.top - view.clientHeight / 3
-    requestAnimationFrame(() => { const again = editor.current?.drawn()[index]; if (again) view.scrollTop = again.top - view.clientHeight / 3 })
-  }
-  useEffect(() => { if (at >= blocks.length) setAt(-1) }, [blocks, at])
+  const { at, scrollTo, marks } = useBlocks(editor, box, blocks)
   // A change put back: the focus its button had goes to the next one, which now has its number, or to the document.
   useEffect(() => {
     const block = refocus.current
@@ -354,10 +364,6 @@ function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, 
     if (document.activeElement !== document.body && !box.current?.contains(document.activeElement)) return
     if (!editor.current?.focusRevert(block)) shown.editor.current?.focus()
   }, [busy, matched, blocks])
-  const marks = useCallback((view: HTMLElement): Mark[] => (editor.current?.drawn() ?? []).map(({ block, top, bottom }) => {
-    const { a, b } = blocks[block] ?? { a: { from: 0, to: 0 }, b: { from: 0, to: 0 } }, total = view.scrollHeight
-    return { block, top: Math.min(1, Math.max(0, top / total)), height: (bottom - top) / total, kind: a.to > a.from ? b.to > b.from ? 'both' : 'del' : 'add' }
-  }), [blocks])
   const added = blocks.reduce((sum, { b }) => sum + b.to - b.from, 0), removed = blocks.reduce((sum, { a }) => sum + a.to - a.from, 0)
   const meta = <>{shown.state && <><span className="file-view-state-inline">{shown.state}</span>{' · '}</>}
     {blocks.length > 0 && <><ChangesNav at={at} count={blocks.length} go={scrollTo} />{' · '}</>}
@@ -395,14 +401,14 @@ function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, 
 }
 
 /** The arrows from one change to the next, and the place among them. */
-const ChangesNav = ({ at, count, go }: { at: number; count: number; go: (index: number) => void }) => <><span className="changes-nav" role="group" aria-label="Go to a change">
+export const ChangesNav = ({ at, count, go }: { at: number; count: number; go: (index: number) => void }) => <><span className="changes-nav" role="group" aria-label="Go to a change">
   <button type="button" className="icon-btn changes-nav-up" aria-label="Previous change" title="Previous change"
     disabled={at <= 0} onClick={() => go(at - 1)}><ChevronIcon size={15} /></button>
   <button type="button" className="icon-btn changes-nav-down" aria-label="Next change" title="Next change"
     disabled={at >= count - 1} onClick={() => go(at + 1)}><ChevronIcon size={15} /></button>
 </span>{' '}<span role="status">{at < 0 ? plural(count, 'change') : `Change ${at + 1} of ${count}`}</span></>
 
-type Mark = { block: number; top: number; height: number; kind: 'add' | 'del' | 'both' }
+export type Mark = { block: number; top: number; height: number; kind: 'add' | 'del' | 'both' }
 
 /** The changes drawn in the table, in fractions of the whole panel. */
 function tableMarks(box: HTMLElement): Mark[] {
@@ -426,7 +432,7 @@ function tableMarks(box: HTMLElement): Mark[] {
  * place in the whole panel, and a box for the part on screen. It works as a scroll bar: a click anywhere on it brings
  * that point of the document to the middle of the panel, and dragging along it scrolls. The header's arrows do the
  * same from the keyboard. */
-const OverviewRuler = memo(function OverviewRuler({ scroller, marks: find, drawn, reverted }: { scroller: RefObject<HTMLDivElement | null>; reverted: number[] | 'all'
+export const OverviewRuler = memo(function OverviewRuler({ scroller, marks: find, drawn, reverted }: { scroller: RefObject<HTMLDivElement | null>; reverted: number[] | 'all'
   marks: (box: HTMLElement) => Mark[]
   /** What the marks are of: measured again when it is another. */
   drawn: unknown }) {

@@ -4825,6 +4825,23 @@ every line the user wrote. Any other edit found between two records is
 the user's. In doubt a change stays to review. A record that cannot be
 read is reported alone and stops no other.
 
+The page reads it with `review_list` and `review_read` (`squareFolder`). `review_keep`,
+`review_undo` and `review_redo` need a click on a `data-square-review` button, whose
+request the bridge copies field by field; `squareReviewAct` then takes no argument. The
+request names files by `id` and by the `digest` of what was shown, and changes by number.
+Python refuses another digest, and a file with an unsaved draft (`guard`), each on its
+own. Buttons follow the server's `changes`, counted in LF lines: `comparedOf` in
+`toReview.ts` gives their place in the editor. Never number them from CodeMirror's chunks.
+In `Review.tsx`, `LinkedFile` is a linked file's own tab and `ReviewPanel` the list of all
+files. `LinkedFile` asks `FileViewer` to draw the changes (`InChanges.when`), before any other
+mark of what changed on the disk, and never over text being typed. `handOver` and `takeOver`
+carry the caret, the undo history and the focus between the two editors. A file can be open in
+two viewers: the last in front answers the bridge for its text (`showLinked`).
+
+The card (`command_card.js`) sends the page one thing on a real click: an `editor` event with a
+path, or null for **Changes**. The page cancels it when it showed the file; otherwise the card
+opens. Proposals and commands waiting for approval never go there.
+
 `square_folder.py` answers what the page itself reads in the linked
 folder: a listing, a file, image or PDF bytes, names, text and the state
 since the last commit, and the text on screen beside the file (`differ`).
@@ -5718,6 +5735,15 @@ the local Assistant also sees past replies and the last reported plan.
 Older records without a binding supply only user requests and matching
 edit receipts. Check current files again. Earlier reports grant no access
 and cannot serve as current test evidence.
+
+**Undone changes.** `Command.tell_undone` adds one user-role line to each call of the turn:
+the Assistant's edits that the user undid, from To review or from an edit's card, and has not
+redone. It is a request to the model, not a block. `untold` in `square_review_state.py`
+reads them from the journal, once per step. A `.told` note lists what a turn was told, and
+counts only once that turn is answered: a stopped turn is told again in the next one. Never
+save the line. Name files only in a call that is already private (`desktop_private`): any
+other gets a number and writes no note. In Ask, before the folder is open, name only files
+that this model edited in turns it can see. A failure here never stops a message.
 
 **Linked outputs.** The model uses the same first action schema as the hosted
 Assistant. Linked project work uses direct with no tasks. Use native receipts

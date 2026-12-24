@@ -4,6 +4,10 @@
 
 - In a LaTeX file of the workspace, `\cite{` lists the bibliography, searched by key, author,
   title or year, and `\ref{` the labels of the document. Unsaved changes count.
+- In Square Desktop, files the Assistant changed in the linked folder are marked **to
+  review**, and open with their changes coloured in the editor. Keep or undo a change, a
+  file or everything, and redo what you undid. Your own lines stay. File names under a
+  reply and **Changes** lead there.
 - In Square Desktop, go to a definition in Python and Julia files, follow
   `\input`, `\ref` and `\cite` in LaTeX, and go back and forward between places.
 - In Square Desktop, repositories inside the linked folder are listed, marked **Not

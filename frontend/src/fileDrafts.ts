@@ -136,19 +136,31 @@ export function useOpenFile(path: string) {
   const put = useCallback((change: Partial<Open>) => now.current.put(change), [])
   return { ...state, open: shown, now, show, put }
 }
+/** Square wrote in this file at the reader's click (Undo, Redo): the viewers that have it open show it, unless there is
+ * unsaved text in it. */
+export async function showWritten(path: string, read: () => Promise<ViewedFile>) {
+  const open = opened.get(path), clean = () => !!open?.state.file && open.state.text === open.state.file.text
+  if (!clean()) return
+  const file = await read()
+  if (file.text !== undefined && clean() && !open!.state.saving) open!.put({ file, text: file.text })
+}
 /** The reader closes a viewer of this file: asks before its unsaved text is lost, not while another viewer shows it. */
 export const mayClose = (path: string) => !!opened.get(path)?.shared || leaveFile(path)
 
 /** A file of the linked folder open in a viewer: its text on screen, and what becomes of a save of it, '' once it is
  * written or why it is not. */
 type LinkedView = { text: () => string; follow: (write: Promise<FolderSaved>, sent: string) => Promise<string> }
-const views = new Map<string, LinkedView>()
+const views = new Map<string, LinkedView[]>()
+/** Two viewers can have the same file (its own tab, To review): the last one that came in front answers, for the text of
+ * one behind is that of when it left. Call again when it comes back in front. */
 export function showLinked(key: string, view: LinkedView) {
-  views.set(key, view)
-  return () => { if (views.get(key) === view) views.delete(key) }
+  const others = () => (views.get(key) ?? []).filter((item) => item !== view)
+  views.set(key, [...others(), view])
+  return () => { const rest = others(); if (rest.length) views.set(key, rest); else views.delete(key) }
 }
+const viewOf = (key: string) => views.get(key)?.at(-1)
 /** The text of a file of the linked folder: on screen, or left unsaved. */
-const textOf = (key: string) => views.get(key)?.text() ?? drafts.get(key)?.text
+const textOf = (key: string) => viewOf(key)?.text() ?? drafts.get(key)?.text
 
 // Only the desktop bridge needs the paths of open and parked drafts. Never
 // include editor contents or virtual document tabs in a folder write check.
@@ -195,7 +207,7 @@ export function saveUnsaved(files: string[]): Promise<NotSaved[]> {
   let writes: Promise<FolderSaved>[] = [], refused = ''
   try { if (linked.length) writes = saveFolderFiles() } catch (reason) { refused = (reason as Error).message }
   return Promise.all([...linked.map(async (key, i) => {
-    const view = views.get(key)
+    const view = viewOf(key)
     return { key, why: refused || await (view ? view.follow(writes[i], sent[i]) : followParked(key, writes[i])) }
   }), ...files.filter((key) => !isLinked(key)).map(async (key) => ({ key, why: await saveOwn(key) }))])
     .then((done) => done.filter(({ why }) => why))

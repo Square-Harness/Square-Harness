@@ -60,12 +60,18 @@ export type WriteupSource = {
 export type InChanges = { chat: string
   /** Whether the reader sees all these characters: a passage with folded lines is not quoted. */
   seen: (from: number, to: number) => boolean
-  draw: (shown: ShownFile) => ReactNode }
+  draw: (shown: ShownFile) => ReactNode
+  /** Only while this says so, asked each time it is drawn; otherwise the file is shown as it is, by the same viewer. */
+  when?: (file: ViewedFile | null, dirty: boolean) => boolean }
 export type ShownFile = {
   /** The element that scrolls it. */
   box: RefObject<HTMLDivElement | null>
   file: ViewedFile | null; text: string; onText: (text: string) => void; dirty: boolean
   editor: RefObject<EditorHandle | null>
+  /** The lines it was opened at. */
+  lines?: LineRange
+  /** Makes the text save on a real shortcut (linked folder): for the element that scrolls it. */
+  saves: Record<string, string | undefined>
   /** What a save, a conflict or a compile has to say. */
   notices: ReactNode
   /** "Unsaved changes", "Saving…", "Saved". */
@@ -77,7 +83,7 @@ export const writeupPath = (job: string, name: string) => 'writeup:' + job + '/'
 
 /** A file ready to be shown: the editor of a text is loaded, and its lines end as the editor gives them back, so that a
  * text typed back to what it was is not an unsaved change. The server puts the file's own line breaks back (save_text). */
-async function openable(value: ViewedFile): Promise<ViewedFile> {
+export async function openable(value: ViewedFile): Promise<ViewedFile> {
   if (value.text === undefined) return value
   await loadEditor()
   return { ...value, text: value.text.replace(/\r\n?/g, '\n') }
@@ -179,7 +185,7 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
  * write-up kept with its job (WriteupSource), named by `target.path`; `note`, what the switch that showed it says.
  * `changes`: the file is shown with the changes made to it, in its own frame (components/Changes.tsx).
  */
-export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
+export function FileViewer({ target, onClose, writeup, note: shown, changes: given }: {
   target: ViewerTarget; onClose?: () => void; writeup?: WriteupSource; note?: ResultPlace; changes?: InChanges }) {
   const linked = target.kind === 'folder' ? target : null
   // A file of the linked folder goes by its tab's key instead of its path: whatever is kept or asked by path (drafts,
@@ -190,7 +196,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   const setDraft = useCallback((text: string) => put({ text }), [put])
   const setError = useCallback((error: string) => put({ error }), [put])
   const [snapshot, setSnapshot] = useState<CitedDocument | null>(null)
-  const [editing, setEditing] = useState(!!changes)
+  const [editing, setEditing] = useState(!!given && !given.when)
   const [recheck, setRecheck] = useState(0)
   // Rendered Markdown notes: where a double-click opens the editor, and the questions asked from them.
   const [caret, setCaret] = useState<{ line: number }>()
@@ -211,6 +217,9 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   const filesChanged = useTick('files')
   const [lines, setLines] = useState<LineRange>()
   const dirty = !!original && original.text !== undefined && draft !== original.text
+  // With its changes, before any other way to draw it. Notes shown so go on as their source, where the reader was.
+  const changes = given?.when && !given.when(original, dirty) ? undefined : given
+  if (changes && !editing) setEditing(true)
   const panel = !!onClose
   // The switch between a LaTeX source and its PDF (file.pair), at the same place: the PDF's point on screen, the
   // switch in progress, and what the switch that opened this file had to say.
@@ -247,7 +256,9 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
   const textNow = useRef(() => draft)
   textNow.current = () => textEditor.current?.text() ?? draft
   const following = useRef<(write: Promise<FolderSaved>, sent: string) => Promise<string>>(null!)
-  useLayoutEffect(() => linked ? showLinked(requestedPath, { text: () => textNow.current(), follow: (write, sent) => following.current(write, sent) }) : undefined, [requestedPath])
+  const viewed = useRef({ text: () => textNow.current(), follow: (write: Promise<FolderSaved>, sent: string) => following.current(write, sent) }).current
+  useLayoutEffect(() => linked ? showLinked(requestedPath, viewed) : undefined, [requestedPath])
+  useLayoutEffect(() => { if (linked && inFront) showLinked(requestedPath, viewed) }, [requestedPath, inFront])
   const changeOf = (disk: ViewedFile, again = false): LinkedChange => disk.sha256 ? { text: 'This file changed on disk.', disk, again } : { text: disk.note!, gone: disk.gone }
   /** The file on the disk is not the one shown: say so, unless it holds the very text on screen. */
   const meet = (change: LinkedChange | null) => {
@@ -1101,6 +1112,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
       </div></div>
       : conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved.</p>}
   </>
+  const changed = linked && stale && !conflicting && <p className="warning-note" role="alert">{stale.text}{' '}
+    {stale.apart ? elsewhere : <button type="button" className="btn btn-small" onClick={reload}>Reload</button>}</p>
   const replaceDialog = replacing && file && compiled && <Modal title="Replace this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setReplacing(false)}>
     <p><strong>{pdfName}</strong> may belong to another document. Compile a copy to save the source and PDF under a new name, or replace this PDF if the build succeeds.</p>
     <p><a href={fileDownloadUrl(compiled.pdf, compiled.pdf_sha)} download={pdfName}>Download it first</a> if you want to keep this version.</p>
@@ -1111,7 +1124,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
     </div>
   </Modal>
   if (changes) return <>
-    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, notices, state, saveButton, reply: quoting })}
+    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: saves(), notices: <>{notices}{changed}</>, state, saveButton, reply: quoting })}
     {replaceDialog}
   </>
   return (
@@ -1148,8 +1161,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes }: {
           <p className="muted small"><span className="changes-removed">−</span> on disk · <span className="changes-added">+</span> your text</p>
           <DiffView rows={compared.rows} path={linked?.path ?? path} />
           {compared.truncated && <p className="muted small">The comparison stops here: it is too long to show in full.</p>}</section>}
-        {linked && stale && !conflicting && <p className="warning-note" role="alert">{stale.text}{' '}
-          {stale.apart ? elsewhere : <button type="button" className="btn btn-small" onClick={reload}>Reload</button>}</p>}
+        {changed}
         {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && !stale && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
         {file?.kind === 'pdf' && <PdfView {...(file.blob ? { blob: file.blob } : writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256, size: file.size })} name={file.name} version={file.updated_at} place={target.place}

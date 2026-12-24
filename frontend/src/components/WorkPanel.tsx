@@ -29,6 +29,8 @@ import { FilesMenu, FolderPanel, type FilesAsked } from './FolderPanel'
 import { FOLDER_RELINKED, hasFolder, placeNow, type Relinked } from '../folder'
 import { actionOf, keysShown, useShortcuts } from '../shortcuts'
 import { ScrollThumb } from './ScrollThumb'
+import { LinkedFile, ReviewPanel } from './Review'
+import { useReviewWatch } from '../toReview'
 import { PlanTab } from './PlanTab'
 import { RecordTab } from './RecordTab'
 import { CloseIcon, ExpandIcon, NotebookIcon, RestoreIcon } from './Icons'
@@ -36,8 +38,8 @@ import { chooseNarrow, clampPanel, PANEL_MIN, PanelGrip, useFilesColumn, useFitt
 import './WorkPanel.css'
 
 const DEFAULT_WIDTH = 500
-type FixedTab = 'contents' | 'record' | 'plan'
-const LABELS: Record<FixedTab, string> = { contents: 'Contents', record: 'Findings', plan: 'Plan' }
+type FixedTab = 'contents' | 'record' | 'plan' | 'review'
+const LABELS: Record<FixedTab, string> = { contents: 'Contents', record: 'Findings', plan: 'Plan', review: 'To review' }
 
 /** The tab the notebook opens on: the one last read, else what is happening in the conversation. */
 function defaultTab(chat: Chat, active: boolean): WorkTab {
@@ -153,6 +155,11 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
   // The fixed tabs: Contents (which also shows one worker or one result), Findings, and an investigation's Plan.
   const tabs: FixedTab[] = investigation ? ['contents', 'record', 'plan'] : ['contents', 'record']
+  // In the desktop app, what is left to review in the linked folder: a tab while it is in front only, since the line over the
+  // files leads to it (FolderPanel) and the open files need the room.
+  const explorable = hasFolder() && chat.mode === 'free' && !chat.notes
+  const toReview = useReviewWatch(explorable && route.id === chat.id ? chat.id : null)
+  if (explorable && selection?.tab === 'review') tabs.push('review')
   const requested = selection?.tab === 'agents' || selection?.tab === 'outputs' ? 'contents' : selection?.tab
   const tab: FixedTab = requested && (tabs as string[]).includes(requested) ? requested as FixedTab : 'contents'
   // Skill pages and files open as closable tabs after the fixed ones, like a browser's. A file's tab is in front
@@ -206,10 +213,10 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const targets = useRef(new Map<string, ViewerTarget | string>())
   if (fileKey) targets.current.set(fileKey, route.viewer ?? route.result!)
   const live = [...kept, ...(!kept.includes(shown) ? [shown] : [])]
-    .filter((key) => (tabs as string[]).includes(key) || shownPages.includes(key) && (!!parsePage(key) || targets.current.has(key)))
+    // To review stays drawn behind the others: there may be unsaved text in it.
+    .filter((key) => (tabs as string[]).includes(key) || key === 'review' && toReview !== null || shownPages.includes(key) && (!!parsePage(key) || targets.current.has(key)))
   // The files of the linked folder (FolderPanel), in the desktop app: beside the tab in front, over the whole notebook
   // (panel=files), or as a menu, under the open file's name or where there is no room beside it.
-  const explorable = hasFolder() && chat.mode === 'free' && !chat.notes
   const [tree, setTree] = useState(() => explorable && filesShown(chat.id))
   const [menu, setMenu] = useState<{ left: number; top: number } | null>(null)
   const [filesAsked, askFiles] = useState<FilesAsked | null>(null)
@@ -358,7 +365,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   })
   const expanded = useNotebookExpanded()
   const closeNotebook = () => {
-    if ((route.viewer || route.result?.startsWith('changes:')) && !leaveFile()) return
+    if ((route.viewer || selection?.tab === 'review' || route.result?.startsWith('changes:')) && !leaveFile()) return
     rememberWorkPanel({ open: false })
     // Reopened later, the notebook comes back beside the conversation, never over it by surprise.
     if (expanded) setNotebookExpanded(false)
@@ -507,19 +514,21 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     {live.map((key) => {
       const page = parsePage(key), active = key === shown, target = page ? undefined : targets.current.get(key)
       return <div key={key} role="tabpanel" id={active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
-        tabIndex={active ? 0 : -1} className={'work-panel-scroll' + (page ? ' work-panel-page' : target ? ' work-panel-file' : '')
+        tabIndex={active ? 0 : -1} className={'work-panel-scroll' + (page ? ' work-panel-page' : target || key === 'review' ? ' work-panel-file' : '')
           + (active ? '' : ' work-panel-kept')}>
-        {target === undefined && <ScrollThumb />}
+        {target === undefined && key !== 'review' && <ScrollThumb />}
         <KeptTab.Provider value={key}>
           {page ? <Kept active={active} deps={[key]}><SkillPage page={page} /></Kept>
             : target !== undefined ? <Kept active={active} deps={[chat, typeof target === 'string' ? target : JSON.stringify(target)]}>
               <InNotebookTab.Provider value={true}>
-                {typeof target === 'string' ? <ResultPanel chat={chat} id={target} /> : <FilePanel target={target} />}
+                {typeof target === 'string' ? <ResultPanel chat={chat} id={target} />
+                  : target.kind === 'folder' ? <LinkedFile chat={chat.id} target={target} /> : <FilePanel target={target} />}
               </InNotebookTab.Provider></Kept>
             : key === 'contents' ? <Kept active={active} deps={[chat, index.data, index.error, selection?.tab, selection?.selected]}>
               <ContentsTab chat={chat} selection={active && selection || { tab: 'contents', selected: null }} index={index} /></Kept>
             : key === 'record' ? <Kept active={active} deps={[chat, index.data, index.error]}>
               <RecordTab chat={chat} index={index} onOutput={(id) => openWorkPanel('outputs', id)} /></Kept>
+            : key === 'review' ? <Kept active={active} deps={[chat.id]}><InNotebookTab.Provider value={true}><ReviewPanel chat={chat.id} /></InNotebookTab.Provider></Kept>
             : <Kept active={active} deps={[chat]}><PlanTab chat={chat} /></Kept>}
         </KeptTab.Provider>
       </div>
@@ -537,15 +546,16 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       <header className="work-panel-head work-panel-bar">
         <h2 id="work-panel-title" className="sr-only">Notebook</h2>
         <span aria-live="polite" className="sr-only">{announcement}</span>
-        {explorable && <button type="button" className="icon-btn work-files-toggle" aria-pressed={!!filesForm} aria-label="Files of the linked folder"
+        {explorable && <button type="button" className="icon-btn work-files-toggle" aria-pressed={!!filesForm} aria-label="Files of the linked folder" aria-description={toReview ? toReview + ' to review' : undefined}
           title={(filesForm ? 'Hide' : 'Show') + ' the files of the linked folder' + (toggleKeys && ` (${keysShown(toggleKeys)})`) + (fileKeys && `. ${keysShown(fileKeys)} opens one by name.`)}
-          onClick={() => filesForm ? hideFiles() : showFiles()}><FolderIcon size={17} /></button>}
+          onClick={() => filesForm ? hideFiles() : showFiles()}><FolderIcon size={17} />{!!toReview && !filesForm && <i className="explorer-to-review" aria-hidden="true" />}</button>}
         {explorable && <BackForward chat={chat.id} />}
         <div ref={tablist} role="tablist" aria-label="Notebook sections and open pages" className="work-panel-tabs">
           {tabs.map((key, i) => <button type="button" key={key} id={'work-tab-' + key} className="work-tab-fixed"
             role="tab" tabIndex={key === shown || allFiles && !i ? 0 : -1} aria-selected={key === shown} aria-controls="work-panel-content"
             onKeyDown={(event) => keys(event, i)} onClick={() => choose(key)}>{LABELS[key]}
             {key === 'contents' && !!running && <Square variant="running" size={14} />}
+            {key === 'review' && !!toReview && <span className="work-tab-count">{toReview}</span>}
             {key === 'record' && !!index.data?.entries.length && <span className="work-tab-count">{index.data.entries.length}</span>}</button>)}
           {shownPages.length > 0 && <span className="work-tab-sep" aria-hidden="true" />}
           {shownPages.length > 0 && <div className={'work-page-strip' + (hidden.before ? ' work-page-more-before' : '') + (hidden.after ? ' work-page-more-after' : '')}>
