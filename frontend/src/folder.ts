@@ -61,10 +61,22 @@ const bridge = (): Bridge | undefined => globalThis.customElements?.get('square-
   && (globalThis as { squareFolder?: Bridge }).squareFolder
 
 export const hasFolder = () => !!bridge()
+/** The folder linked to each conversation, as the last answer there said (the bridge refuses one that comes after the
+ * conversation was left). */
+const revisions = new Map<string, string>()
+export const linkedRevision = (chat: string) => revisions.get(chat)
 async function ask(question: Record<string, unknown>) {
   const call = bridge()
   if (!call) throw new Error('Linked folders are available in the desktop app only.')
-  return call(question)
+  const chat = /^#\/?free\/([^/?]+)/.exec(globalThis.location?.hash ?? '')?.[1]
+  try {
+    const answer = await call(question)
+    if (chat) revisions.set(chat, answer.folder)
+    return answer
+  } catch (reason) {
+    if (chat && (reason as { unlinked?: boolean }).unlinked) revisions.delete(chat)
+    throw reason
+  }
 }
 
 export const listFolder = (directory = '', folder?: string): Promise<FolderListing> =>
@@ -82,6 +94,21 @@ export const tellDrafts = () => { if (hasFolder()) ask({ verb: 'drafts' }).catch
 export function saveFolderFile(): Promise<FolderSaved> {
   const save = hasFolder() && (globalThis as { squareFolderSave?: () => Promise<FolderSaved> }).squareFolderSave
   return save ? save() : Promise.reject(new Error('Linked folders are available in the desktop app only.'))
+}
+/** The same for every file of one click ("Save and send"), in the order of the button's `data-square-saves`. */
+export function saveFolderFiles(): Promise<FolderSaved>[] {
+  const save = hasFolder() && (globalThis as { squareFolderSaveAll?: () => ArrayLike<Promise<FolderSaved>> }).squareFolderSaveAll
+  if (!save) throw new Error('Linked folders are available in the desktop app only.')
+  return Array.from(save())
+}
+/** What was done to one file or folder. `to`: its new path. `moved`: whether it went to the trash, `drafts` being the
+ * unsaved texts the question named. */
+export type FolderDone = Answer & { path: string; kind: 'file' | 'tree'; to?: string; moved?: boolean; drafts?: string[] }
+/** Create, rename or send to the trash what the gesture under way named: a click on a button with `data-square-act`, then
+ * Enter in the field with `data-square-name` for a name. Call it at once, in the event. */
+export function folderAct(): Promise<FolderDone> {
+  const act = hasFolder() && (globalThis as { squareFolderAct?: () => Promise<FolderDone> }).squareFolderAct
+  return act ? act() : Promise.reject(new Error('Linked folders are available in the desktop app only.'))
 }
 export async function readFolderBytes(path: string, folder?: string): Promise<FolderBytes> {
   const { data, type, ...answer } = await ask({ verb: 'raw', path, folder })

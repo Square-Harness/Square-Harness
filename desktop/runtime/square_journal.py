@@ -8,8 +8,8 @@ A journal entry records intent before the first write. Each file gets a durable
 pending record before the atomic rename. Interrupted work is observed, never
 replayed from a saved request. Git and the shell are not involved.
 
-`save` is the user's own edit of one file. It replaces the file in the same way but leaves no entry: it is not a
-change of the Assistant's, to list or to undo.
+`save`, `create` and `rename` are the user's own actions. A save replaces the file in the same way. They leave no entry:
+they are not changes of the Assistant's, to list or to undo.
 """
 
 from contextlib import contextmanager, ExitStack, suppress
@@ -27,14 +27,13 @@ import sys
 import tempfile
 import threading
 import time
-from unicodedata import normalize
 from uuid import uuid4
 
 from mathagent.revisions import typed_version
 from mathagent.source_views.changes import _lines, _matcher, restore
 from mathagent.source_views.contracts import Selection, Target, path_valid, valid_digest
 from mathagent.tools import MAX_BYTES, decode_text
-from square_files import Files, _DIR, _OPEN, _directory, _identity, _kind, _protected, _version
+from square_files import Files, _DIR, _OPEN, _directory, _identity, _kind, _protected, _version, same_name
 
 
 _lock = threading.RLock()
@@ -72,17 +71,24 @@ def _image(pair):
     return {'digest': _digest(data), 'mode': mode}
 
 
-def _validate(paths):
+def _validate(paths, directory=False):
     # Reject even partial case/normalization aliases, including missing ancestors.
     seen = {}
     for path in sorted(paths):
-        _require(path_valid(path) and not _protected(path), 'Invalid or protected target.')
+        _require(path_valid(path) and not _protected(path, directory), 'Invalid or protected target.')
         key = ''
         parts = path.split('/')
         for i, part in enumerate(parts):
-            key += '/' + normalize('NFD', part).casefold()
+            key += '/' + same_name(part)
             value = (part, i == len(parts) - 1)
             _require(seen.setdefault(key, value) == value, 'Conflicting file or folder paths.')
+
+
+def _new_name(path, directory):
+    """A path the user typed, for something that is not there yet."""
+    _require(path_valid(path) and path.rpartition('/')[2].strip() and path.isprintable(), 'This name cannot be used.')
+    _require(not _protected(path, directory), 'Square leaves this name out: it is one of Git’s own files, dependencies, build output or '
+                                              'files that may hold secrets, so it would not show here.')
 
 
 def _typed(name, pair, text=None):
@@ -278,9 +284,9 @@ class Journal:
             yield
 
     @contextmanager
-    def _parent(self, path, create=None, expected=None):
+    def _parent(self, path, create=None, expected=None, directory=False):
         """Check exact spelling, all ancestors and the root again on exit."""
-        _validate([path])
+        _validate([path], directory)
         parts = path.split('/')
         with self.files._root() as fd, ExitStack() as stack:
             parents = []
@@ -717,6 +723,103 @@ class Journal:
                 with suppress(OSError):
                     note.unlink(missing_ok=True)
             return data
+
+    @staticmethod
+    def _free(parent, name, source=None):
+        """Refuse a name that is taken, or that another disk would take for one that is. `source` is the item renamed."""
+        _require(parent is not None, 'The folder to put it in does not exist.')
+        for found in os.listdir(parent):
+            _require(found == source or same_name(found) != same_name(name), f'“{found}” already exists.')
+
+    @contextmanager
+    def _placing(self, name):
+        """Say what the disk says: once the name is there, nothing that fails afterwards undoes it."""
+        done = []
+        try:
+            yield lambda: done.append(True)
+        except FileExistsError:
+            if not done:
+                raise ValueError(f'“{name}” already exists.') from None
+        except (ValueError, OSError):
+            if not done:
+                raise
+
+    def create(self, path, directory):
+        """An empty file, or an empty folder, where there is nothing."""
+        _new_name(path, directory)
+        name = path.rpartition('/')[2]
+        with self._placing(name) as done, self._locked(write=True), self._parent(path, directory=directory) as (parent, name, _):
+            self._free(parent, name)
+            self.authorize()
+            if directory:
+                os.mkdir(name, 0o755, dir_fd=parent)
+            else:
+                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=parent))
+            done()
+            os.fsync(parent)
+
+    @contextmanager
+    def _item(self, path):
+        """An existing file or folder that Square shows: its folder, its name, what it is."""
+        with self._parent(path) as (parent, name, _):
+            _require(parent is not None, 'This is no longer in the folder.')
+            try:
+                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                raise ValueError('This is no longer in the folder.') from None
+            kind = _kind(info, self.identity[0])
+            _require(kind and name in os.listdir(parent), 'Square does not follow links and handles regular files and folders only.')
+            if kind == 'directory':
+                _validate([path], True)
+                with _directory(parent, name):  # not another repository
+                    pass
+            yield parent, name, info, kind
+
+    def rename(self, path, to):
+        """Another name, or another place in the folder, never over anything. Returns the kind of what was renamed."""
+        with self._placing(to.rpartition('/')[2] if isinstance(to, str) else '') as done, self._locked(write=True):
+            self._settle()  # while the notes of a save cut short still name the right folder
+            with self._item(path) as (parent, name, info, kind):
+                _new_name(to, kind == 'directory')
+                _require(not to.startswith(path + '/'), 'A folder cannot go inside itself.')
+                with self._parent(to, directory=kind == 'directory') as (target, new, _):
+                    beside = target is not None and _identity(os.fstat(target)) == _identity(os.fstat(parent))
+                    self._free(target, new, name if beside else None)
+                    if beside and new == name:
+                        return kind
+                    self.authorize()
+                    _rename(parent, name, target, new, False)
+                    done()
+                    os.fsync(target)
+                    os.fsync(parent)
+        return kind
+
+    def contents(self, path):
+        """What the trash would take: the item itself, and for a folder how much is in it. `hidden` counts what Square
+        does not show there, without looking inside."""
+        with self._locked(), self._item(path) as (parent, name, info, kind):
+            files = hidden = 0
+            if kind == 'directory':
+                def closed(_):
+                    nonlocal hidden
+                    hidden += 1
+                for _, folders, leaves, fd in os.fwalk(name, dir_fd=parent, onerror=closed):
+                    for leaf in leaves:
+                        if _protected(leaf) or _kind(os.stat(leaf, dir_fd=fd, follow_symlinks=False), self.identity[0]) != 'file':
+                            hidden += 1
+                        else:
+                            files += 1
+                    for folder in list(folders):
+                        try:
+                            _require(not _protected(folder, True)
+                                     and _kind(os.stat(folder, dir_fd=fd, follow_symlinks=False), self.identity[0]) == 'directory')
+                            with _directory(fd, folder):
+                                pass
+                        except (ValueError, OSError):
+                            hidden += 1
+                            folders.remove(folder)
+            return {'identity': list(_identity(info)), 'modified': info.st_mtime_ns, 'size': info.st_size,
+                    'kind': 'tree' if kind == 'directory' else 'file', 'files': files, 'hidden': hidden}
 
     def _settle(self):
         """Clean up after a save that was cut short: the file is whole, old or new, but a copy may lie beside it."""

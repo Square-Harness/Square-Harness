@@ -9,13 +9,12 @@ import json
 from pathlib import Path
 import stat
 import threading
-from unicodedata import normalize
 import uuid
 
 from mathagent.source_views.changes import Proposal, propose
 from mathagent.tools import schema
-from square_files import FilesError
-from square_folder import Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal
+from square_files import FilesError, same_name
+from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal
 from square_git import Git, GitError
 from square_journal import Journal
 import square_review
@@ -138,8 +137,7 @@ def _overlap(scope, paths):
 
 
 def _location(root, path):
-    # The same file, whatever the case or the Unicode form it is written in.
-    return normalize('NFD', str(Path(root) / path)).casefold()
+    return same_name(str(Path(root) / path))
 
 
 def _draft_location(scope, folders, draft):
@@ -465,8 +463,8 @@ class Changes:
                 result = self._action(chat, scope, request)
             except OSError:
                 raise ValueError('Unable to verify the change. Check the linked folder.') from None
-            # The text is written: the folder unlinked since then does not make it a failure.
-            if request['verb'] != 'save' and self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
+            # What the user did is done: the folder unlinked since then does not make it a failure.
+            if request['verb'] not in ACTS and self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
                 raise ValueError('The linked folder changed. Refresh Changes.')
             return result
 
@@ -510,18 +508,35 @@ class Changes:
                                 'ignored': key in ignored} for key, e in rows.items()]}
         return dict(listing, omitted=list(gaps)) if panel else listing
 
+    def _trash(self, chat, scope, request):
+        """Tell the native part what the item holds. It took the path from the signed request itself, asks the user, and
+        moves it (trash.rs). `drafts`: the unsaved texts its question names, which go with it."""
+        path = request.get('path')
+        facts = self.folder._do('moved', self._journal(chat, scope).contents, path)
+        here, lost, shown = _location(scope['root'], path), [], []
+        for draft in request.get('drafts') or ():
+            if isinstance(draft, str):
+                place = _draft_location(scope, self.folders, draft)
+                if place == here or facts['kind'] == 'tree' and place.startswith(here + '/'):
+                    lost.append(draft)
+                    shown.append(draft.split(':', 2)[2] if draft.startswith('folder:') else draft)
+        self.client.request(chat=chat, action='change_trash', model='', id=scope['id'], submission=dict(facts, drafts=shown))
+        return {'path': path, 'kind': facts['kind'], 'drafts': lost, 'asked': scope['id']}
+
     def _action(self, chat, scope, request):
         verb = request['verb']
         if request.get('panel') is True:
-            # The bridge marks what the page asks for itself. It signs reads, and a save on a real gesture. Check it here too.
-            if verb not in FOLDER_VERBS and verb != 'save':
+            # The bridge marks what the page asks for itself. It signs reads, and an action on a real gesture. Check it here too.
+            if verb not in FOLDER_VERBS and verb not in ACTS:
                 raise ValueError('The page can only read the linked folder.')
-            if request.get('folder') != scope['revision'] and (verb == 'save' or request.get('folder') is not None):
+            if request.get('folder') != scope['revision'] and (verb in ACTS or request.get('folder') is not None):
                 raise ValueError('This conversation is now linked to another folder. Open the file again.')
             if verb == 'browse':
                 result = self._browse(chat, scope, request, panel=True)
-            elif verb == 'save':
-                result = self.folder.save(request, self._journal(chat, scope))
+            elif verb == 'trash':
+                result = self._trash(chat, scope, request)
+            elif verb in ACTS:
+                result = getattr(self.folder, verb)(request, self._journal(chat, scope))
                 self._notify_outcome(chat)  # An edit of the Assistant's may no longer be as it left it.
             else:
                 result = self.folder.answer(chat, scope, request, self._journal(chat, scope))

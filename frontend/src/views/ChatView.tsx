@@ -32,6 +32,8 @@ import { proofLook, researchLook, Square, type Variant } from '../components/Squ
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
 import { loadDraft, saveDraft } from '../drafts'
+import { hasFolder, tellDrafts } from '../folder'
+import { saveUnsaved, useUnsavedFiles, useUnsavedHere, type NotSaved } from '../fileDrafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
@@ -57,6 +59,7 @@ import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { LaterRevisions, RevisionActions } from '../components/Changes'
 import { laterRevisions } from '../revisions'
 import { AttachMenu, FilesDialog } from '../components/FileExplorer'
+import { UnsavedHold } from '../components/UnsavedHold'
 
 type ChatMode = 'critic' | 'explore' | 'free'
 /** A turn being written into the conversation (or just ended, until the saved transcript has it): the Task that
@@ -71,6 +74,10 @@ let carriedDraft: { destination: string | null; draft: string; attachments: stri
  * meanwhile hears how it ended, so that it neither offers the sent text again nor loses a failed message. */
 type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
 const SETTLED = 'square-message-settled'
+/** A message that waits while files are unsaved: the one of the message box, or `text` with where it came from. */
+type Held = { text?: string; button?: TurnButton; reply?: ReplyQuote; settle?: (sent: boolean) => void; failed: NotSaved[]
+  /** Not sent after all: what the message box did not hold goes back where the user finds it. */
+  back?: () => void }
 /** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
 const unsent = (now: string, sent: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now)
 
@@ -540,13 +547,15 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const pausingAll = stepPausing && !own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && !run.stop_requested)
   const stoppingAll = stepPausing && !!own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && run.stop_requested)
   /** Sends what the user gave on the open card of questions (QuestionCard): it is the whole message. Resolves to an
-   * error to show on the card, or to null once the message is saved. */
-  const answerCard = async (answers: CardAnswers) => {
+   * error to show on the card, or to null once the message is saved. `saving`: files saved first, by the same click. */
+  const answerCard = async (answers: CardAnswers, saving?: Promise<NotSaved[]>) => {
     if (!id) return 'This conversation is not saved yet.'
     try {
       const settings = { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined }
       const native = window as Window & { squareDesktopAnswer?: (chat: string, answer: object) => Promise<string | undefined> }
       const receipt = await native.squareDesktopAnswer?.(id, { answers, ...settings }).catch(() => undefined)
+      const missed = await saving
+      if (missed?.length) return missed
       await api.answer(id, answers, settings, receipt)
       pinned.current = true
       return null
@@ -554,9 +563,41 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       return (reason as Error).message
     }
   }
+  // The Assistant reads files on disk. While files of the folder linked to this conversation have unsaved text, a message
+  // waits for the user to save them or to send it as it is (UnsavedHold). Every message goes through `send`. One already
+  // queued does not wait again, and Resume or a proposed run sends no message.
+  const unsavedHere = useUnsavedHere(free ? id : null)
+  const [held, setHeld] = useState<Held | null>(null)
+  const heldNow = useRef<Held | null>(null)
+  const hold = (next: Held | null) => { heldNow.current = next; setHeld(next) }
+  /** Nothing is sent. */
+  const release = () => {
+    const now = heldNow.current
+    hold(null)
+    now?.back?.()
+  }
+  useLayoutEffect(() => () => release(), [id])
+  const anyUnsaved = useUnsavedFiles().some((key) => key.startsWith('folder:'))
+  useEffect(() => {
+    if (!anyUnsaved || !id || !hasFolder()) return
+    // Another folder may be linked now: any answer of the desktop app says which (linkedRevision).
+    tellDrafts()
+    window.addEventListener('square-command-changed', tellDrafts)
+    return () => window.removeEventListener('square-command-changed', tellDrafts)
+  }, [anyUnsaved, id])
+  /** The user's choice, in their click. */
+  const sendHeld = async (save: boolean) => {
+    const now = heldNow.current
+    if (!now || !sendable) return
+    const sent = await send(now.text, now.button, now.reply, save ? unsavedHere : [])
+    if (sent === null || heldNow.current !== now) return  // still held
+    hold(null)
+    now.settle?.(sent)
+  }
   /** Sends the message box, or `text` for the user (a button's answer; with `reply`, the reply typed under a passage
-   * of a reply, sent with that passage). */
-  const send = async (text?: string, button?: TurnButton, reply?: ReplyQuote) => {
+   * of a reply, sent with that passage). `save`: the user has seen that files are unsaved, and wants these saved first.
+   * Null when nothing was sent because one was not. */
+  const send = async (text?: string, button?: TurnButton, reply?: ReplyQuote, save?: string[]): Promise<boolean | null> => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
@@ -587,6 +628,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     }
     // Resolves to whether the message was sent: a button that sends for the user keeps what it holds otherwise.
     if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return false
+    if (!save && unsavedHere.length) {
+      release()
+      if (text === undefined) { hold({ failed: [] }); return false }
+      return new Promise<boolean>((settle) => hold({ text, button, reply, settle, failed: [], back: () => {
+        if (reply) setQuotes((now) => [...now, { ...reply, comment: text }])
+        settle(false)
+      } }))
+    }
     // A message written for the user by a button (text given, no reply) leaves what is typed in the box and its attachments.
     const fromBox = text === undefined
     // Capture only direct composer submissions while the trusted event is still active.
@@ -598,6 +647,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     }
     const code = free && native.squareCodePending?.()
     const registerTurn = free && fromBox && !modeCall ? native.squareDesktopTurn?.(body) : undefined
+    const saving = save?.length ? saveUnsaved(save) : undefined  // in the click too
     const submitted = new Set(fromBox || reply ? attachments : [])
     // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
     const sent = fromBox ? draft : ''
@@ -612,6 +662,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     let delivered = false
     try {
       if (code && !registerTurn) throw new Error('Review your Code selection and send it directly from the composer without a skill.')
+      const missed = await saving
+      if (missed?.length) {
+        if (heldNow.current) hold({ ...heldNow.current, failed: missed })
+        return null
+      }
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
       // A file quoted (Reply in the viewer) goes with the message too, as an attachment, when it is in the open folder.
@@ -879,7 +934,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             onAnswer={free && !sending ? async (text, button) => { await send(text, button) } : undefined}
             onCard={free ? answerCard : undefined}
             onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain}
-            onSend={free && !sending ? (text) => send(text) : undefined} />}
+            onSend={free && !sending ? async (text) => !!await send(text) : undefined} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
           {routing && !lives.some((turn) => free ? turn.own : true) && (
             <div className="entry message message-model">
@@ -926,6 +981,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
+        {held && <UnsavedHold submit files={unsavedHere} failed={held.failed} busy={!sendable} onSend={(save) => void sendHeld(save)}
+          onCancel={() => { release(); composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true }) }} />}
         <div className="composer-box">
         {!start && chips}
         <QuoteChips key="quotes" quotes={quotes} disabled={sending} editing={editing} onEdit={editQuote} onRemove={(at) => setQuotes((now) => now.filter((_, index) => index !== at))} />
@@ -1117,7 +1174,7 @@ function tailStart(items: TranscriptItem[]) {
 function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onCard, onOffer, liveChain, onSend }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
   /** Sends what the user gave on the open card of questions; resolves to an error to show, or to null. */
-  onCard?: (answers: CardAnswers) => Promise<string | null>
+  onCard?: (answers: CardAnswers, saving?: Promise<NotSaved[]>) => Promise<string | null | NotSaved[]>
   runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
@@ -1444,7 +1501,7 @@ function DesktopCommand({ chat, turn, call, result }: {
 function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, folderOf, forMessage, reviewOffers, openCard, returned, onCard }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** The transcript index of the reply whose card of questions is open, if any, and what sends its answers. */
-  openCard?: number; returned?: TranscriptItem; onCard?: (answers: CardAnswers) => Promise<string | null>
+  openCard?: number; returned?: TranscriptItem; onCard?: (answers: CardAnswers, saving?: Promise<NotSaved[]>) => Promise<string | null | NotSaved[]>
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
   onSend?: (text: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
@@ -1592,7 +1649,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
             return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{drawn}</div> : drawn
           })()}
           {item.questions && (index === openCard && onCard && !item.discarded
-            ? <QuestionCard key={cardDraft} draft={cardDraft} reply={index} questions={item.questions} returned={returned?.answers?.items} onSend={onCard} />
+            ? <QuestionCard key={cardDraft} chat={chatId} draft={cardDraft} reply={index} questions={item.questions} returned={returned?.answers?.items} onSend={onCard} />
             : <AskedQuestions questions={item.questions} />)}
           {index === officeIndex && officeCard}
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'

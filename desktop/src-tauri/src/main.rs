@@ -24,6 +24,7 @@ mod selftest;
 mod settings;
 mod shellpath;
 mod tex;
+mod trash;
 mod updates;
 mod webview;
 

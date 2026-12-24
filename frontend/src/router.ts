@@ -347,6 +347,13 @@ export function closeGoneTabs(keys: string[]) {
   window.dispatchEvent(new CustomEvent(TABS_GONE, { detail: keys }))
 }
 
+/** A file or a folder of the linked folder was renamed: its tabs follow, in front or not (WorkPanel). */
+export const TABS_MOVED = 'square-notebook-tabs-moved'
+export type TabsMoved = { folder: string; from: string; to: string }
+export function moveTabs(detail: TabsMoved) {
+  window.dispatchEvent(new CustomEvent(TABS_MOVED, { detail }))
+}
+
 /** Files were deleted: their unsaved changes go without asking, and their notebook tabs close. */
 export function filesDeleted(paths: string[]) {
   for (const path of paths) dropUnsavedFile(path)

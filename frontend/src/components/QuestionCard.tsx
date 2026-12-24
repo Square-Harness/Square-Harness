@@ -12,10 +12,12 @@
 import { useEffect, useId, useState } from 'react'
 import type { AskedQuestion, CardAnswers, QuestionAnswer } from '../api'
 import { loadDraftAnswers, saveDraftAnswers } from '../drafts'
+import { saveUnsaved, useUnsavedHere, type NotSaved } from '../fileDrafts'
 import { literalUnderscores } from '../mathtext'
 import { Collapse, ErrorNote } from './common'
 import { CheckIcon } from './Icons'
 import { Inline, Markdown } from './Markdown'
+import { UnsavedHold } from './UnsavedHold'
 
 const given = (answer: QuestionAnswer) => answer.choices.length > 0 || !!answer.text.trim()
 
@@ -40,10 +42,11 @@ function Option({ option, chosen }: { option: AskedQuestion['options'][number]; 
   </span>
 }
 
-/** The open card. `onSend` resolves to an error to show, or to null once the answers are saved. */
-export function QuestionCard({ draft, reply, questions, returned, onSend }: {
-  draft: string; reply: number; questions: AskedQuestion[]; returned?: QuestionAnswer[]
-  onSend: (answers: CardAnswers) => Promise<string | null>
+/** The open card of `chat`. `onSend` resolves to an error to show, to null once the answers are saved, or to the files that
+ * `saving` did not save: nothing is sent then. */
+export function QuestionCard({ chat, draft, reply, questions, returned, onSend }: {
+  chat: string; draft: string; reply: number; questions: AskedQuestion[]; returned?: QuestionAnswer[]
+  onSend: (answers: CardAnswers, saving?: Promise<NotSaved[]>) => Promise<string | null | NotSaved[]>
 }) {
   const [answers, setAnswers] = useState(() => restored(draft, questions, returned))
   const [at, setAt] = useState(() => {
@@ -67,10 +70,17 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
       : single ? [option] : [...answer.choices, option].sort((a, b) => a - b) })
   }
   const response = { reply, items: answers.map((item) => ({ choices: item.choices, text: item.text.trim() })) }
-  const send = () => {
+  const signed = 'squareDesktopAnswer' in window ? { 'data-square-answers': JSON.stringify(response) } : undefined
+  // Files of the linked folder with unsaved text hold the answers until the user chooses.
+  const unsaved = useUnsavedHere(chat)
+  const [held, setHeld] = useState<NotSaved[] | null>(null)
+  const send = (save?: string[]) => {
     setSending(true)
     setError('')
-    void onSend(response).then((failure) => {
+    // Both in the click itself: the desktop bridge takes the answers and the files from it.
+    const saved = save && saveUnsaved(save)
+    void onSend(response, saved).then((failure) => {
+      if (Array.isArray(failure)) { setHeld(failure); setSending(false); return }
       // Once saved, the conversation closes this card; it stays as sent until then.
       if (failure === null) saveDraftAnswers(draft, null)
       else { setError(failure); setSending(false) }
@@ -104,9 +114,9 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
           <button type="button" className={last ? 'btn' : 'btn btn-primary'} disabled={last} onClick={() => setAt(at + 1)}>Next</button>
           <span className="muted small">{done} of {questions.length} answered</span>
         </>}
-        {last && <button type="button" className="btn btn-primary" disabled={sending || !done} onClick={send}
-          data-square-answers={'squareDesktopAnswer' in window ? JSON.stringify(response) : undefined}>Send</button>}
+        {last && <button type="button" className="btn btn-primary" disabled={sending || !done} onClick={() => unsaved.length ? setHeld([]) : send()} {...signed}>Send</button>}
         {error && <ErrorNote>{error}</ErrorNote>}
+        {last && held && done > 0 && <UnsavedHold files={unsaved} failed={held} busy={sending} attributes={signed} onSend={(save) => send(save ? unsaved : undefined)} onCancel={() => setHeld(null)} />}
       </div>
     </div>
   )

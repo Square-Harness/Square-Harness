@@ -28,45 +28,12 @@ import { useInFront } from '../keptTabs'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
 import { dataUrl, FolderBase, linkedChange, readLinkedFile, type LinkedChange } from '../linkedFile'
-import { FOLDER_SAVED, folderDiff, readFolderFile, saveFolderFile, tellDrafts, type FolderDiff } from '../folder'
+import { FOLDER_SAVED, folderDiff, hasFolder, readFolderFile, saveFolderFile, type FolderDiff, type FolderSaved } from '../folder'
+import { drafts, showLinked } from '../fileDrafts'
 import { DiffView } from '../components/Changes'
 import { FilesMenu } from '../components/FolderPanel'
 import { filePagesUrl } from '../api'
 
-// Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
-// brings them back while the file on disk is unchanged.
-// Those of the linked folder go by the key of their tab: its folder, then its path.
-class Drafts extends Map<string, { base: ViewedFile; text: string }> {
-  set(path: string, draft: { base: ViewedFile; text: string }) {
-    const known = this.has(path)
-    super.set(path, draft)
-    if (!known && path.startsWith('folder:')) tellDrafts()
-    return this
-  }
-  delete(path: string) {
-    const known = super.delete(path)
-    if (known && path.startsWith('folder:')) tellDrafts()
-    return known
-  }
-}
-const drafts = new Drafts()
-/** The text on screen of each file of the linked folder open in a viewer, by the key of its tab. */
-const linkedTexts = new Map<string, () => string>()
-// Only the desktop bridge needs the paths of open and parked drafts. Never
-// include editor contents or virtual document tabs in a folder write check.
-if (globalThis.customElements?.get('square-commands')) {
-  Object.defineProperty(window, 'squareUnsavedPaths', {
-    value: () => [...drafts.keys()].filter(path => !path.startsWith('writeup:')),
-  })
-  // What a click on Save, or its shortcut, writes: asked for by the bridge (command_bridge.js) as it sees the gesture.
-  Object.defineProperty(window, 'squareFolderText', { value: (key: string) => linkedTexts.get(key)?.() })
-}
-// Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
-window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
-/** A file was deleted: the unsaved edits kept for it go with it. */
-export function dropDraft(path: string) { drafts.delete(path) }
-/** Whether the file has unsaved edits, in a viewer or kept for its reopening. */
-export const hasDraft = (path: string) => drafts.has(path)
 // What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
 // the PDF, a compile that failed, a place that is only estimated), shown once there.
 type SwitchNote = { text: string }
@@ -259,12 +226,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   /** The text on screen now, before React has drawn it. */
   const textNow = useRef(() => draft)
   textNow.current = () => textEditor.current?.text() ?? draft
-  useLayoutEffect(() => {
-    if (!linked) return
-    const text = () => textNow.current()
-    linkedTexts.set(requestedPath, text)
-    return () => { if (linkedTexts.get(requestedPath) === text) linkedTexts.delete(requestedPath) }
-  }, [requestedPath])
+  const following = useRef<(write: Promise<FolderSaved>, sent: string) => Promise<string>>(null!)
+  useLayoutEffect(() => linked ? showLinked(requestedPath, { text: () => textNow.current(), follow: (write, sent) => following.current(write, sent) }) : undefined, [requestedPath])
   const changeOf = (disk: ViewedFile, again = false): LinkedChange => disk.sha256 ? { text: 'This file changed on disk.', disk, again } : { text: disk.note! }
   /** The file on the disk is not the one shown: say so, unless it holds the very text on screen. */
   const meet = (change: LinkedChange | null) => {
@@ -511,7 +474,12 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   /** Save the text on screen in the linked folder. The bridge took it from the user's gesture, which is still under way:
    * nothing may come before saveFolderFile(). */
   const saveLinked = async () => {
-    const sent = textNow.current(), write = saveFolderFile()
+    const sent = textNow.current()
+    return !await following.current(saveFolderFile(), sent)
+  }
+  /** What becomes of a save of this file, asked for here or before a message (saveUnsaved): '' once it is written, or
+   * why it is not. */
+  following.current = async (write, sent) => {
     writes.current++
     setSaving(true); setError('')
     try {
@@ -523,7 +491,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           setFile((now) => now && { ...now, text: got.text, sha256: got.sha256, size: got.size, updated_at: got.modified_at })
           setStale(null); setSaved('Saved')
           window.dispatchEvent(new Event(FOLDER_SAVED))
-          return true
+          return ''
         }
         change = { text: got.note }
       } catch (reason) {
@@ -536,14 +504,14 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       const disk = await readLinkedFile(linked!).then(openable, () => null)
       if (disk?.text === sent) {
         setFile(disk); setStale(null); setError(''); setSaved('Saved')
-        return true
+        return ''
       }
       if (disk && failed) setError(unsaved + failed)
       if (disk && disk.sha256 !== shownFile.current?.sha256) {
         setStale((now) => now?.disk && now.disk.sha256 === disk.sha256 ? now : changeOf(disk, !!now?.disk))
       }
       else if (change) setStale(disk ? null : change)
-      return false
+      return failed || change?.text || 'This file changed on disk.'
     } finally {
       if (!--writes.current) setSaving(false)
     }
@@ -1075,7 +1043,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   return (
     <>
       {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · linked folder ${original?.folderName || ''}` : displayPath(path))} onClose={onClose!} files={linked && filesMenu}
-        meta={<>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}<span className="sr-only" role="status">{state}</span></>}
+        meta={<>{hasFolder() ? <>{state && <><span className="file-view-state-inline">{state}</span> · </>}{meta}</>  // a long path is cut, never the state
+          : <>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}</>}<span className="sr-only" role="status">{state}</span></>}
         tools={<>
           {readOnly}
           {workingFile}

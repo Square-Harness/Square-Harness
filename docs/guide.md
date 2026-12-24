@@ -916,6 +916,27 @@ all files; a result opens the file at its line. Long results continue
 with **More**, and the end of the list says what was left out: ignored
 files, files that are not text, files too large or closed to Square.
 
+**Creating, renaming and the Trash.** In the list of the linked folder, click
+**+** for a new file or folder at the top, or **⋯** on a row for one inside a
+folder, **Rename**, **Move…** (give the new path in the linked folder) and
+**Move to Trash**. Press **Enter** to accept a name and **Escape** to give up.
+Square never replaces what is there, even when only the case or the accents'
+encoding differs, and refuses what it keeps closed, such as `.git` and secret
+files. An open tab and its unsaved text follow a renamed file. Before the Trash,
+your system asks, with the full path, how much a folder holds and which unsaved
+changes would be lost. If the system cannot use its Trash, the item stays where it
+is and Square says so; it is never deleted for good. These actions are yours: they have
+no entry in **Changes**, and the Assistant's edits of that file are never
+applied or undone over them.
+
+**Sending with unsaved changes.** The Assistant reads the files on disk. When
+a file of the folder linked to this conversation has unsaved changes (a **●** on its
+tab and in the list), your message waits with its files, quotes and
+selections. **Save and send** saves these files first; if one cannot be saved,
+nothing is sent and Square names it. **Send anyway** leaves them unsaved, and
+**Not now** goes back to your message. Answers to a question card and replies
+under a passage wait too. A message already queued does not.
+
 **Plans, progress and reviews.** In ordinary Desktop chats, the Assistant
 can show a plan, update a checklist or group review findings on any topic.
 You can ask for a card without linking a folder and refer to its steps

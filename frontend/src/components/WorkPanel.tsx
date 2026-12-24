@@ -2,14 +2,16 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
 import { FILES_WIDTH, filesShown, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, useNotebookExpanded, workPreferences } from '../panels'
-import { closeFile, fileTabKey, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
+import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
-import { FilePanel, hasDraft, InNotebookTab } from '../views/FileView'
+import { hasDraft, movedPath, useUnsavedFiles } from '../fileDrafts'
+import { FilePanel, InNotebookTab } from '../views/FileView'
 import { ResultPanel } from './ResultPanel'
 import { FileIcon, FolderIcon } from './Icons'
 import { researchModeName } from '../outputs'
@@ -90,6 +92,9 @@ function FileName({ name }: { name: string }) {
   return <><span className="work-page-stem">{name.slice(0, dot)}</span><span className="work-page-ext">{name.slice(dot)}</span></>
 }
 
+/** What a file's unsaved text is kept under (fileDrafts.ts). */
+const draftKey = (tabKey: string) => tabKey.startsWith('file:') ? tabKey.slice(5) : tabKey
+
 /** A file's tab: a document icon, the file's name and its ×. */
 function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; tabKey: string; front: boolean; onOpen: () => void; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
   const { proofs, research } = useApp()
@@ -103,9 +108,10 @@ function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; 
     const output = chatOutputs(chat, proofs || [], research || []).find((item) => item.id === path || item.aliases.includes(path))
     return output?.fileName || output?.name || 'Document'
   }, [kind, path, linked, chat, proofs, research])
+  const unsaved = useUnsavedFiles().includes(draftKey(tabKey)) && hasFolder()  // in the desktop app only
   return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}
     onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) onOpen() }}>
-    <span className="work-file-mark" aria-hidden="true">{linked ? <FolderIcon size={15} /> : <FileIcon size={15} />}</span>
+    {unsaved ? <span className="work-file-mark work-file-unsaved" role="img" aria-label="Unsaved changes" title="Unsaved changes">●</span> : <span className="work-file-mark" aria-hidden="true">{linked ? <FolderIcon size={15} /> : <FileIcon size={15} />}</span>}
     <button type="button" role="tab" id={'work-tab-' + tabKey} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
       className="work-page-name" title={linked ? linked + ' · linked folder' : kind === 'file' ? path : name} onKeyDown={onKey}><FileName name={name} /></button>
     <button type="button" className="work-page-close" aria-label={`Close the ${name} tab`} title={`Close the ${name} tab`} onClick={onClose}>
@@ -163,7 +169,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     let next = [...pages, frontKey]
     // Past the limit, the tabs longest out of the front close; never the one in front, never a file with unsaved
     // changes (the limit gives way rather than lose text or ask).
-    const spare = next.filter((key) => key !== frontKey && !hasDraft(key.startsWith('file:') ? key.slice(5) : key))
+    const spare = next.filter((key) => key !== frontKey && !hasDraft(draftKey(key)))
       .sort((a, b) => (leftFront.current.get(a) ?? 0) - (leftFront.current.get(b) ?? 0))
     const gone = new Set(spare.slice(0, Math.max(0, next.length - MAX_NOTEBOOK_TABS)))
     if (gone.size) {
@@ -274,14 +280,18 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     rememberNotebookPages(chat.id, next)
     setKept(kept.filter((item) => item !== key))
     targets.current.delete(key)
-    if (key === frontKey && tree && (!next.length || selection?.tab === 'files')) {
+    if (key === frontKey) leaveFront(next)
+  }
+  /** The tab in front closed; these stay. `gone`: its file was deleted, perhaps from the explorer, which stays too. */
+  const leaveFront = (next: string[], gone = false) => {
+    if (tree && (gone || !next.length || selection?.tab === 'files')) {
       // Beside the folder's files, the tab last in front comes back; with none left, the files take the whole notebook.
       const last = [...next].sort((a, b) => (leftFront.current.get(b) ?? 0) - (leftFront.current.get(a) ?? 0))[0]
       if (last) openTab(last)
       else openWorkPanel('files')
     }
-    else if (key === fileKey) closeFile()  // back to the tab that was in front before the file
-    else if (key === frontKey) openWorkPanel('contents')
+    else if (frontKey === fileKey) closeFile()  // back to the tab that was in front before the file
+    else openWorkPanel('contents')
   }
   // A deleted file's or proof's tab closes with it, in front or not, even with the notebook closed (a file's changes
   // went with it).
@@ -294,10 +304,33 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       rememberNotebookPages(chat.id, next)
       setKept(kept.filter((key) => !gone.has(key)))
       for (const key of gone) targets.current.delete(key)
-      if (frontKey && gone.has(frontKey)) { if (frontKey === fileKey) closeFile(); else openWorkPanel('contents') }
+      if (frontKey && gone.has(frontKey)) leaveFront(next, true)
+    }
+    // A renamed file or folder of the linked folder: its tabs keep their place and show the same text.
+    const moved = (event: Event) => {
+      const { folder, from, to } = (event as CustomEvent<TabsMoved>).detail, prefix = linkedKey(folder, '')
+      const follow = (key: string) => {
+        const path = key.startsWith(prefix) ? movedPath(key.slice(prefix.length), from, to) : undefined
+        return path === undefined ? key : linkedKey(folder, path)
+      }
+      if (!shownPages.some((key) => follow(key) !== key)) return
+      const next = [...new Set(shownPages.map(follow))], target = fileKey ? targets.current.get(fileKey) : undefined
+      targets.current = new Map([...targets.current].map(([key, value]) => {
+        const path = typeof value === 'object' && follow(key) !== key ? movedPath(value.path, from, to) : undefined
+        return [follow(key), path !== undefined ? { ...value as ViewerTarget, path } : value]
+      }))
+      leftFront.current = new Map([...leftFront.current].map(([key, value]) => [follow(key), value]))
+      // The address and the tabs change in one drawing: neither is ever seen with the old name of the other.
+      flushSync(() => {
+        setPages(next)
+        rememberNotebookPages(chat.id, next)
+        setKept((items) => [...new Set(items.map(follow))])
+        if (fileKey && follow(fileKey) !== fileKey && typeof target === 'object') openViewer(targets.current.get(follow(fileKey)) as ViewerTarget, { replace: true, keep: true })
+      })
     }
     window.addEventListener(TABS_GONE, deleted)
-    return () => window.removeEventListener(TABS_GONE, deleted)
+    window.addEventListener(TABS_MOVED, moved)
+    return () => { window.removeEventListener(TABS_GONE, deleted); window.removeEventListener(TABS_MOVED, moved) }
   })
   const expanded = useNotebookExpanded()
   const closeNotebook = () => {

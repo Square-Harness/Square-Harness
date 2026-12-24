@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""What the page itself may do in the linked folder: read it, and save the text the user typed in one of its files.
+"""What the page itself may do in the linked folder: read it, save the text the user typed in one of its files, and
+create, rename or send to the trash one file or folder.
 
-The page asks for a reading through `squareFolder` in command_bridge.js, which signs these verbs and no other. A save
-needs a real click or key of the user, which `squareFolderSave` turns into one signed request (Journal.save). The same
+The page asks for a reading through `squareFolder` in command_bridge.js, which signs these verbs and no other. The rest
+needs a real click or key of the user, which `squareFolderSave` and `squareFolderAct` turn into signed requests. Nothing
+is deleted here: the native part asks the user, then moves the item to the system trash (trash.rs). The same
 exclusions as everywhere apply (square_files.py). A file that stays closed is an answer that says why, not a failure.
 """
 from base64 import b64encode
@@ -30,6 +32,7 @@ from square_journal import Changed
 
 
 VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts'))
+ACTS = frozenset(('save', 'create', 'rename', 'trash'))
 
 # Neither is a limit on what can be found: an answer that stops at one of them carries `next_cursor`.
 PAGE = 200  # results sent at once
@@ -186,6 +189,26 @@ class Folder:
             return {'path': path, 'sha256': _sha(data), 'size': len(data),
                     'modified_at': _date(journal.snapshot(path)['modified'])}
         return {'path': path, 'sha256': _sha(data), 'size': len(data), 'modified_at': _date(time_ns())}
+
+    def create(self, request, journal):
+        path, kind = _text(request, 'path'), request.get('kind')
+        if kind not in ('file', 'tree'):
+            raise FilesError('invalid')
+        self._do('created', journal.create, path, kind == 'tree')
+        return {'path': path, 'kind': kind}
+
+    def rename(self, request, journal):
+        path, to = _text(request, 'path'), _text(request, 'to')
+        return {'path': path, 'to': to, 'kind': 'tree' if self._do('renamed', journal.rename, path, to) == 'directory' else 'file'}
+
+    @staticmethod
+    def _do(what, act, *args):
+        try:
+            return act(*args)
+        except FilesError as error:
+            raise ValueError(_WHY.get(error.code) or str(error)) from None
+        except OSError as error:
+            raise ValueError(f'It was not {what}: {error.strerror or error}.') from None
 
     def _raw(self, journal, request):
         path = _text(request, 'path')

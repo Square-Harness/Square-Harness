@@ -67,6 +67,13 @@
   // iterator, which the page can replace.
   const page = '' + nonce(new bytes(16))
   let asked = 0
+  const linkedEpoch = async () => {
+    const state = await invoke('command_list')
+    if (state?.linked && !state.disconnected) return state.epoch
+    const error = Error('Link a folder to this conversation first.')
+    error.unlinked = !!state && !state.linked
+    throw error
+  }
   Object.defineProperty(window, 'squareFolder', {value:async question => {
     const { verb, folder, directory, path, text, match_case, cursor } = question
     if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare' &&
@@ -79,10 +86,9 @@
     const request = { __proto__:null, verb, folder, directory, path, text, match_case, cursor,
       panel:true, page, order:++asked }
     const chat = currentChat()
-    const state = await invoke('command_list')
-    if (!state?.linked || state.disconnected) throw Error('Link a folder to this conversation first.')
+    const epoch = await linkedEpoch()
     if (currentChat() !== chat) throw Error('Return to the original conversation.')
-    const answer = await invoke('command_changes', { epoch:state.epoch, request })
+    const answer = await invoke('command_changes', { epoch, request })
     // The answer took time. The conversation shown may have changed since.
     if (currentChat() !== chat) throw Error('Return to the original conversation.')
     return answer
@@ -92,85 +98,174 @@
   // typed in the text of the file. What to write is taken here, before the page hears of the event, and never from the
   // call that follows: a script cannot save by itself, nor give another file or another text to a gesture. The page
   // draws the button and holds the text, so what it shows before the gesture is what is signed.
+  // One click can save several files (data-square-saves, "Save and send"): all of them are taken at the click.
+  // Creating, renaming and the trash follow the same rule (data-square-act), and never take more than one item.
   // Read events and elements with the browser's own functions, which the page cannot replace afterwards.
   const own = (type, name) => Function.call.bind(Object.getOwnPropertyDescriptor(type.prototype, name).get)
   const targetOf = own(Event, 'target'), keyOf = own(KeyboardEvent, 'key'), composing = own(KeyboardEvent, 'isComposing')
-  const meta = own(KeyboardEvent, 'metaKey'), ctrl = own(KeyboardEvent, 'ctrlKey')
+  const meta = own(KeyboardEvent, 'metaKey'), ctrl = own(KeyboardEvent, 'ctrlKey'), valueOf = own(HTMLInputElement, 'value')
   const modifier = Function.call.bind(KeyboardEvent.prototype.getModifierState)
   const closest = Function.call.bind(Element.prototype.closest), attribute = Function.call.bind(Element.prototype.getAttribute)
-  const later = window.setTimeout.bind(window)
+  const later = window.setTimeout.bind(window), Pending = Promise
   const under = (event, selector) => {
     const target = targetOf(event)
     return target instanceof Element ? closest(target, selector) : null
   }
-  const saveButton = 'button[data-square-save]'
-  let saveGesture, pressed, writing
+  const gestureButton = 'button[data-square-save],button[data-square-saves],button[data-square-act]', nameField = 'input[data-square-name]'
+  let taken, naming, pressed, writing, keyHeld, keyFreed
+  /** What the gesture under way allows, once, until the event ends. */
+  const take = what => {
+    taken = what
+    if (what) later(() => { if (taken === what) taken = undefined }, 0)
+  }
+  const placeOf = name => {
+    const parts = typeof name === 'string' ? execute(/^folder:([^:]+):([^]*)$/, name) : null, chat = currentChat()
+    return parts && chat ? { __proto__:null, chat, folder:parts[1], path:parts[2] } : null
+  }
+  const textOf = (name, sha256) => {
+    const place = placeOf(name), text = place?.path && sha256 && typeof sha256 === 'string' ? window.squareFolderText?.(name) : null
+    return typeof text === 'string' ? { ...place, __proto__:null, sha256, text } : null
+  }
   const captureSave = element => {
-    saveGesture = undefined
-    const name = element && attribute(element, 'data-square-save'), sha256 = element && attribute(element, 'data-square-sha')
-    const parts = name && execute(/^folder:([^:]+):([^]+)$/, name), chat = currentChat()
-    if (!parts || !sha256 || !chat) return
-    const text = window.squareFolderText?.(name)
-    if (typeof text !== 'string') return
-    const active = { __proto__:null, chat, folder:parts[1], path:parts[2], sha256, text }
-    saveGesture = active
-    later(() => { if (saveGesture === active) saveGesture = undefined }, 0)
+    const file = element && textOf(attribute(element, 'data-square-save'), attribute(element, 'data-square-sha'))
+    if (file) take({ __proto__:null, save:file })
+  }
+  const captureSaves = button => {
+    const files = { __proto__:null, length:0 }
+    try {
+      const list = parse(attribute(button, 'data-square-saves'))
+      for (let i = 0; i < list.length; i++) {
+        const file = textOf(list[i][0], list[i][1])
+        if (!file) return  // all of them, or none
+        files[files.length++] = file
+      }
+    } catch { return }
+    if (files.length) take({ __proto__:null, saves:files })
+  }
+  // The trash takes what its button names: the native part then asks the user, with the real path. A new name is typed:
+  // the button says what it is for, and only Enter in the field that follows gives it. Anything done elsewhere ends it.
+  const captureAct = button => {
+    const act = attribute(button, 'data-square-act'), place = placeOf(attribute(button, 'data-square-at'))
+    if (!place) return
+    if (act === 'trash') { if (place.path) take({ __proto__:null, act:{ ...place, __proto__:null, verb:'trash' } }) }
+    else if (act === 'create_file' || act === 'create_folder' || (act === 'rename' || act === 'move') && place.path) naming = { ...place, __proto__:null, act }
+  }
+  const captureName = field => {
+    const { chat, folder, path, act } = naming, name = valueOf(field)
+    const active = { __proto__:null, chat, folder, path, verb:act === 'rename' || act === 'move' ? 'rename' : 'create' }
+    if (act === 'move') active.to = name
+    else if (execute(/\//, name)) active.refused = 'A name cannot contain “/”.'
+    else if (act === 'rename') active.to = execute(/^(?:[^]*\/)?/, path)[0] + name
+    else {
+      active.path = path ? path + '/' + name : name
+      active.kind = act === 'create_folder' ? 'tree' : 'file'
+    }
+    take({ __proto__:null, act:active })
   }
   // A label, or Enter in a form, passes a trusted click on to a button. The button must be what was pressed itself.
   // Nothing was pressed when an accessibility tool clicks.
   const press = event => {
     if (!event.isTrusted) return
-    saveGesture = undefined  // the browser may answer another key before the timer that ends a gesture
-    pressed = { button:under(event, saveButton) }
+    taken = undefined  // the browser may answer another key before the timer that ends a gesture
+    if (!under(event, nameField)) naming = undefined
+    pressed = { button:under(event, gestureButton) }
   }
   const release = event => {
     const last = pressed
     if (event.isTrusted) later(() => { if (pressed === last) pressed = undefined }, 0)
   }
+  const freed = event => {
+    if (!event.isTrusted) return
+    keyHeld = false
+    keyFreed?.()
+  }
   window.addEventListener('pointerdown', press, true)
   window.addEventListener('keyup', release, true)
+  window.addEventListener('keyup', freed, true)
+  window.addEventListener('blur', freed)
   window.addEventListener('click', event => {
     if (!event.isTrusted) return
-    const button = under(event, saveButton)
+    const button = under(event, gestureButton)
     release(event)
-    if (button && !(pressed && pressed.button !== button)) captureSave(button)
+    if (!button || pressed && pressed.button !== button) return
+    taken = undefined
+    if (attribute(button, 'data-square-act')) captureAct(button)
+    else if (attribute(button, 'data-square-saves')) captureSaves(button)
+    else captureSave(button)
   }, true)
   window.addEventListener('keydown', event => {
     if (!event.isTrusted) return
     press(event)
-    const name = keyOf(event)
-    if (composing(event) || name === 'Meta' || name === 'Control' || name === 'Shift' || name === 'Alt' || modifier(event, 'AltGraph') ||
+    keyHeld = true
+    const name = keyOf(event), field = under(event, nameField)
+    if (composing(event)) return
+    if (field) {
+      if (name === 'Escape') naming = undefined
+      else if (name === 'Enter' && naming) captureName(field)
+      return
+    }
+    if (name === 'Meta' || name === 'Control' || name === 'Shift' || name === 'Alt' || modifier(event, 'AltGraph') ||
         !meta(event) && !ctrl(event) && !execute(/^F\d+$/, name)) return
     captureSave(under(event, '.file-view[data-square-save]'))
   }, true)
-  Object.defineProperty(window, 'squareFolderSave', {value:async () => {
-    const active = saveGesture
-    saveGesture = undefined
-    if (!active) throw Error('Click in the text of the file, then save it again.')
-    // One write at a time. The text of a gesture made during a write replaces what that write leaves, and nothing else.
+  /** Sign one request for the folder of a gesture, in the conversation where it was made. */
+  const send = async (chat, request) => {
+    if (currentChat() !== chat) throw Error('Return to the original conversation.')
+    const epoch = await linkedEpoch()
+    if (currentChat() !== chat) throw Error('Return to the original conversation.')
+    return { epoch, answer:await invoke('command_changes', { epoch, request:{ ...request, __proto__:null, panel:true, page, order:++asked } }) }
+  }
+  // One write at a time. The text of a gesture made during a write replaces what that write leaves, and nothing else.
+  const write = active => {
     const before = writing, turn = { __proto__:null, folder:active.folder, path:active.path, from:active.sha256, base:active.sha256 }
-    const write = async () => {
+    const run = async () => {
       if (before) {
         try { await before.done } catch { /* told to whoever asked for it */ }
         if (before.sha256 && before.folder === active.folder && before.path === active.path &&
             (before.from === turn.from || before.base === turn.from)) turn.base = before.sha256
       }
-      if (currentChat() !== active.chat) throw Error('Return to the original conversation.')
-      const state = await invoke('command_list')
-      if (!state?.linked || state.disconnected) throw Error('Link a folder to this conversation first.')
-      if (currentChat() !== active.chat) throw Error('Return to the original conversation.')
-      const answer = await invoke('command_changes', { epoch:state.epoch, request:{ __proto__:null, verb:'save',
-        folder:active.folder, path:active.path, sha256:turn.base, text:active.text, panel:true, page, order:++asked } })
+      const { answer } = await send(active.chat, { __proto__:null, verb:'save',
+        folder:active.folder, path:active.path, sha256:turn.base, text:active.text })
       if (typeof answer.sha256 === 'string') turn.sha256 = answer.sha256
       return { ...answer, text:active.text }
     }
     writing = turn
-    turn.done = write()
-    try {
-      return await turn.done
-    } finally {
-      if (writing === turn) writing = undefined
+    turn.done = (async () => {
+      try { return await run() } finally { if (writing === turn) writing = undefined }
+    })()
+    return turn.done
+  }
+  Object.defineProperty(window, 'squareFolderSave', {value:async () => {
+    const active = taken?.save
+    taken = undefined
+    if (!active) throw Error('Click in the text of the file, then save it again.')
+    return write(active)
+  }})
+  /** One promise per file, in the order of the button. */
+  Object.defineProperty(window, 'squareFolderSaveAll', {value:() => {
+    const files = taken?.saves
+    taken = undefined
+    if (!files) throw Error('Click Save and send again.')
+    const done = { __proto__:null, length:files.length }
+    for (let i = 0; i < files.length; i++) done[i] = write(files[i])
+    return done
+  }})
+  Object.defineProperty(window, 'squareFolderAct', {value:async () => {
+    const active = taken?.act
+    taken = undefined
+    if (!active) throw Error('Choose this again in the list of files.')
+    const { chat, refused, ...request } = active, from = naming
+    if (refused) throw Error(refused)
+    if (request.verb !== 'trash') {
+      const { answer } = await send(chat, request)
+      if (naming === from) naming = undefined  // done: Enter does nothing more
+      return answer
     }
+    // A key still held down must not answer the question about to open.
+    if (keyHeld) await new Pending(resolve => { keyFreed = resolve })
+    const { epoch, answer } = await send(chat, request)
+    const outcome = await invoke('command_trash', { epoch, id:answer.asked })
+    return { ...answer, moved:outcome?.moved === true }
   }})
 
   // Only the final Send on a question card can submit its complete answer.

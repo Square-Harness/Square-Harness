@@ -294,6 +294,7 @@
 .file-tab .notebook-header-mark { display: none; }
 .file-tab .file-panel-head h2 { font: 600 14px/20px var(--font-ui); }
 .file-tab .notebook-head-status { margin-top: 0; font: var(--small); }
+.work-file-mark.work-file-unsaved { color: var(--text); font-size: 12px; line-height: 1; }
 .work-file-mark { flex: none; display: grid; place-items: center; width: 18px; height: 18px; color: var(--text-2); }
 
 /* A skill's tab opens on its figures: the status line and working time, attempts in squares, tokens and time as bars,

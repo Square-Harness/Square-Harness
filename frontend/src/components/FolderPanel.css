@@ -9,7 +9,7 @@
 /* The button takes room from the tabs: the one in front may use more of what is left, so its name stays whole. */
 .work-panel-bar:has(.work-files-toggle) .work-page-tab-on { max-width: min(260px, 80%); }
 
-.explorer-panel { display: flex; flex-direction: column; min-height: 0; background: var(--paper-2); font: var(--ui); color: var(--text); }
+.explorer-panel { position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--paper-2); font: var(--ui); color: var(--text); }
 .explorer-panel[hidden] { display: none; }
 .explorer-panel-column { flex: none; width: 216px; box-sizing: border-box; border-right: 1px solid var(--line); } /* FILES_WIDTH (panels.ts) */
 /* Over the tabs, which keep their size: an editor behind stays where it was. */
@@ -27,6 +27,8 @@
 .explorer-find input { flex: 1; min-width: 0; height: 30px; padding: 0 26px 0 9px; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); color: var(--text); font: var(--small); }
 .explorer-find input::placeholder { color: var(--text-3); opacity: 1; }
 .explorer-find .icon-btn { width: 22px; height: 22px; min-height: 0; margin-left: -28px; }
+.explorer-find .explorer-plus { order: 1; flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--r-control); background: none; color: var(--text-2); cursor: pointer; }
+.explorer-find .explorer-plus:hover, .explorer-find .explorer-plus[aria-expanded=true] { background: var(--hover); color: var(--text); }
 .explorer-exact { flex: none; height: 28px; padding: 0 7px; border: 0; border-radius: var(--r-control); background: none; color: var(--text-2); font: var(--small); font-weight: 600; cursor: pointer; }
 .explorer-exact:hover { background: var(--hover); }
 .explorer-exact[aria-pressed=true] { background: var(--ink-soft); color: var(--ink); }
@@ -51,6 +53,20 @@
 .explorer-row em { flex: none; font-style: normal; font-weight: 700; color: var(--ochre); }
 .explorer-row em.explorer-mark-new { color: var(--green-text); }
 .explorer-row em.explorer-mark-conflicted { color: var(--red); }
+.explorer-row em.explorer-unsaved { color: var(--text); font-size: 12px; }
+/* The menu of an item, over the end of its row. */
+.explorer-item { position: relative; }
+.explorer-dots { position: absolute; right: 6px; top: 50%; translate: 0 -50%; display: grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: var(--paper-3); color: var(--text-2); cursor: pointer; opacity: 0; }
+.explorer-item:hover > .explorer-dots, .explorer-item-open > .explorer-dots, .explorer-dots:focus-visible { opacity: 1; }
+.explorer-item-open > .explorer-row { background: var(--hover); }
+.explorer-menu { position: absolute; z-index: 5; width: 180px; max-width: calc(100% - 8px); box-sizing: border-box; padding: 4px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--sheet); box-shadow: var(--shadow-lg); }
+.explorer-menu button { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: var(--ui); text-align: left; cursor: pointer; }
+.explorer-menu button:hover, .explorer-menu button:focus { background: var(--hover); outline: none; }
+.explorer-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.explorer-naming { padding: 4px 10px 2px calc(24px + min(var(--depth) * 14px, 40%)); }
+.explorer-naming input { width: 100%; box-sizing: border-box; height: 26px; padding: 0 7px; border: 1px solid var(--ink); border-radius: 5px; background: var(--sheet); color: var(--text); font: var(--ui); }
+.explorer-naming p { margin: 4px 0; font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
+.explorer-naming .explorer-refused, .explorer-refused { color: var(--red); }
 .explorer-note { margin: 6px 12px; font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
 [role=tree] > .explorer-note { padding-inline-start: calc(12px + min(var(--depth) * 14px, 40%)); }
 .explorer-note ul { margin: 4px 0 0; padding-left: 16px; }

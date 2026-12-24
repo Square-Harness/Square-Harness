@@ -4,14 +4,18 @@
 // The files of the folder linked to the conversation, in its notebook (WorkPanel): the tree, a file by its name, and
 // text in every file. Desktop app only: WorkPanel draws it when hasFolder() (folder.ts), which is false on the web.
 // One panel in three forms (beside the open file, over the whole notebook, or as a menu), so that what is unfolded and
-// what is searched stay when the form changes. It reads names one folder at a time, and writes nothing.
+// what is searched stay when the form changes. It reads names one folder at a time. Its menus create, rename and send to
+// the trash (FolderActions.tsx).
 
 import { createContext, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { FOLDER_SAVED, folderChanges, folderNames, folderText, listFolder, type FolderChanges, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState } from '../folder'
-import { openViewer, parse, type LineRange, type ViewerTarget } from '../router'
+import { FOLDER_SAVED, folderAct, folderChanges, folderNames, folderText, listFolder, type FolderChanges, type FolderListing, type FolderMatch, type FolderName, type FolderPage, type FolderState } from '../folder'
+import { dropTrashed, hasDraft, linkedPath, moveDrafts, movedPath, textsIn, useUnsavedFiles } from '../fileDrafts'
+import { notebookPages } from '../panels'
+import { closeGoneTabs, linkedKey, moveTabs, openViewer, parse, type LineRange, type ViewerTarget } from '../router'
 import { keysShown, useShortcuts } from '../shortcuts'
 import { useTick } from '../store'
-import { ChevronIcon, CloseIcon, FileIcon, FolderIcon, SearchIcon } from './Icons'
+import { ItemMenu, NameField, type FolderAct } from './FolderActions'
+import { ChevronIcon, CloseIcon, FileIcon, FolderIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons'
 import './FolderPanel.css'
 
 /** Whether the open file's name opens the files as a menu, and what does it (ViewerHead). */
@@ -41,18 +45,23 @@ const leftOut = (kinds: string[]) => kinds.flatMap((kind) => LEFT_OUT[kind] ?? [
 type RowProps = {
   id: string; name: string; title: string; folder?: boolean; open?: boolean; depth?: number; where?: string
   ignored?: boolean; state?: FolderState; on: boolean; reached: boolean; act: (id: string) => void
+  unsaved?: boolean; more?: (id: string, button: HTMLElement) => void; menu?: boolean
 }
-const Row = memo(function Row({ id, name, title, folder, open, depth, where, ignored, state, on, reached, act }: RowProps) {
+const Row = memo(function Row({ id, name, title, folder, open, depth, where, ignored, state, on, reached, act, unsaved, more, menu }: RowProps) {
   const mark = state && MARKS[state], tree = depth !== undefined
-  return <button type="button" data-row={id} tabIndex={reached ? 0 : -1} title={title} onClick={() => act(id)}
+  const row = <button type="button" data-row={id} tabIndex={reached ? 0 : -1} title={title} onClick={() => act(id)}
     className={'explorer-row' + (ignored ? ' explorer-row-ignored' : '') + (on ? ' explorer-row-on' : '')} style={{ '--depth': depth ?? 0 } as CSSProperties}
     {...tree ? { role: 'treeitem', 'aria-level': depth + 1, 'aria-selected': on, 'aria-expanded': folder ? !!open : undefined } : { 'aria-current': on || undefined }}>
     {tree && <span className={'explorer-row-fold' + (open ? ' explorer-row-open' : '')}>{folder && <ChevronIcon size={11} />}</span>}
     {folder ? <FolderIcon size={15} /> : <FileIcon size={15} />}
     <span className="explorer-row-name">{name}{where && <small> {where}</small>}</span>
     {ignored && <span className="sr-only">, ignored by Git</span>}
-    {mark && <><em className={'explorer-mark-' + state} title={mark[1]} aria-hidden="true">{mark[0]}</em><span className="sr-only">, {mark[1]}</span></>}
+    {unsaved ? <><em className="explorer-unsaved" title="Unsaved changes" aria-hidden="true">●</em><span className="sr-only">, unsaved changes</span></>
+      : mark && <><em className={'explorer-mark-' + state} title={mark[1]} aria-hidden="true">{mark[0]}</em><span className="sr-only">, {mark[1]}</span></>}
   </button>
+  return !more ? row : <div role="none" className={'explorer-item' + (menu ? ' explorer-item-open' : '')} onContextMenu={(event) => { event.preventDefault(); more(id, event.currentTarget.querySelector<HTMLElement>('.explorer-dots')!) }}>
+    {row}<button type="button" className="explorer-dots" tabIndex={reached ? 0 : -1} aria-label={'More for ' + name} title="More" aria-haspopup="menu" aria-expanded={!!menu}
+      onClick={(event) => more(id, event.currentTarget)}><MoreIcon size={15} /></button></div>
 })
 
 type Found<T> = FolderPage<T> & { text: string; exact: boolean }
@@ -262,19 +271,92 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
     if (!next.delete(directory)) { next.add(directory); void loadLevel(directory, folder) }
     setOpen(next)
   }
+  // Creating, renaming, the trash. `id` is a row's: a folder's ends with '/', and '' is the linked folder.
+  const [menu, setMenu] = useState<{ id: string; from: HTMLElement } | null>(null)
+  const [naming, setNaming] = useState<{ act: FolderAct; id: string; error: string; busy: boolean } | null>(null)
+  const [outcome, setOutcome] = useState<{ text: string; failed?: boolean } | null>(null)
+  const openMore = useRef<(id: string, from: HTMLElement) => void>(() => {})
+  openMore.current = (id, from) => { setNaming(null); setOutcome(null); setMenu(menu?.from === from ? null : { id, from }) }
+  const more = useCallback((id: string, from: HTMLElement) => openMore.current(id, from), [])
+  const focusRow = (id: string) => requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`)?.focus())
+  const plain = (id: string) => id.replace(/\/$/, '')
+  /** What went wrong. Without an answer, only the list can tell. */
+  const failure = (reason: unknown) => reason instanceof TypeError ? 'Square could not tell whether this was done. The list shows the folder as it is.' : (reason as Error).message
+  const again = () => window.dispatchEvent(new Event(FOLDER_SAVED))  // this list, and the open files, are read again
+  const chosen = (act: FolderAct) => {
+    const { id } = menu!
+    if (act === 'trash') { setMenu(null); void trash(plain(id)); return }
+    setMenu(null); setNaming({ act, id, error: '', busy: false })
+    if (act.startsWith('create') && id && !open.has(plain(id))) press.current(id)  // unfolded, to show the new item
+  }
+  /** Enter in the field: the bridge has just taken the name from it. Nothing may come before folderAct(). */
+  const named = async () => {
+    const doing = folderAct(), { act, id } = naming!, path = plain(id)
+    setNaming({ act, id, error: '', busy: true })
+    try {
+      const got = await doing, to = got.to ?? got.path
+      if (got.to !== undefined && got.to !== path) {  // even if this list has closed since
+        moveDrafts(got.folder, path, got.to)
+        const follow = (at: string) => movedPath(at, path, got.to!) ?? at
+        now.current.open = new Set([...now.current.open].map(follow))
+        setOpen(now.current.open)
+        moveTabs({ folder: got.folder, from: path, to: got.to })
+      }
+      if (!now.current.alive) { again(); return }
+      setNaming(null)
+      again()
+      setReached(to + (got.kind === 'tree' ? '/' : ''))
+      if (act === 'create_file') openFile(to, got.folder, undefined, true)
+      else focusRow(to + (got.kind === 'tree' ? '/' : ''))
+    } catch (reason) {
+      if (!now.current.alive) return
+      if (reason instanceof TypeError) { setNaming(null); setOutcome({ text: failure(reason), failed: true }); again() }
+      else setNaming({ act, id, error: failure(reason), busy: false })
+    }
+  }
+  /** A file gone from the disk can still have unsaved text here: another item does not take its name, and its text. */
+  const occupied = (typed: string) => {
+    const { act, id } = naming!, path = plain(id)
+    if (act !== 'rename' && act !== 'move') return false
+    const to = act === 'move' ? typed : path.slice(0, path.lastIndexOf('/') + 1) + typed
+    const kept = [...textsIn(linkedNow!, to).keys()].map(linkedPath).find((at) => movedPath(at, path, path) === undefined)
+    if (kept) setNaming({ act, id, error: `“${kept}” is no longer in the folder, but has unsaved changes here. Close its tab first.`, busy: false })
+    return !!kept
+  }
+  /** The native part asks the user, with the real path, then moves the item to the system trash. */
+  const trash = async (path: string) => {
+    const doing = folderAct(), folder = linkedNow!, before = textsIn(folder, path)
+    try {
+      const got = await doing
+      if (!got.moved) return
+      dropTrashed(got.drafts ?? [], before)
+      const prefix = linkedKey(folder, '')
+      closeGoneTabs(notebookPages(chat).filter((key) => key.startsWith(prefix) && movedPath(linkedPath(key), path, path) !== undefined && !hasDraft(key)))
+      setOutcome({ text: `“${nameOf(path)}” is in the Trash.` })
+    } catch (reason) { setOutcome({ text: failure(reason), failed: true }) }
+    again()
+  }
+  const field = (depth: number, value: string) => <NameField key="naming" act={naming!.act} value={value} error={naming!.error} busy={naming!.busy} depth={depth}
+    onEnter={(typed) => { if (typed === value) setNaming(null); else if (!occupied(typed)) void named() }}
+    onCancel={(focus) => { setNaming(null); if (focus) { if (naming!.id) focusRow(naming!.id); else input.current?.focus() } }} />
+  const creating = naming?.act.startsWith('create') ? plain(naming.id) : null
+  const unsaved = useUnsavedFiles()
   const omitted = new Set<string>()
   const walk = (directory: string, depth: number) => {
     const level = levels.get(directory), say = (what: string) => tree.push(<p key={directory + '/?'} className="explorer-note" style={{ '--depth': depth } as CSSProperties}>{what}</p>)
     if (!level) { say('Loading…'); return }
     if (level.note) { say(level.note); return }
+    if (creating === directory) tree.push(field(depth, ''))
     for (const kind of level.omitted) omitted.add(kind)
     if (!level.entries.length) say('This folder is empty.')
     const sorted = [...level.entries].sort((a, b) => Number(b.kind === 'tree') - Number(a.kind === 'tree') || names.compare(a.path, b.path))
     for (const { path, kind, ignored } of sorted) {
       const folder = kind === 'tree', id = folder ? path + '/' : path, unfolded = folder && open.has(path)
+      if (naming?.id === id && creating === null) { tree.push(field(depth, naming.act === 'move' ? path : nameOf(path))); continue }
       rows.push(id)
       tree.push(<Row key={id} id={id} name={nameOf(path)} title={path} folder={folder} open={unfolded} depth={depth} state={states.get(id)}
-        ignored={ignored || states.get(id) === 'ignored'} on={path === frontPath && !folder} reached={id === reached} act={act} />)
+        ignored={ignored || states.get(id) === 'ignored'} on={path === frontPath && !folder} reached={id === reached} act={act}
+        unsaved={!folder && unsaved.includes(linkedKey(level.folder, path))} more={more} menu={menu?.id === id} />)
       if (unfolded) walk(path, depth + 1)
     }
   }
@@ -287,6 +369,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
   })
   const reach = (event: FocusEvent) => { const row = (event.target as HTMLElement).dataset.row; if (row !== undefined) setReached(row) }
   const keys = (event: KeyboardEvent) => {
+    if ((event.target as Element).closest('.explorer-naming, .explorer-menu')) return
     if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
     const all = [...list.current?.querySelectorAll<HTMLElement>('[data-row]') ?? []], here = all.indexOf(document.activeElement as HTMLElement)
     const field = event.target === input.current, id = all[here]?.dataset.row ?? ''
@@ -343,11 +426,17 @@ export function FolderPanel({ chat, form, asked, at, front, onClose }: {
       <button type="button" aria-pressed={tab === 'text'} className="explorer-loupe" aria-label="Search in all files" title={'Search in all files' + hint(shortcuts.searchFiles)} onClick={() => choose('text')}><SearchIcon size={16} /></button>
     </div>
     <div className="explorer-find" role="search">
+      {/* First here, last on screen: Tab goes from the field to the list. */}
+      {tab === 'names' && !byName && !error && linkedNow && <button type="button" className="explorer-plus" aria-label="New file or folder" title="New file or folder" aria-haspopup="menu" aria-expanded={menu?.id === ''}
+        onClick={(event) => more('', event.currentTarget)}><PlusIcon size={16} /></button>}
       <input ref={input} type="text" value={value} spellCheck={false} autoComplete="off" autoCapitalize="off" aria-label={label} title={label + hint(tab === 'names' ? shortcuts.openFile : shortcuts.searchFiles)}
         placeholder={tab === 'names' && shortcuts.openFile ? `${label}  ${keysShown(shortcuts.openFile)}` : label} onChange={(event) => change(event.target.value)} />
       {value && <button type="button" className="icon-btn" aria-label="Clear" title="Clear" onClick={() => { change(''); input.current?.focus() }}><CloseIcon size={13} /></button>}
       {tab === 'text' && <button type="button" className="explorer-exact" aria-pressed={exact} aria-label="Match case" title="Match case" onClick={() => setExact(!exact)}>Aa</button>}
     </div>
+    {menu && linkedNow && <ItemMenu key={menu.id} folder={linkedNow} path={plain(menu.id)} tree={!menu.id || menu.id.endsWith('/')} from={menu.from} onAct={chosen}
+      onClose={(focus) => { setMenu(null); if (focus) menu.from.focus() }} />}
+    {outcome && <p className={'explorer-note' + (outcome.failed ? ' explorer-refused' : '')} role={outcome.failed ? 'alert' : 'status'}>{outcome.text}</p>}
     {moved && <p className="explorer-note" role="status">{moved}</p>}
     <p className="explorer-count" role="status">{said}</p>
     <div ref={list} className={'explorer-list' + (active.busy && !active.found?.next ? ' explorer-list-old' : '')} onFocus={reach}>

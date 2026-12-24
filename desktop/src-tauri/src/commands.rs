@@ -1112,7 +1112,7 @@ impl Commands {
         }
         if matches!(
             req.action.as_str(),
-            "change_scope" | "change_event" | "change_card"
+            "change_scope" | "change_event" | "change_card" | "change_trash"
         ) {
             return self.change_request(req);
         }

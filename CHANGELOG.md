@@ -52,6 +52,11 @@
   button of the notebook lists its files, with a mark on those changed or
   new since the last commit. **⌘P** finds a file by name and **⇧⌘F**
   searches the text of all files (Ctrl on Windows and Linux).
+- In Square Desktop, create, rename, move or send to the Trash a file or folder of
+  the linked folder, from the **+** and **⋯** of its list. Nothing is replaced,
+  and Square asks before the Trash, naming the unsaved changes that would go.
+- In Square Desktop, a message waits when files of the linked folder have unsaved
+  changes: **Save and send**, **Send anyway** or **Not now**. A dot marks those files.
 - Change the keys for finding in a file, saving and searching conversations
   in **Personalization** → **Shortcuts**. Saving a file again while a save
   is still under way now saves your latest text.

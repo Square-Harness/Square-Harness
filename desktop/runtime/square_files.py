@@ -6,6 +6,7 @@
 from contextlib import ExitStack, contextmanager
 import os
 import stat
+from unicodedata import normalize
 
 from mathagent.source_views.contracts import Coverage, Selection, path_valid
 from mathagent.source_views.reader import Entry
@@ -44,6 +45,11 @@ def _protected(path, directory=False):
                     'pem', 'key', 'p12', 'pfx', 'jks', 'kdbx', 'env', 'keychain', 'keychain-db')):
             return True
     return any(part in _GENERATED for part in (parts if directory else parts[:-1]))
+
+
+def same_name(path):
+    """Equal for two paths that some disks take for one: they differ by the case or the Unicode form only."""
+    return normalize('NFD', path).casefold()
 
 
 class FilesError(ValueError):

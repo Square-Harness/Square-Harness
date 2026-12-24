@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{ipc::CapabilityBuilder, AppHandle, Manager, WebviewWindow, Wry};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
@@ -103,6 +103,11 @@ enum Request {
         epoch: String,
         gesture: [u8; 16],
         request: Value,
+    },
+    CommandTrash {
+        chat: String,
+        epoch: String,
+        id: String,
     },
     CommandList {
         chat: String,
@@ -209,6 +214,27 @@ pub async fn chat_command(
             request,
         } => {
             return authorized(&window, &chat)?.change_ticket(chat, epoch, gesture, request);
+        }
+        Request::CommandTrash { chat, epoch, id } => {
+            let item = authorized(&window, &chat)?.trash_item(&chat, &epoch, &id)?;
+            let (title, text) = item.question();
+            // Only this button's own answer is a yes. The dialog closed in any other way moves nothing.
+            let accepted = window
+                .dialog()
+                .message(text)
+                .title(title)
+                .kind(MessageDialogKind::Warning)
+                .parent(&window)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Move to Trash".into(),
+                    "Cancel".into(),
+                ))
+                .blocking_show();
+            if accepted {
+                let session = authorized(&window, &chat)?;
+                session.trash_move(item, crate::trash::system)?;
+            }
+            return Ok(serde_json::json!({"moved":accepted}));
         }
         Request::CommandList { chat } => return authorized(&window, &chat)?.list(&chat),
         Request::CommandReveal { chat, epoch } => {

@@ -782,6 +782,11 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .question-send { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .question-send .small + .btn { margin-inline-start: auto; }
 .question-send .error-note { margin: 0; }
+/* A message held while files are unsaved (UnsavedHold.tsx): in the message box, or across the end of a card. */
+.unsaved-hold { flex: 1 0 100%; box-sizing: border-box; margin: 0 0 8px; }
+.question-send .unsaved-hold { margin: 0; }
+.unsaved-hold p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.unsaved-hold > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .question-card-closed { color: var(--text-2); font: var(--ui); }
 .question-list { margin: 0; padding-left: 20px; }
 .question-list > li > :first-child { margin-top: 0; }

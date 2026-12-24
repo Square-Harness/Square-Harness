@@ -4803,7 +4803,8 @@ Find and search stop after a page or a short slice of work and continue
 from `next_cursor`. A newer one replaces the last. `frontend/src/folder.ts`
 is the typed client and refuses every call on the web.
 
-The one write of the page is `save`, through `squareFolderSave`. The bridge
+The writes of the page are `save`, below, and the actions on files that follow it.
+`save` goes through `squareFolderSave`. The bridge
 takes the file, the SHA-256 it replaces (`data-square-save`,
 `data-square-sha`) and the text (`squareFolderText`) when it sees a trusted
 click on a Save button or a trusted Cmd, Ctrl or F-key combination in the
@@ -4826,6 +4827,27 @@ the disk before it says anything. The page tells the runtime which linked
 files have drafts (`drafts`, numbered); an automatic edit of one waits for the
 card's `preflight`, and `_buffers` refuses `apply` and `undo`. Quitting goes
 through `leave` in `main.rs`, which counts `squareUnsavedPaths`.
+
+`create`, `rename` and `trash` (`ACTS`) follow the same rule through
+`squareFolderAct`. A click on a `data-square-act` button says what is asked, for
+the item of `data-square-at`; a name is taken only on a trusted Enter in the
+`data-square-name` field that follows, and any press elsewhere ends it.
+`squareFolderSaveAll` takes every file of `data-square-saves` in one click, all or none.
+`Journal.create` and `Journal.rename` never replace anything: they compare
+siblings with `same_name`, then use an exclusive creation or rename. `trash` only
+counts what the item holds (`contents`) and hands the facts to the host. `trash.rs`
+keeps the path of the signed request, asks in a native dialog, checks the
+item again under the lock of the saves and calls the system's trash. Never add a
+fallback that deletes, and never take that path from the page or from Python.
+The bridge waits for any key held down to be released before the question opens.
+
+`fileDrafts.ts` holds the unsaved texts. After a rename, `moveDrafts` and
+`moveTabs` carry the text and the tabs to the new name together; after the trash,
+only the drafts that the question named go, if they have not changed since. Every
+message goes through `send` in `ChatView`, which holds it (`UnsavedHold`) while
+`useUnsavedHere` gives a file; the question card holds its own answers. Save first, in
+the click, and send only once every save has succeeded. Resume, a proposed run and a
+message already queued send nothing new and do not wait.
 
 In the viewer, a file of the linked folder is a target of kind `folder`,
 with the folder's revision (`router.ts`). `file` always means the
