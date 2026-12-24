@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
+
+// A file beside its version before, in one column or in two (FileEditor.tsx loads it): the file's own editor
+// (CodeMirrorEditor.tsx), with the changes drawn by @codemirror/merge. Only the file as it is now is edited; the version
+// before and the removed lines are read. The text belongs to whoever shows the editor, as with the file's own.
+
+import { historyField } from '@codemirror/commands'
+import { Change, Chunk, diff, getChunks, MergeView, presentableDiff, unifiedMergeView } from '@codemirror/merge'
+import { EditorState, Prec, StateEffect, StateField, Text, type EditorSelection, type Extension, type Range as Marked } from '@codemirror/state'
+import { BlockType, Decoration, EditorView, lineNumbers, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
+import type { EditorProps } from '../components/CodeEditor'
+import { plural } from '../format'
+import { languageOf, MAX_COLOURED, tokensIn, type Token } from '../highlight'
+import CodeMirrorEditor, { changesTo, colours, marks, textOf, type Mount } from './CodeMirrorEditor'
+import type { EditorHandle } from './handle'
+import './DiffEditor.css'
+
+/** Lines `from` to `to`, counted from 0, `to` left out: equal when there are none. */
+export type Lines = { from: number; to: number }
+/** A change: its lines in the version before (`a`) and in the file (`b`). */
+export type Block = { a: Lines; b: Lines }
+/** Unchanged lines folded: where they start in each version. */
+export type Fold = { a: number; b: number; count: number }
+/** Two versions and what differs, as the server compared them. */
+export type Compared = { before: string; now: string; blocks: Block[]; folds: Fold[] }
+/** Where a change is drawn, in pixels from the top of what scrolls. */
+export type Drawn = { block: number; top: number; bottom: number }
+
+export type DiffHandle = {
+  drawn: () => Drawn[]
+  /** Whether lines still folded are among these characters. */
+  folded: (from: number, to: number) => boolean
+  focusRevert: (block: number) => boolean
+}
+
+/** Beyond this many differing characters in a stretch, a coarser comparison: CodeMirror's own value for its diffs. */
+const SCAN = { scanLimit: 500 }
+
+const linesOf = (doc: Text, from: number, to: number): Lines => {
+  const first = doc.lineAt(Math.min(from, doc.length)).number - 1
+  return { from: first, to: from === to ? first : doc.lineAt(Math.min(to - 1, doc.length)).number }
+}
+
+/** The characters of a block in both versions, as one change that keeps the line breaks around it. */
+function spanOf({ a, b }: Block, A: Text, B: Text): Change {
+  const start = (doc: Text, line: number) => doc.line(line + 1).from
+  if (a.to < A.lines && b.to < B.lines) return new Change(start(A, a.from), start(A, a.to), start(B, b.from), start(B, b.to))
+  if (a.from && b.from) return new Change(start(A, a.from - 1) + A.line(a.from).length, A.length, start(B, b.from - 1) + B.line(b.from).length, B.length)
+  return new Change(0, A.length, 0, B.length)
+}
+
+/** The server's blocks, with the words that differ in each. */
+const changesIn = (blocks: Block[], A: Text, B: Text) => blocks.flatMap((block) => {
+  const { fromA, toA, fromB, toB } = spanOf(block, A, B)
+  return presentableDiff(A.sliceString(fromA, toA), B.sliceString(fromB, toB), SCAN)
+    .map((part) => new Change(part.fromA + fromA, part.toA + fromA, part.fromB + fromB, part.toB + fromB))
+})
+const flat = (chunks: readonly Chunk[]) => chunks.flatMap((chunk) =>
+  chunk.changes.map((part) => new Change(part.fromA + chunk.fromA, part.toA + chunk.fromA, part.fromB + chunk.fromB, part.toB + chunk.fromB)))
+
+/** `initial` for the first comparison, of the whole texts; CodeMirror's own for the stretch around each edit after it. */
+function diffFrom(initial: Change[] | undefined) {
+  return { ...SCAN, override: (a: string, b: string) => {
+    const first = initial
+    initial = undefined
+    return first ?? diff(a, b, SCAN)
+  } }
+}
+
+/** The changes as the text is typed: CodeMirror's chunks, cut where a whole line between two changes is the same. */
+function blocksIn(chunks: readonly Chunk[], A: Text, B: Text): Block[] {
+  return chunks.flatMap((chunk) => {
+    const whole: Block = { a: linesOf(A, chunk.fromA, chunk.toA), b: linesOf(B, chunk.fromB, chunk.toB) }
+    const found: Block[] = []
+    let start = { a: whole.a.from, b: whole.b.from }
+    chunk.changes.forEach((part, i) => {
+      const next = chunk.changes[i + 1]
+      if (!next) return
+      const end = chunk.fromB + part.toB, line = B.lineAt(Math.min(end, B.length))
+      const same = line.from === end ? line : line.number < B.lines ? B.line(line.number + 1) : null
+      if (!same || same.to >= chunk.fromB + next.fromB) return
+      // The same line in the version before: as far from the end of the change.
+      const other = A.lineAt(Math.min(A.length, chunk.fromA + part.toA + same.from - end)).number - 1
+      found.push({ a: { from: start.a, to: other }, b: { from: start.b, to: same.number - 1 } })
+      // The next change starts at the line it is on.
+      start = { a: A.lineAt(Math.min(A.length, chunk.fromA + next.fromA)).number - 1, b: B.lineAt(Math.min(B.length, chunk.fromB + next.fromB)).number - 1 }
+    })
+    return [...found, { a: { from: start.a, to: whole.a.to }, b: { from: start.b, to: whole.b.to } }]
+  })
+}
+
+/** "line 12" or "lines 12–14". */
+const said = ({ from, to }: Lines) => to - from > 1 ? `lines ${from + 1}–${to}` : `line ${from + 1}`
+
+class Bar extends WidgetType {
+  constructor(readonly className: string, readonly text: string, readonly label: string, readonly title: string, readonly index: number,
+    readonly height: number, readonly run: (index: number) => void) { super() }
+  eq(other: Bar) { return other.className === this.className && other.text === this.text && other.label === this.label && other.index === this.index && other.run === this.run }
+  toDOM() {
+    const row = document.createElement('div'), button = document.createElement('button')
+    row.className = this.className
+    row.dataset.index = String(this.index)
+    Object.assign(button, { type: 'button', className: 'btn btn-small', textContent: this.text, title: this.title })
+    button.setAttribute('aria-label', this.label)
+    button.addEventListener('mousedown', (event) => event.preventDefault())  // the caret and the scroll stay
+    button.addEventListener('click', () => this.run(this.index))
+    row.append(button)
+    return row
+  }
+  get estimatedHeight() { return this.height }
+  ignoreEvent() { return true }
+}
+
+/** Unchanged lines, folded or shown again: where they are in this version. */
+type Run = { id: number; from: number; to: number; count: number; open: boolean }
+/** Which runs are open; one left out is no longer unchanged. */
+const setRuns = StateEffect.define<ReadonlyMap<number, boolean>>()
+const stateOf = (runs: Run[]) => new Map(runs.map(({ id, open }) => [id, open]))
+const sameRuns = (a: Run[], b: Run[]) => a.length === b.length && a.every((run, i) => run.id === b[i].id && run.open === b[i].open)
+
+const runsField = (first: Run[], toggle: (id: number, open: boolean) => void) => {
+  const show = (id: number) => toggle(id, true), hide = (id: number) => toggle(id, false)
+  return StateField.define<Run[]>({
+    create: () => first,
+    update: (runs, transaction) => {
+      let next = runs
+      const { changes, selection } = transaction
+      if (transaction.docChanged) next = next.filter(({ from, to }) => !changes.touchesRange(from, to))
+        .map((run) => ({ ...run, from: changes.mapPos(run.from, 1), to: changes.mapPos(run.to, -1) }))
+      for (const effect of transaction.effects) if (effect.is(setRuns))
+        next = next.filter(({ id }) => effect.value.has(id)).map((run) => ({ ...run, open: effect.value.get(run.id)! }))
+      // The caret, or a match of the search, never stays out of sight.
+      const at = selection?.main
+      if (at && next.some(({ open, from, to }) => !open && from <= at.from && at.to <= to))
+        next = next.map((run) => run.from <= at.from && at.to <= run.to ? { ...run, open: true } : run)
+      return next
+    },
+    provide: (field) => EditorView.decorations.compute([field], (state) => Decoration.set(state.field(field).map(({ id, from, to, count, open }) => open
+      ? Decoration.widget({ block: true, side: -3, widget: new Bar('diff-hide', 'Hide', `Hide the ${plural(count, 'unchanged line')} shown here`, 'Fold these unchanged lines again', id, 0, hide) }).range(from)
+      : Decoration.replace({ block: true, widget: new Bar('diff-show', `Show ${plural(count, 'unchanged line')}`, `Show ${plural(count, 'unchanged line')}`, '', id, 24, show) }).range(from, to)), true)),
+  })
+}
+
+/** `server`: the server's blocks, while the text is the one it compared; null: they are found as the text is typed. */
+type Told = { server: Block[] | null; revertable: boolean }
+const setTold = StateEffect.define<Told>()
+type Review = Told & { chunks: readonly Chunk[]; blocks: Block[] }
+
+const IN_WORD = /[\p{L}\p{N}_]/u
+/** The words that differ, whole: "50" and "51", not "0" and "1". A line that is new or removed as a whole is not marked.
+ * Gives the characters of the document. */
+function* words(chunk: Chunk, doc: Text, side: 'A' | 'B') {
+  const start = chunk[`from${side}`]
+  let last: { from: number; to: number } | null = null
+  for (const part of chunk.changes) {
+    const from = start + part[`from${side}`], to = Math.min(doc.length, start + part[`to${side}`])
+    for (let at = from; at < to;) {
+      const line = doc.lineAt(at), end = Math.min(to, line.to)
+      if (end > at && (at > line.from || end < line.to)) {
+        const { text } = line, inside = (i: number) => IN_WORD.test(text[i] ?? '') && IN_WORD.test(text[i - 1] ?? '')
+        let first = at - line.from, past = end - line.from
+        while (inside(first)) first--
+        while (inside(past)) past++
+        const found: { from: number; to: number } = { from: line.from + first, to: line.from + past }
+        if (last && found.from <= last.to) last.to = Math.max(last.to, found.to)
+        else { if (last) yield last; last = found }
+      }
+      at = line.to + 1
+    }
+  }
+  if (last) yield last
+}
+const word = Decoration.mark({ class: 'diff-word' })
+const wordMarks = (side: 'A' | 'B') => ViewPlugin.fromClass(class {
+  decorations: DecorationSet
+  chunks: readonly Chunk[] | undefined
+  constructor(view: EditorView) { this.decorations = this.draw(view) }
+  update(update: ViewUpdate) {
+    if (update.docChanged || update.viewportChanged || getChunks(update.state)?.chunks !== this.chunks) this.decorations = this.draw(update.view)
+  }
+  draw(view: EditorView) {
+    const { from, to } = view.viewport, drawn: Marked<Decoration>[] = []
+    this.chunks = getChunks(view.state)?.chunks
+    for (const chunk of this.chunks ?? []) {
+      if (chunk[`from${side}`] > to) break
+      if (chunk[`to${side}`] < from) continue
+      for (const part of words(chunk, view.state.doc, side)) drawn.push(word.range(part.from, part.to))
+    }
+    return Decoration.set(drawn, true)
+  }
+}, { decorations: (plugin) => plugin.decorations })
+
+/** In one column, CodeMirror draws the removed lines as plain text: their numbers, colours and changed words are added. */
+const removedLines = (A: Text, tokens: Token[]) => ViewPlugin.fromClass(class {
+  done = new WeakSet<Element>()
+  constructor(readonly view: EditorView) { queueMicrotask(() => this.docViewUpdate(view)) }  // the first lines are drawn after it is made
+  docViewUpdate(view: EditorView) {
+    for (const box of view.contentDOM.querySelectorAll<HTMLElement>('.cm-deletedChunk')) {
+      if (this.done.has(box)) continue
+      const at = view.posAtDOM(box), chunk = getChunks(view.state)?.chunks.find((item) => item.fromB === at)
+      if (!chunk) continue
+      this.done.add(box)
+      // A press there takes the focus out of the editor: else it takes the selection back, and typing would go to its caret.
+      box.tabIndex = -1
+      this.dress(box, chunk)
+      // A very long removal is cut in its middle, until asked for.
+      box.querySelector('.cm-collapsedLines')?.addEventListener('click', () => this.dress(box, chunk))
+    }
+  }
+  dress(box: HTMLElement, chunk: Chunk) {
+    const { from, to } = linesOf(A, chunk.fromA, chunk.toA), changed = [...words(chunk, A, 'A')]
+    const rows = [...box.querySelectorAll<HTMLElement>('.cm-deletedLine')], cut = box.querySelector('.cm-collapsedLines')
+    rows.forEach((row, i) => {
+      if (row.dataset.old) return
+      const late = cut && cut.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING
+      const number = late ? to - (rows.length - i) : from + i
+      if (number < from || number >= to) return
+      row.dataset.old = String(number + 1)
+      const line = A.line(number + 1), text = row.querySelector('del')
+      if (!text || !line.length) return
+      // Cut wherever a colour or a changed word starts or ends.
+      let low = 0, high = tokens.length
+      while (low < high) { const middle = (low + high) >> 1; if (tokens[middle].to <= line.from) low = middle + 1; else high = middle }
+      const own: Token[] = []
+      for (; low < tokens.length && tokens[low].from < line.to; low++) own.push(tokens[low])
+      const marked = changed.filter((part) => part.from < line.to && part.to > line.from)
+      const cuts = [...new Set([line.from, line.to, ...[...own, ...marked].flatMap((part) => [part.from, part.to])])]
+        .filter((at) => at >= line.from && at <= line.to).sort((a, b) => a - b)
+      const holds = (part: { from: number; to: number }, at: number) => part.from <= at && at < part.to
+      text.replaceChildren(...cuts.slice(0, -1).map((at, k) => {
+        const piece = document.createElement('span'), token = own.find((token) => holds(token, at))
+        piece.textContent = A.sliceString(at, cuts[k + 1])
+        if (token) piece.className = 'tok-' + token.kind
+        if (!marked.some((part) => holds(part, at))) return piece
+        const changedWord = document.createElement('span')  // around the colour, which it would replace
+        changedWord.className = 'diff-word'
+        changedWord.append(piece)
+        return changedWord
+      }))
+    })
+  }
+})
+/** Text selected in the removed lines is the browser's: CodeMirror would copy or cut the caret's line instead. */
+const removedCopy = Prec.highest(EditorView.domEventHandlers({
+  copy: (event) => copyRemoved(event), cut: (event) => copyRemoved(event),
+}))
+function copyRemoved(event: ClipboardEvent) {
+  const selection = window.getSelection(), at = selection?.anchorNode
+  if (!selection || selection.isCollapsed || !(at instanceof Element ? at : at?.parentElement)?.closest('.cm-deletedChunk')) return false
+  event.clipboardData?.setData('text/plain', selection.toString())
+  event.preventDefault()
+  return true
+}
+
+/** What the editor hands to the one that takes its place, in the other layout. */
+type Left = { text: string; chunks: readonly Chunk[]; runs: [Run[], Run[]]; history: unknown; selection: EditorSelection; line: number; top: number; focused: boolean }
+
+export default function DiffEditor({ split, compared, server, onBlocks, onRevert, diff: api, ...props }: EditorProps & {
+  /** The version before on the left, the file on the right. */
+  split: boolean
+  /** What the text is first compared with; the version before does not change afterwards. */
+  compared: Compared
+  /** The blocks as the server numbers them, while the text is the one it compared. */
+  server: Block[] | null
+  /** The changes, each time they are others. */
+  onBlocks: (blocks: Block[]) => void
+  /** Put a block back; none: it cannot be. */
+  onRevert?: (block: Block, index: number) => void
+  diff: RefObject<DiffHandle | null>
+}) {
+  const own = useRef<EditorHandle>(null), handle = props.handle ?? own
+  const { name } = props, told: Told = { server, revertable: !!onRevert }
+  const live = useRef({ onBlocks, onRevert, told })
+  useLayoutEffect(() => { live.current = { onBlocks, onRevert, told } })
+  const left = useRef<Left | null>(null)
+  const now = useRef<{ view: EditorView; review: StateField<Review>; runs: StateField<Run[]> } | null>(null)
+  const [A, tokens] = useMemo(() => {
+    const language = languageOf(name), { before } = compared
+    return [Text.of(before.split('\n')), language && before.length <= MAX_COLOURED ? tokensIn(before, language) : []] as const
+  }, [])
+
+  const box = useRef<HTMLElement>(null!)
+  const mount: Mount = (parent, { doc, extensions }) => {
+    box.current = parent.closest<HTMLElement>('.file-view')!  // found now: a ref above is not set yet, and is no longer when all is removed
+    const before = left.current?.text === doc ? left.current : null
+    left.current = null
+    const B = Text.of(doc.split('\n')), { now: seen, blocks, folds } = compared
+    let initial: Change[], runs: [Run[], Run[]]
+    if (before) { initial = flat(before.chunks); runs = before.runs }
+    else {
+      const S = Text.of(seen.split('\n')), changes = changesTo(seen, doc)
+      const run = (doc: Text, first: number, count: number) => ({ from: doc.line(first + 1).from, to: doc.line(first + count).to, count, open: false })
+      const kept = folds.map((fold, id) => ({ id, a: run(A, fold.a, fold.count), b: run(S, fold.b, fold.count) })).filter(({ b }) => !changes.touchesRange(b.from, b.to))
+      runs = [kept.map(({ id, a }) => ({ id, ...a })), kept.map(({ id, b }) => ({ id, ...b, from: changes.mapPos(b.from, 1), to: changes.mapPos(b.to, -1) }))]
+      initial = changesIn(blocks, A, S)
+      // Unsaved text: compared from the file as the server read it.
+      if (!changes.empty) initial = flat(Chunk.updateB(Chunk.build(A, S, diffFrom(initial)), A, B, changes, SCAN))
+    }
+    const toggle = (id: number, open: boolean) => {
+      const { view, runs } = now.current!
+      view.dispatch({ effects: setRuns.of(stateOf(view.state.field(runs)).set(id, open)) })
+    }
+    const revert = (index: number) => { const block = now.current!.view.state.field(review).blocks[index]; if (block) live.current.onRevert?.(block, index) }
+    const read = (state: EditorState, { server, revertable }: Told): Review => {
+      const chunks = getChunks(state)?.chunks ?? []
+      return { chunks, server, revertable, blocks: server ?? blocksIn(chunks, A, state.doc) }
+    }
+    const review = StateField.define<Review>({
+      create: (state) => read(state, live.current.told),
+      update: (value, transaction) => {
+        const told = transaction.effects.find((effect) => effect.is(setTold))?.value as Told | undefined
+        if (told) return read(transaction.state, told)
+        if (!transaction.docChanged && (getChunks(transaction.state)?.chunks ?? value.chunks) === value.chunks) return value
+        return read(transaction.state, transaction.docChanged ? { ...value, server: null } : value)
+      },
+    })
+    const bars = EditorView.decorations.compute([review], (state) => state.field(review).revertable ? Decoration.set(state.field(review).blocks.map(({ a, b }, index) => {
+      const label = b.to > b.from ? 'Revert the change at ' + said(b) : 'Put back the removed ' + said(a), last = b.from >= state.doc.lines
+      return Decoration.widget({ block: true, side: last ? 2 : -2, widget: new Bar('diff-revert', 'Revert', label, 'Put this change back as it was before, and keep the others', index, split ? 0 : 30, revert) })
+        .range(last ? state.doc.length : state.doc.line(b.from + 1).from)
+    }), true) : Decoration.none)
+    const runsB = runsField(runs[1], toggle), runsA = runsField(runs[0], toggle)
+    let other: EditorView | null = null
+    const follow = EditorView.updateListener.of(({ state, startState, view }) => {
+      const value = state.field(review), chosen = state.field(runsB)
+      // A run that a change has come into is no longer one.
+      const spoilt = value.chunks === startState.field(review).chunks ? [] : chosen.filter(({ from, to }) => value.chunks.some((chunk) => chunk.fromB <= to && chunk.endB >= from))
+      if (spoilt.length) queueMicrotask(() => { if (now.current?.view === view) view.dispatch({ effects: setRuns.of(stateOf(view.state.field(runsB).filter(({ id }) => !spoilt.some((run) => run.id === id)))) }) })
+      if (other && !sameRuns(chosen, other.state.field(runsA))) other.dispatch({ effects: setRuns.of(stateOf(chosen)) })
+      if (value.blocks !== startState.field(review).blocks) live.current.onBlocks(value.blocks)
+    })
+    const file: Extension = [extensions, review, bars, runsB, wordMarks('B'), follow, before ? historyField.init(() => before.history) : []]
+    const config = { diffConfig: diffFrom(initial), gutter: false, highlightChanges: false }
+    let view: EditorView, destroy: () => void
+    if (split) {
+      const merge = new MergeView({ parent, ...config, b: { doc: B, selection: before?.selection, extensions: file },
+        a: { doc: A, extensions: [marks, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), EditorState.readOnly.of(true), colours(name), runsA, wordMarks('A'),
+          EditorView.contentAttributes.of({ 'aria-label': name + ' before the changes', 'aria-readonly': 'true' })] } })
+      view = merge.b; other = merge.a; destroy = () => merge.destroy()
+    } else {
+      view = new EditorView({ parent, state: EditorState.create({ doc: B, selection: before?.selection, extensions: [file, removedCopy, removedLines(A, tokens),
+        unifiedMergeView({ original: A, ...config, mergeControls: false, syntaxHighlightDeletions: false })] }) })
+      destroy = () => view.destroy()
+    }
+    now.current = { view, review, runs: runsB }
+    if (split) view.dispatch({ effects: setTold.of(live.current.told) })  // its chunks came after its state
+    live.current.onBlocks(view.state.field(review).blocks)
+    if (before) requestAnimationFrame(() => {
+      if (now.current?.view !== view) return
+      handle.current?.showLine(before.line, before.top)
+      if (before.focused) view.focus()
+    })
+    return { view, scroller: box.current, destroy: () => {
+      const { state } = view, line = handle.current?.lineInView() ?? 1
+      left.current = { text: textOf(state.doc), chunks: getChunks(state)?.chunks ?? [], history: state.field(historyField), selection: state.selection, line,
+        runs: [other?.state.field(runsA) ?? runs[0].flatMap((run) => { const same = state.field(runsB).find(({ id }) => id === run.id); return same ? [{ ...run, open: same.open }] : [] }), state.field(runsB)],
+        top: handle.current?.topInView(line) ?? 0, focused: view.hasFocus }
+      now.current = null
+      destroy()
+    } }
+  }
+  // Each time drawn: the same blocks are given again once the text typed is taken back.
+  useEffect(() => {
+    const { view, review } = now.current!
+    const known = view.state.field(review)
+    if (known.server !== server || known.revertable !== told.revertable) view.dispatch({ effects: setTold.of(told) })
+  })
+  useImperativeHandle(api, () => ({
+    drawn: () => {
+      const { view, review } = now.current!, { doc } = view.state
+      const origin = view.documentTop - box.current.getBoundingClientRect().top + box.current.scrollTop
+      return view.state.field(review).blocks.map(({ b }, block) => {
+        const first = view.lineBlockAt(b.from < doc.lines ? doc.line(b.from + 1).from : doc.length)
+        if (b.to > b.from) return { block, top: origin + first.top, bottom: origin + view.lineBlockAt(doc.line(b.to).from).bottom }
+        // Removed lines are drawn before the line that follows them; side by side they face an empty space.
+        const parts = Array.isArray(first.type) ? first.type : [first], text = parts.find((part) => part.type === BlockType.Text) ?? first
+        return { block, top: origin + first.top, bottom: origin + Math.max(text.top, first.top) }
+      })
+    },
+    folded: (from, to) => now.current!.view.state.field(now.current!.runs).some((run) => !run.open && run.from < to && run.to > from),
+    focusRevert: (block) => {
+      const button = now.current!.view.contentDOM.querySelector<HTMLElement>(`.diff-revert[data-index="${block}"] button`)
+      button?.focus({ preventScroll: true })
+      return !!button
+    },
+  }), [])
+  return <CodeMirrorEditor key={split ? 'two' : 'one'} {...props} handle={handle} mount={mount} rows={A.lines} className=" code-editor-diff" />
+}

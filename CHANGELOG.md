@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Correct a revised file directly in **View changes**, inline or side by side.
+  The file's own tab shows the same text and unsaved changes.
 - Square Desktop can now connect to an OpenAI-compatible Chat Completions
   endpoint. Check the destination, select or enter a model and test it
   with synthetic requests before sharing any conversation with it.

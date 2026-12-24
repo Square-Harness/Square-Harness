@@ -3622,14 +3622,13 @@ text: edits made since, yours included, are among the changes it shows. Once
 the file is back to its version before (reverted) or gone, the panel shows the
 change as the revision saved it. The viewer shows deleted and added lines,
 highlights the changed words, and displays the line numbers before and after.
-Widen the panel to see the file before the revision on the left and the file
+**Side by side** shows the file before the revision on the left and the file
 as it is now on the right; the place facing a line the other side has alone is
-hatched. A narrow panel shows both in one column. Use the arrows beside
+hatched. **Inline** shows both in one column. Until you choose, the width of
+the panel decides; your choice is kept in this browser. Use the arrows beside
 "Change 2 of 7", or the strip beside the scroll bar, to jump between changes
 in a long file. Long unchanged stretches are folded (three unchanged lines stay
-around each change), and their buttons open up to 250 more lines at a time
-from either end; **Hide unchanged lines**, at the top of lines you opened
-(shown on pointing, like **Revert this change**), folds them again. The reply
+around each change). A button opens each stretch, and **Hide** folds it again. The reply
 in the conversation says what changed in words; the panel keeps that account
 folded under **What changed, in words** so that the changes come first.
 
@@ -3640,17 +3639,17 @@ omits line numbers and signs. Copy includes folded lines when available.
 If any are unavailable, a warning appears and nothing is copied. Select a
 smaller range or copy from the file.
 
-**Editing.** The comparison stays read-only. Select **View file** to edit the
-current file, or Cmd+click (Ctrl+click) a line. Typing in the comparison
-offers a link to the current file when available. If the line was removed,
-the file is gone or back to its version before, or you have unsaved edits,
-the viewer opens the file without selecting a line.
+**Editing.** While the panel shows the file as it is now, type in that side to
+correct it. The changes follow as you type. The file's own tab has the same text,
+with the same unsaved changes, so save from either. The earlier version and the
+removed lines are read-only. So is the whole comparison when it is cut short, when
+the file is gone, or when you open it after the changes were reverted.
 
-Once the turn finishes, **Revert this change** restores a single block as it
+Once the turn finishes, **Revert** beside a change restores a single block as it
 was before the revision and keeps the other edits. It counts as an edit of the
 file, like your own: nothing more is kept, and it cannot itself be undone from
-the panel. Point at the block, tab to its button or use the visible control on
-a touch screen. **Revert all** restores the original file. If the file has
+the panel. Save or discard your unsaved text first: Square puts nothing back
+while there is any. **Revert all** restores the original file. If the file has
 since been edited, this asks for confirmation before replacing those later
 edits. These controls are available until your next message.
 The comparison stays in **Results** afterwards, until the conversation

@@ -9,7 +9,7 @@ import { defaultKeymap, history, historyKeymap, indentLess, indentMore, insertNe
 import { bracketMatching, indentOnInput, indentService, indentUnit, syntaxTree } from '@codemirror/language'
 import { diff } from '@codemirror/merge'
 import { openSearchPanel } from '@codemirror/search'
-import { Annotation, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, type Extension, type Range as Marked, type Text } from '@codemirror/state'
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, RangeSet, StateEffect, StateField, type Extension, type Range as Marked, type Text } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, gutterLineClass, keymap, layer, lineNumbers, RectangleMarker, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
@@ -26,7 +26,7 @@ import './CodeMirrorEditor.css'
 
 const texts = new WeakMap<Text, string>()
 /** The whole text, kept with the document it is the text of. */
-function textOf(doc: Text): string {
+export function textOf(doc: Text): string {
   let text = texts.get(doc)
   if (text === undefined) texts.set(doc, text = doc.toString())
   return text
@@ -35,7 +35,7 @@ function textOf(doc: Text): string {
 /** The lines marked: cited (`start`–`end`) and stopped at by the last compile, by their numbers. */
 type Marks = { start: number; end: number; errors?: ReadonlySet<number> }
 const setMarks = StateEffect.define<Marks>()
-const marks = StateField.define<Marks>({
+export const marks = StateField.define<Marks>({
   create: () => ({ start: 0, end: 0 }),
   update: (value, transaction) => transaction.effects.reduce((now, effect) => effect.is(setMarks) ? effect.value : now, value),
   provide: (field) => [
@@ -81,7 +81,7 @@ const SLOW = 8, PAUSE = 150
 
 /** highlight.ts's colours: found in the whole text when it changes, drawn for the lines shown. In a text where that is
  * slow, the colours drawn follow the text as it is typed, and are found again at the next pause. */
-const colours = (name: string) => ViewPlugin.fromClass(class {
+export const colours = (name: string) => ViewPlugin.fromClass(class {
   tokens: Token[]
   decorations: DecorationSet
   cost = 0
@@ -146,6 +146,9 @@ function indentationOf(doc: Text): string {
 /** Set by the viewer (Reload, a block edited elsewhere), not typed here. */
 const External = Annotation.define<boolean>()
 
+export const changesTo = (now: string, next: string) =>
+  ChangeSet.of(diff(now, next, { scanLimit: 500 }).map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: next.slice(fromB, toB) })), now.length)
+
 /** Replaces the text by `next` where the two differ only, so that the caret, the scroll and the undo history stay.
  * `scanLimit` (CodeMirror's own for its diffs) bounds the search on texts with little in common: the pieces replaced
  * are then larger, the result is the same. A selection whose text is replaced becomes a caret: what comes in its place
@@ -153,14 +156,14 @@ const External = Annotation.define<boolean>()
 function replaceText(view: EditorView, next: string) {
   const now = textOf(view.state.doc)
   if (now === next) return
-  const changes = view.state.changes(diff(now, next, { scanLimit: 500 }).map(({ fromA, toA, fromB, toB }) => ({ from: fromA, to: toA, insert: next.slice(fromB, toB) })))
+  const changes = changesTo(now, next)
   const { from, to, head } = view.state.selection.main
   view.dispatch({ changes, selection: from < to && changes.touchesRange(from, to) ? { anchor: changes.mapPos(head) } : undefined,
     annotations: [External.of(true), isolateHistory.of('full')] })
 }
 
-function codeMirrorHandle(view: EditorView, listeners: Set<() => void>): EditorHandle {
-  const { scrollDOM: scroller, contentDOM: content } = view
+function codeMirrorHandle(view: EditorView, scroller: HTMLElement, listeners: Set<() => void>): EditorHandle {
+  const { contentDOM: content } = view
   const clamp = (at: number) => Math.max(0, Math.min(at, view.state.doc.length))
   const blockOf = (line: number) => line >= 1 && line <= view.state.doc.lines ? view.lineBlockAt(view.state.doc.line(line).from) : null
   const topInView = (line: number) => {
@@ -335,7 +338,16 @@ function insertUnit(view: EditorView) {
 
 const unbound = new Set(['Mod-Enter'])  // saves and compiles (FileView)
 
-export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false }: EditorProps) {
+/** Puts the editor of a text in the page; DiffEditor.tsx has its own, with the version before. `scroller`: what scrolls it. */
+export type Mount = (parent: HTMLElement, state: { doc: string; extensions: Extension }) => { view: EditorView; scroller: HTMLElement; destroy: () => void }
+const alone: Mount = (parent, state) => {
+  const view = new EditorView({ parent, state: EditorState.create(state) })
+  return { view, scroller: view.scrollDOM, destroy: () => view.destroy() }
+}
+
+export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false, mount = alone, className = '', rows = 0 }: EditorProps & { mount?: Mount; className?: string
+  /** Leave room for the numbers of this many lines at least. */
+  rows?: number }) {
   const box = useRef<HTMLDivElement>(null)
   const [parts] = useState(() => {
     const over = document.createElement('div')
@@ -354,7 +366,7 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   useLayoutEffect(() => {
     const listeners = new Set<() => void>()
     let pressed: EditorSelection | null = null  // the selection when the pointer went down
-    const made = new EditorView({ parent: box.current!, state: EditorState.create({ doc: value, extensions: [
+    const { view: made, scroller, destroy } = mount(box.current!, { doc: value, extensions: [
       history(), marks, quoted, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
       unit.of(indentUnit.of('    ')), grammar.of([]), closeBrackets(), framed.of([]), indentOnInput(), fileSearch,
       EditorView.focusChangeEffect.of((_, focusing) => framed.reconfigure(focusing ? bracketMatching() : [])),
@@ -397,14 +409,14 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
         // As a text field says its selection changed, for Reply (ReplyQuote.tsx).
         if (update.selectionSet) queueMicrotask(() => update.view.contentDOM.dispatchEvent(new Event('select', { bubbles: true })))
       }),
-    ] }) })
+    ] })
     made.scrollDOM.append(over)
     view.current = made
     setCount(made.state.doc.lines)
-    const own = codeMirrorHandle(made, listeners)
+    const own = codeMirrorHandle(made, scroller, listeners)
     setEditor(own)
     if (handle) handle.current = own  // now, before the viewer's own effects read it
-    return () => { made.destroy(); view.current = null; if (handle) handle.current = null }
+    return () => { destroy(); view.current = null; if (handle) handle.current = null }
   }, [])  // the view lives as long as the component: what changes afterwards is told to it below
 
   useLayoutEffect(() => {
@@ -452,8 +464,8 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   const marginMode = useMarginMode(box, margin)
   return <>
     {lines && lines.end > count && <ErrorNote>The citation extends past the end of this file.</ErrorNote>}
-    <div ref={box} className={'code-editor code-editor-cm' + (marginMode ? ' code-editor-margin-' + marginMode : '')}
-      style={{ '--gutter': Math.max(2, String(count).length) + 'ch' } as CSSProperties}>
+    <div ref={box} className={'code-editor code-editor-cm' + className + (marginMode ? ' code-editor-margin-' + marginMode : '')}
+      style={{ '--gutter': Math.max(2, String(Math.max(count, rows)).length) + 'ch' } as CSSProperties}>
       {createPortal(<EditorMargin.Provider value={marginMode}>{overlay}</EditorMargin.Provider>, over)}
     </div>
   </>

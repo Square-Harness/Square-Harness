@@ -1858,6 +1858,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
     an unsaved draft suppress line selection. `highlight.ts` falls back to
     plain text for large or dense input. `WorkPanel` waits for the matching
     chat before opening its tabs.
+    A diff that is `compared: 'now'` is drawn by `editor/DiffEditor.tsx` in a
+    `FileViewer` (`changes`), so the text, Save and conflicts are the file's
+    own: `OpenFile` (`fileDrafts.ts`) is one state for all its viewers. The
+    server's block numbers hold only while the text is the one it compared
+    (`matched`). `DiffTable` still draws every other comparison.
+    `@codemirror/view` stays at 6.44.3: 6.44.4 loops in `isAtDocEnd` when typing
+    on a line followed by a block widget.
     `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
     chat is idle and has no later user message. A block revert names the
     `digest` it was shown (409 when the file changed since) and puts back

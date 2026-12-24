@@ -10,7 +10,7 @@ import { FILES_WIDTH, filesShown, MAX_NOTEBOOK_TABS, notebookPages, pageSection,
 import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { chatOutputs } from '../outputs'
-import { hasDraft, movedPath, useUnsavedFiles } from '../fileDrafts'
+import { hasDraft, mayClose, movedPath, useUnsavedFiles } from '../fileDrafts'
 import { FilePanel, InNotebookTab } from '../views/FileView'
 import { ResultPanel } from './ResultPanel'
 import { FileIcon, FolderIcon } from './Icons'
@@ -92,12 +92,18 @@ function FileName({ name }: { name: string }) {
   return <><span className="work-page-stem">{name.slice(0, dot)}</span><span className="work-page-ext">{name.slice(dot)}</span></>
 }
 
-/** What a file's unsaved text is kept under (fileDrafts.ts). */
-const draftKey = (tabKey: string) => tabKey.startsWith('file:') ? tabKey.slice(5) : tabKey
+/** What the unsaved text of a tab's file is kept under (fileDrafts.ts); the changes of a file share it. `folder`: the
+ * workspace. */
+function draftKey(tabKey: string, chat: Chat, folder?: string) {
+  const revision = tabKey.startsWith('result:changes:') && tabKey.slice('result:changes:'.length)
+  if (!revision) return tabKey.startsWith('file:') ? tabKey.slice(5) : tabKey
+  const file = chat.transcript.find((item) => item.role === 'route' && item.outputs?.revision === revision)?.outputs?.document
+  return file ? (folder ? folder + '/' : '') + file : tabKey
+}
 
 /** A file's tab: a document icon, the file's name and its ×. */
 function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; tabKey: string; front: boolean; onOpen: () => void; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
-  const { proofs, research } = useApp()
+  const { proofs, research, status } = useApp()
   const at = tabKey.indexOf(':'), kind = tabKey.slice(0, at), path = tabKey.slice(at + 1)
   const linked = kind === 'folder' ? path.slice(path.indexOf(':') + 1) : ''
   const name = useMemo(() => {
@@ -108,7 +114,7 @@ function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; 
     const output = chatOutputs(chat, proofs || [], research || []).find((item) => item.id === path || item.aliases.includes(path))
     return output?.fileName || output?.name || 'Document'
   }, [kind, path, linked, chat, proofs, research])
-  const unsaved = useUnsavedFiles().includes(draftKey(tabKey)) && hasFolder()  // in the desktop app only
+  const unsaved = useUnsavedFiles().includes(draftKey(tabKey, chat, status?.workspace_path)) && hasFolder()  // in the desktop app only
   return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}
     onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) onOpen() }}>
     {unsaved ? <span className="work-file-mark work-file-unsaved" role="img" aria-label="Unsaved changes" title="Unsaved changes">●</span> : <span className="work-file-mark" aria-hidden="true">{linked ? <FolderIcon size={15} /> : <FileIcon size={15} />}</span>}
@@ -140,6 +146,7 @@ function SkillPage({ page }: { page: NotebookPage }) {
 
 export function WorkPanel({ chat }: { chat: Chat }) {
   const route = useRoute()
+  const workspace = useApp().status?.workspace_path
   // During a conversation switch the new address can arrive before its chat. Do not fetch or remember its tabs here.
   const selection = route.id === chat.id ? route.panel : undefined
   const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
@@ -169,7 +176,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     let next = [...pages, frontKey]
     // Past the limit, the tabs longest out of the front close; never the one in front, never a file with unsaved
     // changes (the limit gives way rather than lose text or ask).
-    const spare = next.filter((key) => key !== frontKey && !hasDraft(draftKey(key)))
+    const spare = next.filter((key) => key !== frontKey && !hasDraft(draftKey(key, chat, workspace)))
       .sort((a, b) => (leftFront.current.get(a) ?? 0) - (leftFront.current.get(b) ?? 0))
     const gone = new Set(spare.slice(0, Math.max(0, next.length - MAX_NOTEBOOK_TABS)))
     if (gone.size) {
@@ -279,8 +286,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const openTab = (key: string) => { const page = parsePage(key); if (page) openNotebookPage(page); else openFile(key) }
   const closePage = (key: string) => {
     // A file with unsaved edits asks first, in front or not; nothing is lost silently.
-    const target = targets.current.get(key)
-    if (typeof target === 'object' && (target.kind === 'file' && !leaveFile(target.path) || target.kind === 'folder' && !leaveFile(key))) return
+    if (/^(file|folder|result):/.test(key) && !mayClose(draftKey(key, chat, workspace))) return
     const next = pages.filter((item) => item !== key)
     setPages(next)
     rememberNotebookPages(chat.id, next)
@@ -340,7 +346,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   })
   const expanded = useNotebookExpanded()
   const closeNotebook = () => {
-    if (route.viewer && !leaveFile()) return
+    if ((route.viewer || route.result?.startsWith('changes:')) && !leaveFile()) return
     rememberWorkPanel({ open: false })
     // Reopened later, the notebook comes back beside the conversation, never over it by surprise.
     if (expanded) setNotebookExpanded(false)

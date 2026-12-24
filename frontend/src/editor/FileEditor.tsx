@@ -13,6 +13,13 @@ export async function loadEditor() {
   try { Editor = (await import('./CodeMirrorEditor')).default } catch { /* FileEditor says so; the next file tries again */ }
 }
 
+let Diff: typeof import('./DiffEditor').default | undefined
+/** The same for the editor of a file beside its version before (components/Changes.tsx shows the changes to read without it). */
+export async function loadDiffEditor() {
+  try { Diff ??= (await import('./DiffEditor')).default } catch { /* as above */ }
+  return Diff
+}
+
 /** The editor of a text file (`file` tells one file from another of the same name), once `loadEditor` is done. */
 export function FileEditor({ file, ...props }: EditorProps & { file: string }) {
   if (Editor) return <Editor key={file} {...props} />

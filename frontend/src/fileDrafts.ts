@@ -6,10 +6,11 @@
 // folder, then its path. The mark of an unsaved file, a message held before it is sent, and a file renamed or sent to the
 // trash read them here.
 
-import { useSyncExternalStore } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ViewedFile } from './api'
 import { FOLDER_SAVED, linkedRevision, saveFolderFiles, tellDrafts, type FolderSaved } from './folder'
-import { dropUnsavedFile, linkedKey } from './router'
+import { useKeptStore } from './keptTabs'
+import { dropUnsavedFile, leaveFile, linkedKey, setUnsavedFile } from './router'
 
 type Draft = { base: ViewedFile; text: string }
 const listeners = new Set<() => void>()
@@ -37,6 +38,70 @@ class Drafts extends Map<string, Draft> {
   }
 }
 export const drafts = new Drafts()
+
+/** An open file: as it was last read or saved, the text on screen, and what its last save says. */
+type Open = { file: ViewedFile | null; text: string; error: string; saving: boolean; saved: string }
+/** A file open in one viewer or several (its own tab, the tab of its changes): they show and save the same text. */
+export class OpenFile {
+  state: Open = { file: null, text: '', error: '', saving: false, saved: '' }
+  /** The save under way, and the text to save next. */
+  writing: Promise<boolean> | null = null
+  requested = ''
+  #viewers = 0
+  #listeners = new Set<() => void>()
+  constructor(readonly path: string) { opened.set(path, this) }
+  read = () => this.state
+  subscribe = (listener: () => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener) } }
+  get shared() { return this.#viewers > 1 }
+  put(change: Partial<Open>) {
+    this.state = { ...this.state, ...change }
+    this.#announce()
+    this.#listeners.forEach((listener) => listener())
+  }
+  /** A viewer shows the file; gives what to call when it no longer does. The unsaved text outlives the last one. */
+  show = () => {
+    this.#viewers++
+    opened.set(this.path, this)
+    this.#announce()
+    return () => {
+      if (--this.#viewers) return
+      setUnsavedFile(this.path, null)
+      if (opened.get(this.path) === this) opened.delete(this.path)
+    }
+  }
+  /** Unsaved changes: kept for a reopening, announced to whatever would replace the viewer. */
+  #announce() {
+    const { file, text } = this.state
+    if (!this.#viewers || !file || file.path !== this.path) return
+    const dirty = file.text !== undefined && text !== file.text
+    if (file.sha256) { if (dirty) drafts.set(this.path, { base: file, text }); else drafts.delete(this.path) }
+    setUnsavedFile(this.path, dirty ? this.#discard : null)
+  }
+  #discard = () => {
+    drafts.delete(this.path)
+    this.put({ text: this.state.file?.text ?? '' })
+  }
+}
+const opened = new Map<string, OpenFile>()
+const openFile = (path: string) => opened.get(path) ?? new OpenFile(path)
+
+/** The file a viewer shows: `path` first, then whatever `show` gives it. A viewer in a tab behind another reads it again
+ * when it comes back in front. */
+export function useOpenFile(path: string) {
+  const [shown, setShown] = useState(() => openFile(path))
+  const now = useRef(shown)  // before React has drawn it
+  useLayoutEffect(shown.show, [shown])
+  const state = useKeptStore(shown.subscribe, shown.read)
+  /** Another version of the file, and the text on screen. */
+  const show = useCallback((file: ViewedFile, text: string) => {
+    if (file.path !== now.current.path) { now.current = openFile(file.path); setShown(now.current) }
+    now.current.put({ file, text })
+  }, [])
+  const put = useCallback((change: Partial<Open>) => now.current.put(change), [])
+  return { ...state, open: shown, now, show, put }
+}
+/** The reader closes a viewer of this file: asks before its unsaved text is lost, not while another viewer shows it. */
+export const mayClose = (path: string) => !!opened.get(path)?.shared || leaveFile(path)
 
 /** A file of the linked folder open in a viewer: its text on screen, and what becomes of a save of it, '' once it is
  * written or why it is not. */
