@@ -600,7 +600,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   then a declared legacy encoding for TeX sources only, then UTF-8 with
   Windows-1252 for undecodable bytes. Every error names the file.
   Pinned and saved copies are Unicode and declare UTF-8 (`tools.unicode_source`),
-  including copies decoded from UTF-16. `write_file`
+  including copies decoded from UTF-16. Number or split a user's file with
+  `tools.editor_lines(text).splitlines()`: `splitlines` alone also breaks at a form
+  feed or U+2028, and its numbers then differ from the author's editor. A cached extraction
+  numbered the old way keeps its identifier for its citations; `import_local` and
+  `_refresh_extraction` save a corrected copy beside it. `replace_text`
+  accepts the text as `read_file` showed it. `write_file`
   uses the replacement content's declared encoding (explicit UTF-8 included),
   or UTF-8 if absent; unrepresentable characters fail before approval or writes.
   Chat attachments remain structured in the
@@ -1092,8 +1097,9 @@ interface and verify the version in the wheel, CLI, status API and start page.
   normalized path collisions and incomplete archives. Bounds: 10 MB input,
   32 MB decompressed, 512 files and folders (PAX global headers
   count too; records for one member have their own bounds), 2 MB per source
-  file and 4 MB combined decoded text including the manifest. Reading also has
-  a ten-second ceiling and cancellation/deadline checks. Preserve raw archive
+  file (a larger TeX file refuses the archive, since it may be the paper; another
+  source file is left out and named) and 4 MB combined decoded text including the
+  manifest. Reading also has a ten-second ceiling and cancellation/deadline checks. Preserve raw archive
   and member hashes separately from normalized text hashes and line ranges.
   Local uploads validate before publication and use the existing TeX read
   permission. Writes and replacements refuse archive targets. Research pins
@@ -1109,9 +1115,12 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `assembled_from` (member and text hashes) and a `line_map` of runs
   `[assembled_line, member, member_line, count]`; report locations name the
   member and its line. Unresolved inclusions and macros remain explicit
-  warnings; without a main file the members stay separate. Text after an
-  `\endinput` alone on its line is kept and listed in `after_endinput`: whether TeX runs the
-  command cannot be decided without running TeX, so never cut there.
+  warnings; without a main file the members stay separate. The first pinned member, then the
+  assembled source, carries `archive_unread` (file to reason) and `missing_inputs`: `_unread`
+  gives the full Review that list, so that a file of the archive that is not read is never
+  called absent, also when a saved manuscript is reviewed again. Text after an
+  `\endinput` alone on its line is kept, and `after_endinput` holds its assembled lines: whether
+  TeX runs the command cannot be decided without running TeX, so never cut there.
   Remote source requests use exact trusted arXiv `/src/` or `/e-print/` URLs,
   a separate `arxiv-source:` cache identity and version checks. Restrict every
   content redirect to arXiv origins and retain robots rules. The export host's

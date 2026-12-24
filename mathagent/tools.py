@@ -580,6 +580,15 @@ def unicode_source(text, encoding):
                                             m.group(3) + 'utf8' + m.group(4) if m.group(3) else m.group(5) + 'UTF-8'), text)
 
 
+# str.splitlines also breaks at these characters. An editor, grep -n and TeX do not count them as line ends.
+_NOT_LINE_ENDS = str.maketrans(dict.fromkeys('\v\f\x1c\x1d\x1e\x85\u2028\u2029', ' '))
+
+
+def editor_lines(text):
+    """A copy to number or split again with splitlines(): each line keeps the number an editor shows for it."""
+    return text.translate(_NOT_LINE_ENDS)
+
+
 def schema(name, description, properties, required=()):
     return {'type': 'function', 'function': {'name': name, 'description': description,
         'parameters': {'type': 'object', 'properties': properties,
@@ -950,7 +959,7 @@ class Workspace:
     def _document_lines(self, p, deadline=None, needle=None):
         if p.suffix.lower() != '.pdf':
             text = self.text(p, deadline=deadline)
-            return (text.splitlines() if not needle or needle in text.casefold() else []), (), ''
+            return (editor_lines(text).splitlines() if not needle or needle in text.casefold() else []), (), ''
         previous = self.literature.deadline
         if deadline is not None:
             self.literature.deadline = min(deadline, previous) if previous is not None else deadline
@@ -1311,7 +1320,9 @@ class Workspace:
             generic_source_text(data)
         note = (f' (saved as {ENCODING_NAMES.get(kept, kept)})' if kept != 'utf-8' else
                 ' (saved as UTF-8; it was not valid UTF-8)' if encoding == FALLBACK else '')
-        diff = ''.join(difflib.unified_diff(old.replace('\r\n', '\n').splitlines(True), content.replace('\r\n', '\n').splitlines(True),
+        # Split where an editor does, so that the line numbers agree, but show every character.
+        rows = [re.findall(r'[^\r\n]*[\r\n]|[^\r\n]+', text.replace('\r\n', '\n')) for text in (old, content)]
+        diff = ''.join(difflib.unified_diff(*rows,
                                            fromfile=path + ' (old)', tofile=path + ' (new)'))
         if not requested and not self.approve(f'WRITE {p}{note}\n{diff or "(no textual changes)"}'):
             return 'User denied the write. No file changed.'
@@ -1351,9 +1362,25 @@ class Workspace:
         p = self._writable_text(path)
         self._readable(p)
         old = self.text(p)
-        if old.count(old_text) != 1:
+        at, end = old.find(old_text), len(old_text)
+        if at < 0:
+            # read_file shows a space for each character that editor_lines replaces. Match what it showed.
+            shown, wanted = editor_lines(old), editor_lines(old_text)
+            at = shown.find(wanted) if shown.count(wanted) == 1 else -1
+        if at < 0 or old.count(old_text) > 1:
             raise ValueError('old_text must match exactly once; read a larger unique passage first')
-        return self._write_file(path, old.replace(old_text, new_text, 1), max_bytes=MAX_BYTES, expected=old)
+        end += at
+        if old[at:end] != old_text:
+            if old_text != new_text:  # Write only the part that differs: the file keeps those characters on each side of it.
+                head = len(os.path.commonprefix([old_text, new_text]))
+                tail = len(os.path.commonprefix([old_text[head:][::-1], new_text[head:][::-1]]))
+                at, end = at + head, end - tail
+                old_text, new_text = old_text[head:len(old_text) - tail], new_text[head:len(new_text) - tail]
+            hidden = {f'U+{ord(c):04X}' for c, given in zip(old[at:end], old_text) if c != given}
+            if hidden:
+                raise ValueError(f'read_file shows {", ".join(sorted(hidden))} in this passage as a space. Put it in old_text '
+                                 'to remove it, or replace the text on each side of it separately. No file changed.')
+        return self._write_file(path, old[:at] + new_text + old[end:], max_bytes=MAX_BYTES, expected=old)
 
     def run_python(self, code):
         if not self.allow_python:

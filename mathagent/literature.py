@@ -37,7 +37,7 @@ import xml.etree.ElementTree as ET
 from . import arxiv_gate
 from .robots import Robots
 from .author_names import byline_review, crossref_byline, latin_key
-from .tools import (ENCODING_NAMES, LOCAL_PDF_BYTES, decode_text, file_digest as _file_digest,
+from .tools import (ENCODING_NAMES, LOCAL_PDF_BYTES, decode_text, editor_lines, file_digest as _file_digest,
                     file_fingerprint as _fingerprint, result_budget, source_file)
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
@@ -238,6 +238,7 @@ def _wider_tls_context():
 
 HTML_EXTRACTOR = 'structured HTML v2'
 TEXT_EXTRACTOR = 'decoded public text v2'
+TEX_EXTRACTOR = 'bounded read-only TeX source reader v2'  # v2 counts lines as an editor does
 
 
 def _edition_id(canonical, metadata):
@@ -2220,10 +2221,11 @@ class LiteratureTools:
 
     def _refresh_extraction(self, key, old):
         """Upgrade only the selected legacy edition. Preserve its age, original and cited lines."""
-        if old.get('extractor') not in ('stdlib HTMLParser with math alttext', 'decoded public text'):
+        doc, tex = old['document_id'], old.get('source_kind') == 'tex_source' and self._earlier_lines(old)
+        if not tex and old.get('extractor') not in ('stdlib HTMLParser with math alttext', 'decoded public text'):
             return old
-        doc = old['document_id']
-        suffix = '.html' if old['extractor'] == 'stdlib HTMLParser with math alttext' else '.raw'
+        suffix = ('.source.' + old['source_format'] if tex else
+                  '.html' if old['extractor'] == 'stdlib HTMLParser with math alttext' else '.raw')
         if old.get('original_file') != doc + suffix:
             raise LiteratureError('The cached source has an invalid filename.')
         body = self._read_bytes(('documents', doc + suffix), MAX_BYTES)
@@ -2232,7 +2234,11 @@ class LiteratureTools:
                 or _digest(prior) != old['text_sha256']):
             raise LiteratureError('Cached source changed. Extraction refused.')
         canonical, media = old['canonical_identifier'], old['content_type']
-        if kind := _text_kind(media):
+        if tex:
+            extracted = self._source(body)
+            text, extractor, title = extracted['text'], TEX_EXTRACTOR, old['title']
+            details = {'source_kind': 'tex_source', 'source_files': extracted['files'], 'source_warnings': extracted['warnings']}
+        elif kind := _text_kind(media):
             text, details = _public_text(body, media, kind)
             extractor, title, suffix = TEXT_EXTRACTOR, '', '.raw'
         else:
@@ -2258,6 +2264,13 @@ class LiteratureTools:
         self._write(('documents', updated + '.json'), json.dumps(record, ensure_ascii=False))
         self._index_document(key, updated)
         return record
+
+    def _earlier_lines(self, metadata):
+        """Whether a cached TeX or text extraction was numbered before editor_lines."""
+        if metadata.get('source_kind') == 'tex_source':
+            return metadata['extractor'] != TEX_EXTRACTOR
+        _, text = self._document_text(metadata['document_id'])
+        return editor_lines(text) != text
 
     def _index_document(self, key, doc):
         self._write(('document-index', key + '.json'), json.dumps({'document_id': doc}))
@@ -2522,7 +2535,7 @@ class LiteratureTools:
             if 'html' in content_type or body.lstrip().lower().startswith((b'<!doctype html', b'<html')):
                 raise LiteratureError('arXiv returned a webpage instead of TeX source; attach a downloaded source bundle')
             extracted = self._source(body)
-            text, extractor = extracted['text'], 'bounded read-only TeX source reader v1'
+            text, extractor = extracted['text'], TEX_EXTRACTOR
             suffix = '.source.' + extracted['format']
             source_details = {'source_kind': 'tex_source', 'source_format': extracted['format'],
                               'source_files': extracted['files'], 'source_warnings': extracted['warnings']}
@@ -2681,7 +2694,8 @@ class LiteratureTools:
                         deadline=time.monotonic() + self._remaining_timeout(), cancelled=self.cancelled)
                     manuscript, primary = self._manuscript_extraction(metadata, assembled['text'],
                         'assembled arXiv TeX manuscript', source_main=assembled['main'])
-                    return {**manuscript, 'line_map': assembled['line_map'], 'support': assembled['support']}, primary
+                    return {**manuscript, 'line_map': assembled['line_map'], 'support': assembled['support'],
+                            'after_endinput': assembled['after_endinput']}, primary
                 document = self.open_paper(identifier, _arxiv_format=representation)
                 if document['original_file'].endswith('.html') and not self._has_article_body(document):
                     raise LiteratureError('The arXiv HTML has no identifiable article body')
@@ -2769,6 +2783,10 @@ class LiteratureTools:
         source_url = 'workspace:' + relative.as_posix()
         document_id = 'doc-' + _digest(source_url + ':' + sha)[:24]
         raw = self._read(('documents', document_id + '.json'), DOCUMENT_META_BYTES)
+        if raw is not None and not pdf and self._earlier_lines(json.loads(raw)):
+            # Its citations keep that copy. Read the file again under another identifier.
+            document_id = 'doc-' + _digest(source_url + ':' + sha + ':editor lines')[:24]
+            raw = self._read(('documents', document_id + '.json'), DOCUMENT_META_BYTES)
         if raw is not None:
             metadata = json.loads(raw)
             if pdf and 'ocr_pages' not in metadata:  # cached by a build that did not mark recognized pages
@@ -2779,7 +2797,7 @@ class LiteratureTools:
         source_details = {}
         if archive:
             extracted = self._source(body)
-            text, extractor = extracted['text'], 'bounded read-only TeX source reader v1'
+            text, extractor = extracted['text'], TEX_EXTRACTOR
             source_details = {'source_kind': 'tex_source', 'source_format': extracted['format'],
                               'source_files': extracted['files'], 'source_warnings': extracted['warnings']}
         elif pdf:
@@ -2806,6 +2824,7 @@ class LiteratureTools:
                 text, encoding = decode_text(body, relative.as_posix())
             except ValueError as exc:  # names the file
                 raise LiteratureError(str(exc)) from None
+            text = editor_lines(text)
             extractor = 'UTF-8 local text' if encoding is None else f'local text ({ENCODING_NAMES.get(encoding, encoding)})'
         if not text.strip() or len(text.encode('utf-8')) > MAX_TEXT:
             raise LiteratureError('Manuscript extraction is empty or exceeds 4 MB')

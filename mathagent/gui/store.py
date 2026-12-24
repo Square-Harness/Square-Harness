@@ -45,7 +45,7 @@ from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
 from ..tools import (ATTACHMENT_TEXT, FALLBACK, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
-                     content_version, copy_name_parts, decode_text, file_digest, file_fingerprint, generic_source_name,
+                     content_version, copy_name_parts, decode_text, editor_lines, file_digest, file_fingerprint, generic_source_name,
                      generic_source_text, is_project_notebook, is_source_archive, numbered_names, publish_new,
                      register_source, source_bytes, source_candidate,
                      source_file, source_suffix, text_name, unlink_if_unchanged as unlink_upload, unregister_source)
@@ -4974,7 +4974,7 @@ def view_document(base, root, document_id, *, content=False, chat_id=None, start
         except (NotFound, OSError, ValueError):
             return result
         if original.get('editable') and original['sha256'] == meta.get('sha256'):
-            original_text = original['text'].replace('\r\n', '\n').replace('\r', '\n')
+            original_text = editor_lines(original['text']).replace('\r\n', '\n').replace('\r', '\n')
             path = Path(root) / relative
             if original_text.removesuffix('\n') == '\n'.join(lines) and path.resolve() == path:
                 result.update(workspace_path=path.relative_to(base).as_posix(), sha256=original['sha256'])

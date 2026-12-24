@@ -297,7 +297,8 @@ class ReadingReviewRunner(PaperReviewRunner):
             if metadata['source_format'] in ('tar', 'tar.gz'):
                 archive = name + '.' + metadata['source_format']
                 primary.update(path=archive + '::' + metadata['source_main'], source_archive=archive,
-                               archive_sha256=metadata['sha256'], line_map=metadata['line_map'])
+                               archive_sha256=metadata['sha256'], line_map=metadata['line_map'],
+                               after_endinput=metadata['after_endinput'])
                 for member in metadata['support']:
                     sources.append({'id': f'M{len(sources) + 1}', 'path': archive + '::' + member['path'],
                                     'source_archive': archive, 'archive_sha256': metadata['sha256'],
@@ -374,6 +375,17 @@ class ReadingReviewRunner(PaperReviewRunner):
         if any(source.get('line_map') for source in s['sources']):
             request += ('\n\nFor assembled archives, cite the original member and its line. '
                         'Bracketed L numbers and file tools use the assembled manuscript.')
+        if unread := self._unread():
+            # Every request repeats this list, so it stops at the size of a short tool result and says so.
+            shown, room = [], self.agent.workspace.result_chars // 8
+            for row in unread:
+                room -= len(row) + 3
+                if room < 0:
+                    break
+                shown.append(row)
+            if more := len(unread) - len(shown):
+                shown.append(f'{more} more, not listed here. A file whose \\input or \\include is still in the text was not read')
+            request += '\n\nNot available to this review:\n- ' + '\n- '.join(shown)
         if s.get('target'):
             request += '\n\nRequested focus: ' + s['target']
         reference = s.get('review_reference') or {}
@@ -519,7 +531,7 @@ class ReadingReviewRunner(PaperReviewRunner):
                     coverage = dict.fromkeys(c for row in s['readings']['readings'] for c in row['coverage'])
                     if coverage:
                         report += '\n\n' + '\n'.join(coverage)
-            if s.get('source_incomplete') or s.get('after_endinput'):
+            if s.get('source_incomplete') or self._unread() or any(src.get('after_endinput') for src in s['sources']):
                 report += '\n\n' + '\n'.join(s['warnings'])
             if s['draft'] and s['sources'] and s['sources'][0].get('line_map'):
                 report += '\n' + '\n'.join(self._assembly_note(s['sources'][0]['id']))

@@ -76,21 +76,33 @@
   tracked. Pause leaves launched commands running. Choose **Review
   changes…** on an applied edit for a fresh read-only review.
   An empty or invalid review requires a fresh confirmation to try again.
+- TeX sources (bug-reports#27): a form feed or a Unicode line separator in a
+  file no longer shifts the line numbers in reports, searches and links, so
+  they match your editor. This applies to archives and to plain files. Copies
+  already saved in the library keep the lines that existing citations use, and
+  a paused reading goes on with the lines it began with.
 - TeX source archives (bug-reports#27): a file whose accented name was stored
-  by a Mac is found by its `\input` and reviewed. A form feed or a Unicode
-  line separator in an archived file no longer shifts the line numbers in
-  reports, and one in a file name no longer cuts the last line of every file.
+  by a Mac is found by its `\input` and reviewed. A line separator in a file
+  name no longer cuts the last line of every file.
   The 512-member limit counts files and folders only, so an archive of about
   300 files made by Python or `tar --format=posix` is accepted. A file that
   is neither a tar archive nor readable TeX, such as one compressed twice, is
-  described as such instead of naming a `main.tex` that does not exist, and an
-  included `.pgf` or `.tikz` file is no longer said to be missing from the
-  archive.
-  A source file over 2 MB is named in the message that refuses the archive.
+  described as such instead of naming a `main.tex` that does not exist.
+  A bibliography, style or class file over 2 MB no longer refuses the archive:
+  the paper is reviewed and the report names the file that was not read. A TeX
+  file over 2 MB still refuses it, and the message names that file.
+  An included `.pgf` or `.tikz` file is no longer said to be missing, by the
+  report or by the reviewer, and an empty included file no longer marks the
+  review as incomplete.
   Stop, and the ten-second limit, now take effect while a very long file is
   being assembled. Text after an `\endinput` in an included file is still
   reviewed, but the report now names its lines, since they may not be in the
-  PDF; an example document placed there no longer replaces the chapter.
+  PDF; an example document placed there no longer replaces the chapter, nor
+  does one written in a `filecontents` block.
+  When a line holds several inclusions, one that cannot be found no longer
+  hides the files that follow it, and the report counts the ones it does not
+  name. A second review of a manuscript saved from now on says again what was
+  not read.
 
 ## 1.5.0 — 2026-12-23
 

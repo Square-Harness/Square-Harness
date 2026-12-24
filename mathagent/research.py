@@ -27,7 +27,7 @@ from .literature import LiteratureError, UNLIMITED_SOURCE
 from .source_tasks import scoped_literature
 from .ledger import MAX_FILE_BYTES, _atomic_write, _bytes, _directory, _publish_job, _read, _regular, _now, _ID, MAX_STREAM_BYTES
 from .proof import count_input
-from .tools import schema, unicode_source, is_source_archive
+from .tools import editor_lines, schema, unicode_source, is_source_archive
 from .worker_errors import WorkerInputError, refusal_error
 from .call_policy import (allocate_call, CallContextError, interrupted_charge, prefer_different_upstream,
                           retry_repeated_prompt, streamed_characters, wire_output_cap)
@@ -418,12 +418,13 @@ class ResearchRunner:
                 pages = self.literature.page_starts(metadata['document_id'])
             else:
                 path = self.agent.workspace.path(str(rel))
-                content = unicode_source(self.agent.workspace.text(path), self.agent.workspace.encodings.get(path))
+                content = editor_lines(unicode_source(self.agent.workspace.text(path), self.agent.workspace.encodings.get(path)))
                 if is_source_archive(path):
                     extraction = self.agent.workspace.source_archives[path]
                     lines = content.splitlines()
                     warnings = list(extraction['warnings']) + [
                         'Archive members are separate source files. TeX includes, macros and compilation order were not expanded; cross-file numbering is unresolved.']
+                    first = len(sources)
                     for member in extraction['files']:
                         if not member.get('included') or not member.get('lines'):
                             continue
@@ -433,6 +434,7 @@ class ResearchRunner:
                                         'sha256': hashlib.sha256(text.encode()).hexdigest(),
                                         'source_archive': str(rel), 'archive_sha256': extraction['sha256'],
                                         'member_sha256': member['sha256'], 'archive_warnings': warnings})
+                    sources[first]['archive_unread'] = {m['path']: m['reason'] for m in extraction['files'] if m.get('reason')}
                     continue
             sources.append({'id': f'{prefix}{len(sources) + 1}', 'path': str(rel), 'content': content,
                             'sha256': hashlib.sha256(content.encode()).hexdigest(),
