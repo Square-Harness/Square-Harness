@@ -26,12 +26,15 @@ from square_folder import refusal
 from square_git import Git, GitError
 
 
-VERBS = frozenset(('git_status', 'git_diff'))
+# `discards` and `discarded`: the user's own texts that a discard replaced, and one of them. They come from the journal.
+VERBS = frozenset(('git_status', 'git_diff', 'branches', 'last_commit', 'discards', 'discarded'))
 SNIFF = 8000  # Git looks for a NUL in as many bytes to tell a binary file
 
 _ELSEWHERE = {'submodule': 'This is a submodule. Use Git in a terminal to change it here.',
               'repository': 'This is another repository. Link it to work on it.'}
 _SECRET = 'This file may hold secrets, so Square does not show what it holds.'
+_LINK = 'This is a link. Use Git in a terminal to discard its change.'
+_PART = 'One change of this file cannot be taken alone. Use the whole file.'
 _NAME = 'The name of this file is not valid text. Use Git in a terminal for it.'
 
 
@@ -135,6 +138,7 @@ class Status:
     def __init__(self, client, chat, scope, journal, drafts):
         self.client, self.chat, self.scope, self.journal = client, chat, scope, journal
         self.drafts = drafts
+        self.rows = {}  # the lists of the last reading
         self.facts = {}  # (side, path) to what the native part needs to check that row again
 
     def _native(self, reading):
@@ -143,11 +147,12 @@ class Status:
 
     def read(self):
         """`git_status`. The rows carry what the page shows, `facts` what a write needs."""
-        self.facts = {}
-        found = self._native({'what': 'status'})
+        self.facts, self.rows = {}, {}
+        found = self._native({'what': 'status', 'limit': MAX_BYTES})
         result = {'folder': self.scope['revision'], 'state': found['state'], 'note': found.get('note'), 'repo': None,
                   'index': '', 'staged': [], 'changes': [], 'conflicts': [], 'outside': [], 'problems': [],
                   'running': found.get('running'), 'drafts': sorted(self.drafts.values())}
+        self.rows = result
         if found['state'] in ('none', 'unavailable'):
             return result
         # What Git reads outside the linked folder, for the question. The Assistant is given none of it.
@@ -157,6 +162,7 @@ class Status:
             head = self._ready(found, result)
         else:
             result['changed'] = found['changed']  # it was on, for other hooks or settings than those of now
+            result['programs'] = found['programs']  # those of the question. None: it cannot be turned on here, and `note` says why
             head = self._isolated(found, result)
         branch, oid = head.get('branch.head'), head.get('branch.oid')
         detached = branch == '(detached)'
@@ -200,7 +206,8 @@ class Status:
     def _row(self, path, status, kind, digest, *, was=None, stage=False, unstage=False, discard=False, marks=False, reason=None):
         return {'path': path, 'was': was, 'status': status, 'kind': kind, 'digest': digest, 'can_stage': stage,
                 'can_unstage': unstage, 'can_discard': discard, 'marks': marks, 'reason': reason, 'draft': self.unsaved(path),
-                'secret': self._hidden(path)}
+                # A file that had such a name still holds what it held.
+                'secret': self._hidden(path) or was is not None and self._hidden(was)}
 
     @staticmethod
     def _hidden(path):
@@ -260,8 +267,9 @@ class Status:
         if was and record['xy'][0] == 'R':
             entries.append({'path': was, 'index': None, 'head': record['head'], 'file': None})
         self.facts['staged', shown] = {'path': path, 'index': record['index'], 'head': record['head'], 'entries': entries}
+        old = was and self._here(was)
         return self._row(shown, record['xy'][0], kind, _digest('staged', path, was, record['head'], record['index']),
-                         was=was and self._here(was), unstage=True, reason=_SECRET if self._hidden(shown) else None)
+                         was=old, unstage=True, reason=_SECRET if self._hidden(shown) or old and self._hidden(old) else None)
 
     def _changed(self, record, shown):
         letter, index = record['xy'][1], record.get('index')
@@ -281,10 +289,13 @@ class Status:
             gone = _seen(self.top, was)
             entries.append({'path': was, 'index': index, 'head': None, 'file': _version(gone)})
         self.facts['changes', shown] = {'path': path, 'index': index, 'info': info, 'entries': entries}
-        why = _ELSEWHERE.get(kind) or (_SECRET if self._hidden(shown) else None)
+        old = was and self._here(was)
+        # Git writes a link that is gone again. One that leads elsewhere now would go nowhere first.
+        discard = letter in 'MDTU' and (kind in ('text', 'binary', 'large') or kind == 'link' and letter == 'D')
+        why = _ELSEWHERE.get(kind) or (_SECRET if self._hidden(shown) or old and self._hidden(old) else None) or \
+            (_LINK if kind == 'link' and not discard else None)
         return self._row(shown, letter, kind, _digest('changes', path, was, index, _version(info)),
-                         was=was and self._here(was), stage=kind not in _ELSEWHERE,
-                         discard=letter in 'MDTU' and kind in ('text', 'binary', 'large'), reason=why)
+                         was=old, stage=kind not in _ELSEWHERE, discard=discard, reason=why)
 
     def _kind(self, path, info, entry):
         if entry and entry[0] == '160000':
@@ -344,16 +355,7 @@ class Status:
         if row['secret']:
             return dict(answer, note=_SECRET)
         try:
-            if side == 'staged':
-                before, after = self._blob(fact['head']), self._blob(fact['index'])
-            else:
-                before, after = self._blob(fact['index'], fact['path']), None
-                if fact['info'] is not None and not stat.S_ISDIR(fact['info'].st_mode):
-                    after, info = _bytes(self.top, fact['path'], MAX_BYTES + 1)
-                    if _version(info) != _version(fact['info']):
-                        raise ValueError('The file changed while it was read. Try again.')
-                    if len(after) > MAX_BYTES:
-                        raise _Unshown('too_large')
+            before, after = self._sides(fact, side)
             for name, data in (('before', before), ('after', after)):
                 if data is not None:
                     answer[name] = _text(data, path)
@@ -364,6 +366,58 @@ class Status:
         if row['kind'] == 'link':
             answer['note'] = 'This is a link. The text is where it leads.'
         return answer
+
+    def _sides(self, fact, side):
+        """The bytes of the two versions of a row, None for one that does not exist."""
+        if side == 'staged':
+            return self._blob(fact['head']), self._blob(fact['index'])
+        before, after = self._blob(fact['index'], fact['path']), None
+        if fact['info'] is not None and not stat.S_ISDIR(fact['info'].st_mode):
+            after, info = _bytes(self.top, fact['path'], MAX_BYTES + 1)
+            if _version(info) != _version(fact['info']):
+                raise ValueError('The file changed while it was read. Try again.')
+            if len(after) > MAX_BYTES:
+                raise _Unshown('too_large')
+        return before, after
+
+    def mode(self, path):
+        return stat.S_IMODE(self.facts['changes', path]['info'].st_mode)
+
+    def part(self, row, side, change, discard=False):
+        """The text that one change of a row gives, alone: to stage it, to unstage it, or to take it off the disk. With the
+        text it is made from."""
+        fact = self.facts[side, row['path']]
+        if row['status'] != 'M' or row['kind'] != 'text' or row['secret']:
+            raise ValueError(_PART)
+        try:
+            before, after = self._sides(fact, side)
+            # What a filter downloads is not what was shown.
+            if side == 'changes' and self._blob(fact['index'], fact['path'], exact=True) != before:
+                raise ValueError(_PART)
+        except (_Unshown, OSError):
+            raise ValueError(_PART) from None
+        for data in (before, after):
+            try:
+                data.decode('utf-8')
+            except (AttributeError, UnicodeDecodeError):
+                raise ValueError(_PART) from None
+        if side == 'changes' and not discard:
+            return before, _spliced(before, change['before'], after, change['after'])
+        return after, _spliced(after, change['after'], before, change['before'])
+
+    def discards(self):
+        rows, unreadable = self.journal.discards()
+        return {'discards': [dict(row, created=row['created'] // 1_000_000) for row in rows], 'unreadable': unreadable}
+
+    def discarded(self, operation):
+        path, text = self.journal.discarded_text(operation)
+        return {'path': path, 'text': text}
+
+    def branches(self):
+        return self._native({'what': 'branches'})
+
+    def last_commit(self):
+        return self._native({'what': 'last_commit'})
 
     def _blob(self, entry, path=None, exact=False):
         if entry is None:
@@ -411,6 +465,39 @@ class Status:
                 if getattr(error, 'code', None) != 'missing' and not (view == 'HEAD' and status['repo']['head'] is None):
                     return dict(answer, before=None, after=None, note=str(error))
         return answer
+
+
+def _lines(data):
+    """The lines as the editor counts them: one more, empty, after a last line break."""
+    lines = data.splitlines(keepends=True)  # of bytes: at \n, \r and \r\n only
+    return lines if lines and not lines[-1].endswith((b'\n', b'\r')) else lines + [b'']
+
+
+def _spliced(base, taken, other, given):
+    """`base` with its lines `taken` replaced by the lines `given` of `other`. Everything else stays byte for byte, but for
+    the end of the line before a change that reaches the end of the text."""
+    base, other = _lines(base), _lines(other)
+    ends = lambda lines: {line[len(line.rstrip(b'\r\n')):] for line in lines} - {b''}
+    for (first, last), lines in ((taken, base), (given, other)):
+        if not 0 <= first <= last <= len(lines):
+            raise ValueError('This change is not in the text that was shown.')
+    if (taken[1] == len(base)) != (given[1] == len(other)):
+        raise ValueError('This change is not in the text that was shown.')
+    head, new, tail = base[:taken[0]], other[given[0]:given[1]], base[taken[1]:]
+    kinds = ends(base)
+    if len(kinds) == 1:  # the change is read without its line breaks, so they stay those of the text
+        end, = kinds
+        new = [line.rstrip(b'\r\n') + end if line.endswith((b'\r', b'\n')) else line for line in new]
+    if not tail and head:
+        last = head[-1].rstrip(b'\r\n')
+        if not new:
+            head[-1] = last
+        elif last == head[-1]:
+            head[-1] += min(kinds or ends(other) or {b'\n'})
+    made = b''.join(head + new + tail)
+    if made == b''.join(base):
+        raise ValueError('There is no difference in this change.')
+    return made
 
 
 class _Unshown(Exception):

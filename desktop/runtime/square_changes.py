@@ -679,6 +679,10 @@ class Changes:
             return status.read()
         if verb == 'git_diff':
             return status.diff(request.get('path'), request.get('side'))
+        if verb == 'discarded':
+            return status.discarded(request.get('id'))
+        if verb in square_git_status.VERBS:
+            return getattr(status, verb)()
         try:
             return square_git_write.act(self.client, chat, scope, request, status)
         finally:

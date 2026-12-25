@@ -950,7 +950,7 @@ files, files that are not text, files too large or closed to Square.
 **Git in the linked folder.** Click **Changes**, beside **Files**, to see what
 changed since the last commit. **Turn on Git** lets Square write with Git in this
 folder; before that, the list is only for reading. Square asks again when the
-repository's hooks or settings change. Staged files are what the next commit
+repository's hooks or settings change, not when a script that they call does. Staged files are what the next commit
 holds; the same file can be in both lists, with a different diff in each. Click
 a file to compare it, inline or side by side. Point at it, or reach it with the
 arrow keys, to open it, discard its changes, stage it (**+**) or unstage it
@@ -962,9 +962,23 @@ and your message is kept until a commit succeeds. **Stop** ends a long one.
 committed. **Undo** brings back the text it replaced, as long as you have not changed the
 file since. A new file goes to the Trash, and so does your version of a file that is
 not UTF-8 text, or that Square keeps closed. A file with unsaved text in Square is left alone.
+**Discarded**, under the lists, keeps the texts you did not bring back, for this conversation
+and this folder, even after a restart. When the file changed since, **Show** lets you copy yours.
+
+To take only part of a file, open its changes: **Stage**, **Unstage** and **Discard** stand
+above each one. Discarding one change asks nothing, and **Undo** brings it back.
+
+Click the name of the branch to see the others, go to one, or create one from the current
+commit. Changes that you did not commit go with you. When the other branch would write over
+one, Git refuses, nothing moves, and its answer is shown. It also refuses a branch that is
+open in another folder (a worktree).
+
+The arrow beside **Commit** holds **Amend last commit**, which replaces its message and adds
+what is staged, and **Undo last commit**, which takes it off the branch and leaves all it held
+staged. Square warns you when a server already has that commit.
 
 When a merge stops on a conflict, edit the file marked **!**, then **+** marks it as
-resolved. Finish a rebase in a terminal. Branches, pull and push are not there yet.
+resolved. Finish a rebase in a terminal. Fetch, pull and push are not there yet.
 
 **Commits and branches.** Under the lists of **Changes**, **Graph** shows the commits of every
 branch and tag, newest first, and where you are. Remote branches are as last fetched:

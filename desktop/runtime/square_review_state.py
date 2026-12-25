@@ -662,16 +662,8 @@ class Review:
         kept = [path for path, pair in files.items() if pair is not None]
         meta = dict(meta, description='', turn_id='', moves=[[gone[0], kept[0]]] if gone and kept else [],
                     kinds={path: meta['by'] for path in files}, additions=0, deletions=0)
-        reason = ''
-        try:
-            reason = journal._apply(key, snapshots, files, meta).get('reason', '')
-        except (OSError, ValueError) as error:
-            reason = getattr(error, 'strerror', None) or str(error)
         # The journal and the disk say whether it was written. What failed after that is a warning.
-        landed = False
-        with suppress(*MALFORMED):
-            record = journal._load(key, recover=True)
-            landed = all('current' in entry for entry in record['entries'].values())
+        landed, reason = journal._attempt(key, snapshots, files, meta)
         _require(landed, reason or STALE)
         # Folders that the Assistant made for a file go with it, if nothing else is in them.
         parents = {folder for path in gone for folder in accumulate(path.split('/')[:-1], '{}/{}'.format)}

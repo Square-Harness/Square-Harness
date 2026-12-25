@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""What one real click does with Git in the linked folder: turn it on, stage, unstage, discard, commit, stop.
+"""What one real click does with Git in the linked folder: turn it on, stage, unstage, discard, commit, stop, change or
+create a branch, replace or undo the last commit.
 
 The bridge takes the request at the click and signs it. The native part keeps it with the ticket that this module gives
 back once, chooses the command itself and checks again what is written here (commands/git.rs). No tool of the Assistant
@@ -10,21 +11,26 @@ leads here.
 Each file goes only if it still has the digest that the user saw. The answer comes from the repository, read again. Once
 something was done, a state that cannot be read is told beside it, and never as a failure.
 
-A discard loses nothing. A text goes back to its staged version through the journal of the edits, which keeps what it
-replaces (`git_undo`). Anything else goes to the trash of the system first, by the native part.
+A discard loses nothing. A text goes back to its staged version, whole or one change of it, through the journal of the
+edits, which keeps what it replaces (`git_undo`, and `Status.discards` for as long as the journal lasts). Anything else
+goes to the trash of the system first, by the native part.
 """
+from base64 import b64encode
+from contextlib import suppress
 import uuid
 
 from mathagent.tools import MAX_BYTES
-from square_git_status import native
+from square_git_status import _PART, native
 
 
-ACTS = frozenset(('git_trust', 'git_stage', 'git_unstage', 'git_discard', 'git_undo', 'git_commit', 'git_stop'))
+ACTS = frozenset(('git_trust', 'git_stage', 'git_unstage', 'git_discard', 'git_undo', 'git_commit', 'git_stop',
+                  'git_switch', 'git_branch', 'git_amend', 'git_uncommit'))
 
 _OFF = 'Turn on Git for this folder first.'
 _CHANGED = 'This changed since it was shown. Nothing was done to it.'
 _DRAFT = 'This file has text that is not saved. Save it or undo it first.'
 _LATER = 'This file changed since it was discarded, so that cannot be undone. Nothing was done to it.'
+_UNSURE = 'Square could not tell whether this was written. Look at this file before you go on.'
 _ALONE = 'This file may hold secrets. Stage it on its own if you mean to.'
 
 
@@ -62,26 +68,42 @@ def _kept(status, journal, entries):
             if pairs is None or pairs[0] == pairs[1]:
                 raise ValueError
             journal.keeps(path, *pairs)
+            journal.snapshot(path)  # not a file with an access list or another name, which Git replaces all the same
             texts[path], entry['text'] = pairs, True
         except (ValueError, OSError):
             pass  # to the trash
     return texts
 
 
+def _part(status, journal, verb, entries, item):
+    """One change of one file: the text it gives goes to the index with its entry, or to the disk through the journal."""
+    path, change = item['path'], item['change']
+    side = 'staged' if verb == 'git_unstage' else 'changes'
+    row = next((row for row in status.rows[side] if row['path'] == path), None)
+    if row is None:  # in conflict, or outside the linked folder
+        raise ValueError(_PART)
+    old, new = status.part(row, side, change, discard=verb == 'git_discard')
+    if verb != 'git_discard':
+        entries[0]['content'] = b64encode(new).decode()
+        return {}
+    mode = status.mode(path)
+    journal.keeps(path, (old, mode), (new, mode))
+    journal.snapshot(path)
+    entries[0]['text'] = True
+    return {path: ((old, mode), (new, mode))}
+
+
 def _discard(journal, texts, answer):
     for path, (before, after) in texts.items():
         operation = uuid.uuid4().hex
         try:
-            seen = journal.snapshot(path)
-            if journal.read(path, seen) != before:
-                raise ValueError(_CHANGED)
-            journal.apply(operation, {path: seen}, {path: after}, {
-                'by': 'discard', 'description': '', 'turn_id': '', 'moves': [], 'kinds': {path: 'discard'}, 'additions': 0,
-                'deletions': 0})
-        except (OSError, ValueError) as error:
-            if not journal.landed(operation):
-                answer['refused'].append(_refused('changed', str(error), path))
-                continue
+            written, reason = journal.discard(operation, path, before, after)
+        except (OSError, ValueError):
+            answer['refused'].append(_refused('changed', _CHANGED, path))
+            continue
+        if not written:
+            answer['refused'].append(_refused('failed', reason or _UNSURE, path))
+            continue
         answer['done'].append(path)
         answer['operations'].append(operation)
 
@@ -94,20 +116,43 @@ def _undo(journal, status, operations, answer):
             if status.unsaved(path):
                 answer['refused'].append(_refused('draft', _DRAFT, path))
                 continue
-            journal.undo(operation)
+            written, reason = journal.give_back(operation)
         except ValueError:
             answer['refused'].append(_refused('changed', _LATER, path))
             continue
         except OSError as error:
-            answer['refused'].append(_refused('failed', str(error), path))
+            answer['refused'].append(_refused('failed', error.strerror or str(error), path))
             continue
-        answer['done'].append(path)
+        if written:
+            answer['done'].append(path)
+        else:
+            answer['refused'].append(_refused('failed', reason or _UNSURE, path))
 
 
 def act(client, chat, scope, request, status):
     """`status`: a reader of this folder (square_git_status.Status)."""
+    answer, sent = {'done': [], 'trashed': [], 'operations': [], 'refused': [], 'output': None, 'commit': None,
+                    'branch': None, 'undone': None}, []
+    try:
+        answer = _act(client, chat, scope, request, status, answer, sent)
+    finally:
+        if not sent:  # the native part forgets this click
+            with suppress(OSError, ValueError):
+                client.request(chat=chat, action='git_act', model='', id=scope['id'], submission=None)
+    try:
+        answer['status'] = status.read()
+    except (OSError, ValueError) as error:
+        note = f'This was done, but the state of the folder could not be read again: {error}'
+        if not any(answer[what] for what in ('done', 'commit', 'branch', 'undone')):
+            note = f'The state of the folder could not be read: {error}'
+        answer['status'] = {'folder': scope['revision'], 'state': 'unavailable', 'note': note, 'repo': None, 'index': '',
+                            'staged': [], 'changes': [], 'conflicts': [], 'outside': [], 'problems': [], 'running': None,
+                            'drafts': []}
+    return answer
+
+
+def _act(client, chat, scope, request, status, answer, sent):
     verb, entries, refused, texts, journal = request['verb'], [], [], {}, status.journal
-    answer = {'done': [], 'trashed': [], 'operations': [], 'refused': [], 'output': None, 'commit': None}
     if verb in ('git_stage', 'git_unstage', 'git_discard', 'git_commit'):
         items = request['all'] if verb == 'git_commit' else request['items']
         state = status.read()
@@ -116,14 +161,22 @@ def act(client, chat, scope, request, status):
         elif items:
             can = {'git_unstage': 'can_unstage', 'git_discard': 'can_discard'}.get(verb, 'can_stage')
             entries, refused = _entries(status, state, 'staged' if verb == 'git_unstage' else 'changes', items, can)
-            if verb == 'git_discard':
+            part = next((item for item in items if item.get('change')), None)
+            if part and not refused:
+                try:
+                    texts = _part(status, journal, verb, entries, part)
+                except (OSError, ValueError) as error:
+                    entries, refused = [], [_refused('denied', str(error), part['path'])]
+            elif verb == 'git_discard':
                 texts = _kept(status, journal, entries)
         # A commit takes all that was shown, or is not made.
         stop = refused and (verb == 'git_commit' or not entries)
     else:
         stop = False
     if not stop:
-        answer = native(client, chat, 'git_act', {'entries': entries, 'limit': MAX_BYTES}, scope['id'])
+        sent.append(True)
+        drafts = sorted(status.drafts.values()) if verb == 'git_switch' else []
+        answer = native(client, chat, 'git_act', {'entries': entries, 'limit': MAX_BYTES, 'drafts': drafts}, scope['id'])
         # Its answer says that the click was real and that nothing holds the repository.
         answer.update(operations=[], refused=refused + answer['refused'])
         if verb == 'git_undo':
@@ -133,13 +186,4 @@ def act(client, chat, scope, request, status):
             _discard(journal, {path: pairs for path, pairs in texts.items() if path not in left}, answer)
     else:
         answer['refused'] = refused
-    try:
-        answer['status'] = status.read()
-    except (OSError, ValueError) as error:
-        note = f'This was done, but the state of the folder could not be read again: {error}'
-        if not answer['done'] and not answer['commit']:
-            note = f'The state of the folder could not be read: {error}'
-        answer['status'] = {'folder': scope['revision'], 'state': 'unavailable', 'note': note, 'repo': None, 'index': '',
-                            'staged': [], 'changes': [], 'conflicts': [], 'outside': [], 'problems': [], 'running': None,
-                            'drafts': []}
     return answer

@@ -3,19 +3,20 @@
 
 // The changes of one file of the linked folder, staged or not, to read in a tab of the notebook (ResultPanel). Opened
 // from GitPanel.tsx, in the desktop app only. The two versions come from Git (git.ts); the diff is that of the changes
-// edited in place (editor/DiffEditor.tsx), here read only.
+// edited in place (editor/DiffEditor.tsx), here read only. Each change can be staged, unstaged or discarded alone.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { FOLDER_RELINKED, placeNow } from '../folder'
-import { busyKey, carried, parseGitDiff, readGitDiff, useGit, type GitDiff, type GitRequest } from '../git'
+import { busyKey, carried, parseGitDiff, readGitDiff, useGit, type GitDiff, type GitReply, type GitRequest } from '../git'
 import { loadDiffEditor } from '../editor/FileEditor'
-import type { Block, Compared, DiffHandle, Fold } from '../editor/DiffEditor'
+import type { Acts, Block, Compared, DiffHandle, Fold } from '../editor/DiffEditor'
 import { useInFront } from '../keptTabs'
 import { closeFile, openViewer } from '../router'
 import { ViewerHead, ViewerPanel } from '../views/FileView'
 import { chosenLayout, LAYOUT, useSplit, type Layout } from './Changes'
 import { ErrorNote, Loading } from './common'
 import { followGitDiff } from './GitPanel'
+import './Review.css'
 
 /** Unchanged lines shown on each side of a change, as in the other diffs (revisions.py). */
 const AROUND = 3
@@ -81,6 +82,37 @@ export function GitDiffPanel({ id }: { id: string }) {
   const back = side === 'staged', can = status?.state === 'ready' && !shown?.error && !shown?.committing && !!row && (back ? row.can_unstage : row.can_stage) && read?.digest === row.digest
   const request: GitRequest = { verb: back ? 'git_unstage' : 'git_stage', folder, items: [{ path, digest: read?.digest ?? '' }] }
   const busy = !!shown?.busy.has(busyKey(side, path))
+  // One change of the file, above it: for a text that was only modified.
+  const alone = status?.state === 'ready' && !!row && (back ? row.can_unstage : row.can_stage) && row.status === 'M' && row.kind === 'text' && !row.secret && !!shownDiff
+  const still = busy || !can  // shown, but nothing to do with it for now
+  const [said, setSaid] = useState<GitReply | null>(null), refocus = useRef<number | null>(null)
+  const send = async (request: GitRequest) => {
+    const reply = await repository!.act(request)
+    if (reply) setSaid(reply.refused.length || request.verb === 'git_discard' ? reply : null)
+    followGitDiff(reply)
+  }
+  const oneOf = (verb: 'git_stage' | 'git_unstage' | 'git_discard', { a, b }: Block): GitRequest =>
+    ({ verb, folder, items: [{ path, digest: read!.digest, change: { before: [a.from, a.to], after: [b.from, b.to] } }] })
+  const verbs = back ? ['git_unstage'] as const : row?.can_discard ? ['git_discard', 'git_stage'] as const : ['git_stage'] as const
+  const acts: Acts | undefined = alone ? { stamp: [folder, read!.digest, still, verbs.length].join(' '), of: (index) => verbs.map((verb) => ({
+    text: verb === 'git_discard' ? 'Discard' : verb === 'git_stage' ? 'Stage' : 'Unstage',
+    title: verb === 'git_discard' ? 'Put this change back as it is staged, or committed. You can undo this' : verb === 'git_stage' ? 'Stage this change, and leave the others' : 'Take this change out of the next commit, and leave the others',
+    attributes: (index === null || still ? { 'aria-disabled': 'true' } : { 'data-square-git': carried(oneOf(verb, read!.compared!.blocks[index])) }) as Record<string, string>,
+  })) } : undefined
+  const onAct = (index: number, button: number) => {
+    if (still || !read?.compared?.blocks[index]) return
+    refocus.current = index
+    void send(oneOf(verbs[button], read.compared.blocks[index]))
+  }
+  // The focus the button had goes to the next change, which now has its number, or to the file.
+  useEffect(() => {
+    const index = refocus.current
+    if (index === null || !read) return
+    refocus.current = null
+    const timer = requestAnimationFrame(() => { if (document.activeElement === document.body && !editor.current?.focusRevert(index)) box.current?.focus({ preventScroll: true }) })
+    return () => cancelAnimationFrame(timer)
+  }, [read])
+  const given: GitRequest | null = said?.operations?.length ? { verb: 'git_undo', folder, operations: said.operations } : null
   const opens = !gone && !!row && row.status !== 'D' && ['text', 'binary', 'large'].includes(row.kind)
   const { Editor, compared } = read ?? {}
   return <ViewerPanel label={'Changes in ' + name}>
@@ -92,15 +124,19 @@ export function GitDiffPanel({ id }: { id: string }) {
         </span>
         {opens && <button type="button" className="btn btn-small" title="Open the file in its own tab" onClick={() => openViewer({ kind: 'folder', path, folder })}>Open file</button>}
         {can && <button type="button" className="btn btn-small" aria-disabled={busy || undefined} data-square-git={busy ? undefined : carried(request)}
-          onClick={() => { if (!busy) void repository!.act(request).then(followGitDiff) }}>{back ? 'Unstage' : 'Stage'}</button>}
+          onClick={() => { if (!busy) void send(request) }}>{back ? 'Unstage' : 'Stage'}</button>}
       </>} />
-    <div ref={box} className="file-view changes-view git-diff" role="region" tabIndex={0} aria-label="The file with its changes" onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
+    <div ref={box} className={'file-view changes-view git-diff' + (alone ? ' git-diff-acts' : '')} role="region" tabIndex={0} aria-label="The file with its changes" onScroll={(event) => { top.current = event.currentTarget.scrollTop }}>
       <ErrorNote>{error || shown?.error}</ErrorNote>
+      {said && said.folder === folder && <div className={'git-note git-diff-said ' + (said.refused.length ? 'git-note-bad' : 'git-note-done')} role={said.refused.length ? 'alert' : 'status'}>
+        {said.refused.length ? said.refused.map(({ note }, i) => <p key={i}>{note}</p>) : <strong>Change discarded.</strong>}
+        {given && <button type="button" className="git-link git-undo" disabled={busy || !!shown?.committing} data-square-git={carried(given)} onClick={() => void send(given)}>Undo</button>}
+        <button type="button" className="git-link" onClick={() => setSaid(null)}>Close</button></div>}
       {gone ? <p className="git-diff-none">Nothing left to show for {name}.<br />Choose another file in Changes.</p>
         : !read ? !error && !shown?.error && <Loading />
         : read.note !== null ? <p className="changes-state">{read.note}</p>
         : !compared ? <p className="changes-state">The text is the same. Only its line breaks, its name or its permissions changed.</p>
-        : Editor ? <Editor key={read.digest} split={split} name={name} value={compared.now} readOnly onChange={() => {}} compared={compared} server={compared.blocks} onBlocks={setBlocks} diff={editor} />
+        : Editor ? <Editor key={read.digest} split={split} name={name} value={compared.now} readOnly onChange={() => {}} compared={compared} server={compared.blocks} onBlocks={setBlocks} acts={acts} onAct={onAct} diff={editor} />
         : <ErrorNote>The changes could not be drawn. Reload the page to try again.</ErrorNote>}
       {error && <button type="button" className="btn btn-small" onClick={() => { setError(''); setRound((n) => n + 1) }}>Try again</button>}
     </div>

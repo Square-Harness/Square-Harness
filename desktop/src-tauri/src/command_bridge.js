@@ -85,14 +85,15 @@
     if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare' &&
         verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp' && verb !== 'review_list' && verb !== 'review_read' &&
         verb !== 'tex_names' &&
-        verb !== 'git_status' && verb !== 'git_diff' && verb !== 'graph' && verb !== 'commit') {
+        verb !== 'git_status' && verb !== 'git_diff' && verb !== 'graph' && verb !== 'commit' && verb !== 'branches' &&
+        verb !== 'last_commit' && verb !== 'discards' && verb !== 'discarded') {
       throw Error('The page can only read the linked folder.')
     }
     const plain = value => value === undefined || typeof value === 'string'
     if (!plain(folder) || !plain(directory) || !plain(path) || !plain(text) || !plain(cursor) || !plain(id) || !plain(side) ||
         match_case !== undefined && typeof match_case !== 'boolean') throw Error('Invalid folder request.')
     const request = { __proto__:null, verb, folder, directory, path, text, match_case, cursor, side,
-      id:verb === 'review_read' ? id : undefined,
+      id:verb === 'review_read' || verb === 'discarded' ? id : undefined,
       panel:true, page, order:++asked }
     const chat = currentChat()
     const epoch = await linkedEpoch()
@@ -193,10 +194,10 @@
     if (!whole(value) || value < 0) throw 0
     return value
   }
-  const captureReview = button => {
+  const captureReview = asked => {
     const chat = currentChat()
     try {
-      const { verb, folder, items, operations } = parse(attribute(button, 'data-square-review'))
+      const { verb, folder, items, operations } = parse(asked)
       if (!chat || typeof folder !== 'string' || verb !== 'review_keep' && verb !== 'review_undo' && verb !== 'review_redo') return
       take({ __proto__:null, review:{ __proto__:null, chat, request:verb === 'review_redo'
         ? { __proto__:null, verb, folder, operations:listOf(operations, operation) }
@@ -204,11 +205,11 @@
           changes:item.changes === null ? null : listOf(item.changes, change) })) } } })
     } catch { /* not a request: the click allows nothing */ }
   }
-  // Git: the button carries the whole request, and the message of a commit is read in the field of the same panel. All
-  // is rebuilt here from the values of the verb. The native part turns it into one command, for the folder of this link.
+  // Git: the button carries the whole request. The message of a commit and the name of a new branch are read in the field
+  // of the same panel or dialog. All is rebuilt here from the values of the verb. The native part turns it into one command, for the folder of this link.
   const define = Object.defineProperty, messageOf = own(HTMLTextAreaElement, 'value'), disabledOf = own(HTMLButtonElement, 'disabled')
   const parentOf = own(Node, 'parentElement'), findIn = Function.call.bind(Element.prototype.querySelectorAll)
-  const messageField = 'textarea[data-square-git-message]'
+  const messageField = 'textarea[data-square-git-message]', branchField = 'input[data-square-git-branch]'
   /** What the nearest element around this one holds, itself left out. */
   const beside = (element, selector) => {
     for (let around = parentOf(element); around; around = parentOf(around)) {
@@ -216,13 +217,25 @@
       if (found.length) return found
     }
   }
+  const linesOf = pair => {
+    if (!whole(pair[0]) || pair[0] < 0 || !whole(pair[1]) || pair[1] < pair[0]) throw 0
+    const lines = define([], 'toJSON', { __proto__:null, value:undefined })
+    define(lines, 0, { __proto__:null, value:pair[0], enumerable:true })
+    define(lines, 1, { __proto__:null, value:pair[1], enumerable:true })
+    return lines
+  }
   const gitItems = list => {
     // An array of its own: neither a setter nor a toJSON of the page's prototypes can change what is signed.
     const items = define([], 'toJSON', { __proto__:null, value:undefined })
     for (let i = 0; i < list.length; i++) {
-      const { path, digest } = list[i]
+      const { path, digest, change } = list[i]
       if (typeof path !== 'string' || typeof digest !== 'string') return null
-      define(items, i, { __proto__:null, value:{ __proto__:null, path, digest }, enumerable:true })
+      const item = { __proto__:null, path, digest }
+      if (change !== undefined) {  // one change of one file
+        if (list.length !== 1) return null
+        item.change = { __proto__:null, before:linesOf(change.before), after:linesOf(change.after) }
+      }
+      define(items, i, { __proto__:null, value:item, enumerable:true })
     }
     return items
   }
@@ -235,12 +248,35 @@
     }
     return names
   }
-  const gitOf = button => {
+  const gitOf = (button, asked) => {
     try {
-      const { verb, folder, items, operations, index, all } = parse(attribute(button, 'data-square-git'))
+      const { verb, folder, items, operations, index, all, programs, branch, head, pushed } = parse(asked)
       if (typeof folder !== 'string') return null
       const request = { __proto__:null, verb, folder }
-      if (verb === 'git_trust' || verb === 'git_stop') return request
+      if (verb === 'git_stop') return request
+      if (verb === 'git_trust' || verb === 'git_switch') {
+        const named = verb === 'git_trust' ? programs : branch
+        if (typeof named !== 'string') return null
+        request[verb === 'git_trust' ? 'programs' : 'branch'] = named
+        return request
+      }
+      if (verb === 'git_branch') {
+        const names = beside(button, branchField)
+        if (names?.length !== 1 || head !== null && typeof head !== 'string') return null
+        request.branch = valueOf(names[0])
+        request.head = head
+        return request
+      }
+      if (verb === 'git_amend' || verb === 'git_uncommit') {
+        if (typeof index !== 'string' || typeof pushed !== 'boolean') return null
+        request.index = index
+        request.pushed = pushed
+        if (verb === 'git_uncommit') return request
+        const texts = beside(button, messageField)
+        if (texts?.length !== 1) return null
+        request.message = messageOf(texts[0])
+        return request
+      }
       if (verb === 'git_stage' || verb === 'git_unstage' || verb === 'git_discard') {
         request.items = gitItems(items)
         return request.items?.length ? request : null
@@ -258,14 +294,16 @@
       return request.all === null && all !== null ? null : request
     } catch { return null }
   }
-  const captureGit = button => {
-    const git = gitOf(button), chat = currentChat()
+  const captureGit = (button, asked) => {
+    const git = gitOf(button, asked), chat = currentChat()
     if (git && chat) take({ __proto__:null, git, chat })
   }
-  const commitFrom = field => {
+  /** Enter in a field: the button beside it that asks for this. */
+  const answerFrom = (field, verb, other) => {
     const buttons = beside(field, 'button[data-square-git]')
     for (let i = 0; i < (buttons?.length ?? 0); i++) {
-      if (!disabledOf(buttons[i]) && gitOf(buttons[i])?.verb === 'git_commit') return captureGit(buttons[i])
+      const asked = attribute(buttons[i], 'data-square-git'), found = !disabledOf(buttons[i]) && gitOf(buttons[i], asked)?.verb
+      if (found && (found === verb || found === other)) return captureGit(buttons[i], asked)
     }
   }
   const captureName = field => {
@@ -285,7 +323,9 @@
     if (!event.isTrusted) return
     taken = undefined  // the browser may answer another key before the timer that ends a gesture
     if (!under(event, nameField)) naming = undefined
-    pressed = { button:under(event, gestureButton) }
+    // What the button asks is what it showed as it was pressed: the page may draw it again before it is let go.
+    const button = under(event, gestureButton)
+    pressed = { button, git:button && attribute(button, 'data-square-git'), review:button && attribute(button, 'data-square-review') }
   }
   const release = event => {
     const last = pressed
@@ -323,9 +363,10 @@
     release(event)
     if (!button || pressed && pressed.button !== button) return
     taken = undefined
-    if (attribute(button, 'data-square-git')) captureGit(button)
+    const git = attribute(button, 'data-square-git'), review = attribute(button, 'data-square-review')
+    if (git || pressed?.git) captureGit(button, pressed ? pressed.git : git)
     else if (attribute(button, 'data-square-act')) captureAct(button)
-    else if (attribute(button, 'data-square-review')) captureReview(button)
+    else if (review || pressed?.review) captureReview(pressed ? pressed.review : review)
     else if (attribute(button, 'data-square-saves')) captureSaves(button)
     else captureSave(button)
   }, true)
@@ -342,7 +383,12 @@
     }
     const message = under(event, messageField)
     if (message) {
-      if (name === 'Enter' && (meta(event) || ctrl(event))) commitFrom(message)
+      if (name === 'Enter' && (meta(event) || ctrl(event))) answerFrom(message, 'git_commit', 'git_amend')
+      return
+    }
+    const named = under(event, branchField)
+    if (named) {
+      if (name === 'Enter') answerFrom(named, 'git_branch')
       return
     }
     if (name === 'Meta' || name === 'Control' || name === 'Shift' || name === 'Alt' || modifier(event, 'AltGraph') ||

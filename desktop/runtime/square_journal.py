@@ -915,18 +915,80 @@ class Journal:
         with self.files._root() as root:
             _check_volume(root)
 
-    def landed(self, operation_id):
-        """Whether the disk holds this change, whatever its answer was."""
-        with suppress(*MALFORMED, OSError), self._locked():
-            return all('current' in entry for entry in self._load(operation_id, recover=True)['entries'].values())
-        return False
+    def _attempt(self, operation_id, before, after, metadata):
+        """Apply a change of the user's own, under the lock. Whether it is written, and what went wrong if anything did:
+        an answer without an error does not mean that it is written, and what fails once it is does not undo it."""
+        reason = ''
+        try:
+            reason = self._apply(operation_id, before, after, metadata).get('reason', '')
+        except (OSError, ValueError) as error:
+            reason = getattr(error, 'strerror', None) or str(error)
+        with suppress(*MALFORMED):
+            record = self._load(operation_id, recover=True)
+            return all('current' in entry for entry in record['entries'].values()), reason
+        return False, reason
+
+    def discard(self, operation_id, path, before, after):
+        """Write `after` in the place of the user's own text `before`, which `discards` lists until it is given back."""
+        with self._locked(write=True):
+            seen, pair = self._observe(path)
+            _require(pair == before)
+            return self._attempt(operation_id, {path: seen}, {path: after}, {
+                'by': 'discard', 'description': '', 'turn_id': '', 'moves': [], 'kinds': {path: 'discard'},
+                'additions': 0, 'deletions': 0})
+
+    def give_back(self, operation_id):
+        """Undo a discard. Whether the text is back, and what went wrong, by the rule of `_attempt`."""
+        try:
+            reason = self.undo(operation_id).get('reason', '')
+        except OSError as error:
+            reason = error.strerror or str(error)
+        with suppress(*MALFORMED), self._locked():
+            record = self._load(operation_id, recover=True)
+            return all(entry.get('undone') for entry in record['entries'].values()), reason
+        return False, reason
+
+    def _discarded(self, operation_id):
+        """The one file of a discard, whose text was not given back. The user undoes nothing else from Git's panel."""
+        record = self._load(operation_id)
+        _require(record['metadata'].get('by') == 'discard', 'This is not a discard.')
+        (path, entry), = record['entries'].items()
+        _require(not entry.get('undone'), 'This was given back already.')
+        return record, path, entry
 
     def discarded(self, operation_id):
-        """The path of a discard. The user undoes nothing else from Git's panel."""
         with self._locked():
-            record = self._load(operation_id)
-        _require(record['metadata'].get('by') == 'discard', 'This is not a discard.')
-        return next(iter(record['entries']))
+            return self._discarded(operation_id)[1]
+
+    def discarded_text(self, operation_id):
+        """The text that a discard replaced, to read when it can no longer be put back in its file."""
+        with self._locked():
+            _, path, entry = self._discarded(operation_id)
+            return path, self._pair(entry['before'])[0].decode('utf-8')
+
+    def discards(self):
+        """The texts that a discard replaced in this folder and that were not given back, the latest first. `ready`: the
+        file is still as the discard left it. And how many entries cannot be read: they hide no other."""
+        with self._locked():
+            found, unreadable = [], 0
+            for note in self.notes('.json'):
+                try:
+                    if json.loads(note.read_bytes())['metadata'].get('by') != 'discard':
+                        continue
+                    record = self._load(note.stem)
+                    (path, entry), = record['entries'].items()
+                    # In doubt, it is listed: the text can be read.
+                    if entry.get('undone') or 'current' not in entry and not record.get('pending'):
+                        continue
+                    now = None
+                    with suppress(OSError, ValueError):
+                        now = self._observe(path)[0]
+                    found.append(dict(operation=note.stem, path=path, created=record['created'],
+                                      ready=now is not None and 'current' in entry and _unchanged(now, entry['current'])))
+                except MALFORMED:
+                    self.authorize()  # a permission withdrawn is not a damaged entry
+                    unreadable += 1
+            return sorted(found, key=lambda row: row['created'], reverse=True), unreadable
 
     def fixed(self, path):
         """Why `save` would refuse this file whatever the text, '' when it can be edited."""

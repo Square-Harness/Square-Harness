@@ -4900,32 +4900,48 @@ that very folder, and `FOLDER_RELINKED` moves drafts, tabs, addresses and the pl
 **The user's Git** (desktop only) is apart from `square_git.py`, the isolated reader that
 the Assistant keeps. `square_git_status.py` lists what is staged and what is not and gives
 both texts of a difference. `square_git_write.py` turns Git on, stages, unstages, discards,
-commits and stops. Both ask `commands/git.rs`, which alone writes command lines and runs the Git of
+commits, changes or creates a branch, replaces or undoes the last commit, and stops. Both ask `commands/git.rs`, which alone writes command lines and runs the Git of
 the user's terminal, with their name, signature, hooks and filters. No tool leads there.
 
 - A click carries its request in `data-square-git`. The bridge rebuilds it at the click or at
   Cmd+Enter (the message is the text of the one `data-square-git-message` field around the
-  button) and `squareGitAct()` gives the answer. Rust parses it as an `Act` and refuses any
-  other verb or option. The ticket serves once, for its conversation, link and permissions.
+  button, a new branch's name that of `data-square-git-branch`), as the button was when it was
+  pressed: the page may draw it again before it is let go. Then `squareGitAct()` gives the
+  answer. Rust parses it as an `Act` and refuses any other verb or option. The ticket serves
+  once, for its conversation, link and permissions.
 - A repository names programs that Git runs. None runs until the user turned Git on
-  (`Grant`, `git-v1-*.json` in the profile, for one folder identity). `programs` digests the
-  hooks and the repository's own settings, but for branch tracking and remote addresses, and
-  any change asks again. `core.fsmonitor` is always off and submodules are never entered.
+  (`Grant`, `git-v1-*.json` in the profile, for one folder identity), for the `programs` that
+  the question showed. `programs` digests all that the folder of hooks holds and the
+  repository's own settings, but for branch tracking and remote addresses, and any change asks
+  again. A write checks it once more after it waited for its turn. `core.fsmonitor` is always off and submodules are never entered.
   A script or program that a hook calls elsewhere is not followed. Choosing Ask forgets the grants.
 - `digest` names what a row showed. `stage` lets Git read the files into a copy of the index,
   as `git add` would, checks that they did not change meanwhile, then writes those entries.
   A commit names the whole index, HEAD and the branch. Never take a shorter way.
 - A discard never deletes. A UTF-8 text whose permissions do not change goes through the journal
   (`by: 'discard'`), which `git_undo` reverses for these records only; the review of the
-  Assistant's edits ignores them. Rust checks that text too, and clears what the index
+  Assistant's edits ignores them. `Journal._attempt` alone says whether it was written: a
+  receipt without an exception does not mean so. `discards` lists the texts not given back,
+  after a restart too. Rust checks that text too, and clears what the index
   remembers of the file, or Git would call it changed by its size. Anything else goes to the trash, once
   Git has shown in a temporary folder that it can write the other version, then
   `checkout-index` without `-f`, so that nothing is written over.
+- One change of a file is an item with `change`, its lines in both texts, alone in its
+  request. `Status.part` makes the text and Git's filters convert it, then `Work::part` compares
+  every other line with the index, byte for byte, and refuses if one moved. To discard one,
+  only the journal will do, never the trash.
+- `git_switch` never forces: Git refuses to write over a change or an ignored file, and its
+  words are shown. Unsaved texts that differ on the other branch refuse it first, and so does a
+  commit that no branch holds. Hooks that the other branch brings do not run. `git_amend` and
+  `git_uncommit` carry `pushed`, what the user was told, and are refused if a server's branch
+  has the commit otherwise. `git_uncommit` moves only the branch, from the commit shown.
 - After `git commit`, only the repository says what happened: `differs` when a hook or another
   program changed the commit. A failure that follows is told beside it. Codes come from Git's
   own trace, never from its messages, which are translated.
 - `index.lock` is reported and never removed. There is no time limit: each operation has its
-  own thread and is polled, so saves, Undo and approvals go on, and Stop ends it.
+  own thread and is polled, so saves, Undo and approvals go on, and Stop ends it. What a hook
+  leaves in the background is stopped when Git ends. The end of what programs print is kept,
+  up to `MAX_BYTES` (`Tail`), and `cut` says so.
 - A worktree or a submodule keeps its data outside the linked folder, and a folder inside a
   repository has it above: `elsewhere` names what Git reads there. Accept a `.git` file only
   when its repository names the folder back.

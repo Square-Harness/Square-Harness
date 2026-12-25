@@ -22,7 +22,9 @@
   copies Square kept to undo its changes.
 - In Square Desktop, **Changes**, beside **Files**, shows what Git sees in the linked
   folder: compare, stage, unstage or discard files, and commit with a message. A
-  discarded text can be undone, and anything else goes to the Trash. Under the lists,
+  discarded text can be undone, even after a restart, and anything else goes to the Trash.
+  Stage, unstage or discard one change alone, change or create a branch, and amend or undo
+  the last commit. Under the lists,
   **Graph** shows the commits of every branch, and what each one changed. The button for
   the Assistant's edits, beside the message box, is now called **Edits**.
 - In Square Desktop, go to a definition in Python and Julia files, follow
