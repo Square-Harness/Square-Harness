@@ -871,7 +871,7 @@ its location, since two can have the same name. One that was moved, deleted or
 replaced by another at the same place is not listed. Being listed gives a folder
 no permission: it counts as this conversation's folder only once you link it.
 Deleting a conversation leaves its folder in the recent ones. On the
-start page **Link folder** creates a conversation and keeps your unsent message.
+start page **Link folder** creates a conversation and keeps your unsent message. The notebook opens once the folder is linked.
 After cloning a repository, link the new folder in the same way.
 
 Commands in this chat now start in that folder. The notebook, attachments
@@ -1721,8 +1721,8 @@ refused with a short message and the buttons redraw to the current state.
   scanned book, opens on the pages in view and fetches the others as you reach
   them; pages wider than those seen so far (a landscape page) refit the zoom once
   they appear, keeping your place. Use the − and + buttons, or pinch on a
-  trackpad, to zoom (the pages follow your fingers) and the percentage button
-  to fit the width. A PDF with an outline (its bookmarks: a
+  trackpad, to zoom (the pages follow your fingers), or type a percentage and press Enter. **Fit**
+  fits the width. A PDF with an outline (its bookmarks: a
   LaTeX document's sections with `hyperref`) has an **Outline** button left of
   the zoom. The outline opens over the left of the pages, as in the browser's
   viewer: an entry with entries under it opens and closes with its arrow
