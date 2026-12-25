@@ -27,6 +27,7 @@ from time import monotonic, time_ns
 from unicodedata import normalize
 import uuid
 
+from mathagent import notes, quotes
 from mathagent.gui.store import VIEW_RAW_BYTES, view_kind
 from mathagent.images import _SUFFIXES
 from mathagent.revisions import rows
@@ -38,7 +39,7 @@ from square_journal import Changed, Journal
 import square_git_view
 
 
-VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts', 'stamp', 'tex_names'))
+VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts', 'stamp', 'tex_names', 'quote'))
 VERBS |= square_git_view.VERBS  # the commits and branches: square_git_view.py
 ACTS = frozenset(('save', 'create', 'rename', 'trash'))
 
@@ -202,11 +203,16 @@ class Folder:
         # The page knows neither, and one put back after it was deleted needs both.
         self.traits = {}
         self.history = square_git_view.History()
+        # By conversation, the passages found on the disk for the message being sent, each under a receipt (`_quote`). The
+        # next message of the conversation takes their place.
+        self.quoted = {}
+        quotes.linked = self.linked_quote
 
     def clear(self, chat=None):
         self.history.clear(chat)
         with self.lock:
             self.streams = {verb: s for verb, s in self.streams.items() if chat is not None and s.owner[0] != chat}
+            self.quoted = {owner: found for owner, found in self.quoted.items() if chat is not None and owner != chat}
 
     def answer(self, chat, scope, request, journal):
         """`journal` supplies the root, its identity and the authorization, as for the other cards."""
@@ -217,6 +223,8 @@ class Folder:
                 result = self._page(verb, request, journal, (chat, scope['binding']))
             elif verb in square_git_view.VERBS:
                 result = self.history.answer(chat, scope, request, journal, shown(journal).allows)
+            elif verb == 'quote':
+                result = self._quote(chat, scope, journal, request)
             else:
                 result = getattr(self, '_' + verb)(journal, request)
             self._note(scope['revision'], journal, request, result)
@@ -249,6 +257,7 @@ class Folder:
         try:
             found = shown(journal).repository(path)
             head['repository'] = found[0] if found else ''  # not linked: the page says so
+            head['quotable'] = not found and journal.files.allows(path)
             if kind in ('image', 'pdf'):  # its bytes come with `raw`
                 with shown(journal)._open(path, directory=False) as fd:
                     info = os.fstat(fd)
@@ -266,6 +275,46 @@ class Folder:
             'Square does not change dependencies or build output.' if generated(path) else self._fixed(journal, path)
         return dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), modified_at=_date(version[4]),
                     text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data), fixed=fixed)
+
+    def _quote(self, chat, scope, journal, request):
+        """Passages of the linked folder that the user quotes in the message being sent. `text`: a JSON list of their file,
+        bounds and text. Each is looked for in the file as it is on the disk, with the rights of the Assistant's own reads,
+        and gets a receipt, the only thing the message carries (quotes.py). The answer never gives the text of a file."""
+        try:
+            asked = json.loads(_text(request, 'text'))
+        except (ValueError, RecursionError):
+            asked = None
+        if not isinstance(asked, list) or not all(isinstance(item, dict) and isinstance(item.get('file'), str) for item in asked):
+            raise FilesError('invalid')
+        rows, kept, texts = [], {}, {}
+        for item in asked:
+            path = item['file']
+            passage, = notes.checked_selections([{key: item.get(key) for key in ('start', 'end', 'text')}])
+            if path not in texts:
+                try:
+                    data, _ = journal.files.read_bytes(path, MAX_BYTES)
+                    texts[path] = decode_text(data, path.rpartition('/')[2])[0], ''
+                except FilesError as error:
+                    if error.code not in OF_FILE:
+                        raise
+                    texts[path] = None, refusal(path, error.code)['note']
+                except (ValueError, LookupError):
+                    texts[path] = None, _WHY['encoding']
+            text, note = texts[path]
+            found = notes.locate(text, [passage])[0] if text is not None else []
+            if not found:
+                rows.append({'file': path, 'note': note or 'This passage is no longer in the file.'})
+                continue
+            receipt = uuid.uuid4().hex
+            kept[receipt] = {'folder': scope['revision'], 'folder_name': Path(scope['root']).name, 'file': path, **found[0]}
+            rows.append({'file': path, 'receipt': receipt})
+        with self.lock:
+            self.quoted[chat] = kept
+        return {'quotes': rows}
+
+    def linked_quote(self, receipt):
+        with self.lock:
+            return next((dict(found[receipt]) for found in self.quoted.values() if receipt in found), None)
 
     @staticmethod
     def _fixed(journal, path):

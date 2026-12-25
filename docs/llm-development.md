@@ -5042,8 +5042,7 @@ the undo history. A file that goes by another path (renamed, its folder linked a
 its `OpenFile` (`move`), its tab's React key (`idOf`) and its editor: remounting it loses keys.
 A read with an old revision is refused; do not retry it without one.
 Images are `data:` addresses because the Content-Security-Policy allows no
-`blob:`. No Reply button there: a quote would carry private folder text
-into later prompts, sharing and memory. A reply's links use the
+`blob:`. Reply there counts as text the user pastes (see Reply, below). A reply's links use the
 revision saved with its message (`ReplyFolder`).
 
 `FolderPanel` is the only explorer of the linked folder: the same component
@@ -5425,6 +5424,21 @@ quote is added or sent: unsaved changes are saved first, since
 copied into the folder, the quote then naming the copy. `ChatView` attaches a
 quoted file of the open folder to the message.
 
+A quote of the linked folder also has `folder` (the revision of the link) and `folder_name`.
+Compare quotes and files by `quotedKey` (`linkedFile.ts`), never by `file` alone. Nothing is
+saved as it is quoted: only a gesture writes there, so the message is held (`UnsavedHold`). As it
+is sent, `checkedQuotes` asks the bridge's `quote`: `Folder._quote` finds each passage on the disk
+with `journal.files`, the Assistant's own scope, and gives a receipt, never text. The request then
+carries `{receipt, comment}` only, and `quotes.checked` puts the passage back through
+`quotes.linked`, which the desktop runtime sets. It is None on the web, where such a quote is
+refused as malformed. Receipts are in memory, one set per conversation. A quote with `folder` is
+never read in the workspace nor attached. It opens nothing: reads keep their own permission.
+`Command.prepare_dialogue` tells the model when a visible quote comes from a folder that is no
+longer the one linked, and `Conversation.goals` keeps such quotes with the user's requests of
+private turns. `chat_share` leaves their text out.
+In `FileViewer`, the bubble of a linked file is a keyed sibling of what draws the file, so it
+stays open when changes to review appear, and finds its passage again in the new editor.
+
 ### Questions on a card
 
 `ask_user` (`mathagent/questions.py`, `components/QuestionCard.tsx`) lets the Assistant put
@@ -5694,7 +5708,8 @@ an attachment safely should describe the omission in the snapshot.
 Filter discarded messages and their chains before collecting text, titles,
 files, definitions or results. Preserve original message positions for Office
 receipts. The viewer marks files added solely for quotations in `quote_only`.
-Export only the passage and comment for those files. `share_outputs` checks
+Export only the passage and comment for those files, and the comment alone for a passage
+of the linked folder. `share_outputs` checks
 Office delivery receipts and Document and TikZ creation records in this
 conversation. Read the original bytes with the same anchored file checks as
 other downloads and verify saved digests. A newer workspace file cannot

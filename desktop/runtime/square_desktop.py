@@ -658,8 +658,18 @@ Respect later instructions when the original result arrives.
         return self.inspection or self.dialogue and self.dialogue.reader
 
     def prepare_dialogue(self, chat, user_at, model, client):
+        from mathagent.gui import store
+        quoted = {q['folder'] for item in [*store.turn_material(chat, user_at)['transcript'], *chat['transcript'][user_at:user_at + 1]]
+                  for q in item.get('quotes') or () if 'folder' in q}
+        if self.scope and quoted:
+            quoted -= {self.scope['revision'], *self.client.changes.earlier(self.chat, self.scope)}
+        if quoted:
+            said = ('\nSome passages the user quoted come from a folder that is no longer linked to this conversation. Its '
+                    'files are neither in the folder linked now nor in the Square workspace, even under the same names. '
+                    'Rely on the quoted text only.\n')
+            self.assistant_policy += said
+            self.routing_policy += said
         if self.scope:
-            from mathagent.gui import store
             ended = {r.get('turn_id') for r in chat.get('turn_records') or () if r.get('status') == 'complete'}
             ended.update(s['id'] for s in store.all_chains(chat) if s.get('status') == 'complete')
             self.answered = frozenset(item.get('chain') for item in store.turn_material(chat, user_at)['transcript']

@@ -5,9 +5,9 @@
 // conversation has a linked folder besides the workspace. Desktop app only: on the web nothing here is reached.
 
 import { createContext, useSyncExternalStore } from 'react'
-import { api, type ViewedFile } from './api'
-import { hasFolder, readFolderBytes, readFolderFile, unlinkedFile, watchLinks, type FolderFile } from './folder'
-import { linkedKey, type ViewerTarget } from './router'
+import { api, isFileQuote, type FileQuote, type QuoteReceipt, type ReplyQuote, type ViewedFile } from './api'
+import { findPassages, folderNow, hasFolder, placeNow, readFolderBytes, readFolderFile, unlinkedFile, watchLinks, type FolderFile } from './folder'
+import { fileTabKey, linkedKey, type ViewerTarget } from './router'
 
 /** The reply being drawn: the revision of the folder linked when its message was sent, '' when unknown (a reply being
  * written, an older conversation). null: this text is not a reply, its links name files of the workspace. */
@@ -32,7 +32,7 @@ export async function readLinkedFile({ path, folder }: ViewerTarget): Promise<Vi
   if ('refused' in value) return { ...closed(value.note), gone: value.refused === 'missing' }
   const facts = { ...file, size: value.size, updated_at: value.modified_at }
   if ('text' in value) return { ...facts, kind: value.kind, text: value.text, encoding: value.encoding, sha256: value.sha256,
-    line_breaks: value.line_breaks, editable: !value.fixed, ...(value.fixed && { note: value.fixed }) }
+    line_breaks: value.line_breaks, editable: !value.fixed, quotable: value.quotable, ...(value.fixed && { note: value.fixed }) }
   const bytes = await readFolderBytes(path, folder)
   return 'refused' in bytes ? closed(bytes.note) : { ...facts, kind: value.kind, blob: bytes.blob, sha256: bytes.sha256 }
 }
@@ -79,6 +79,32 @@ export async function linkedTarget(path: string, folder: string): Promise<{ targ
   if (found && 'refused' in found && found.refused === 'denied') return linked(found.folder)
   // The reply's folder is no longer the one linked: the viewer says so.
   return now ? linked(folder) : { target: workspace }
+}
+
+/** The file a passage is quoted from (Reply): of the workspace, or of the linked folder by the revision it has now. */
+type QuotedFile = Pick<FileQuote, 'file' | 'folder' | 'folder_name'>
+export const quoteTarget = ({ file, folder }: QuotedFile): ViewerTarget =>
+  folder === undefined ? { kind: 'file', path: file } : { kind: 'folder', ...placeNow(folder, file) }
+/** The same for two quotes of one file, and only then: a path of the workspace never equals one of a linked folder. */
+export const quotedKey = (quote: QuotedFile) => fileTabKey({ viewer: quoteTarget(quote) })!
+
+/** The passages of a message about to be sent, as they go. Those of the linked folder are looked for on the disk first: the
+ * message then carries a receipt in their place. Throws, and nothing is sent, when one is no longer there. */
+export async function checkedQuotes(quotes: ReplyQuote[]): Promise<(ReplyQuote | QuoteReceipt)[]> {
+  const linked = quotes.filter((quote): quote is FileQuote & { folder: string } => isFileQuote(quote) && quote.folder !== undefined)
+  if (!linked.length) return quotes
+  const refuse = (quote: FileQuote, why: string) => new Error(`Not sent. The passage of “${quote.file}”, line ${quote.start[0]}, cannot go with the message. ${why} Remove it, or quote it again.`)
+  const now = await folderNow(), places = linked.map((quote) => placeNow(quote.folder, quote.file))
+  const left = places.findIndex(({ folder }) => folder !== now)
+  if (left >= 0) throw refuse(linked[left], 'Its folder is no longer linked to this conversation.')
+  const found = await findPassages(now!, linked.map(({ start, end, text }, i) => ({ file: places[i].path, start, end, text })))
+  return quotes.map((quote) => {
+    const at = linked.indexOf(quote as typeof linked[number])
+    if (at < 0) return quote
+    const one = found[at]
+    if (!('receipt' in one)) throw refuse(linked[at], one.note)
+    return { receipt: one.receipt, comment: quote.comment }
+  })
 }
 
 /** An image for the page. As data: the page's Content-Security-Policy allows no blob: image. */

@@ -319,7 +319,8 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
         {row && both && !!both.blocks.length && both.before === both.now && <p className="changes-state">Only the line breaks changed (Windows or Unix), or the mark at the start of the file.</p>}
         {file && file.text === undefined ? <p className="muted">{file.note}</p> : file && compared ? <DiffEditor split={split} name={file.name} value={text} disk={file.text} readOnly={!file.editable} handle={view.editor} diff={diff}
             compared={compared} server={matched && row ? compared.blocks : null} onBlocks={setBlocks} acts={acts} onAct={onAct} onChange={view.onText}
-            texPath={texPathOf(linkedKey(folder, path))} {...own && { file: linkedKey(folder, path), lines: view.lines }} />
+            texPath={texPathOf(linkedKey(folder, path))} {...own && { file: linkedKey(folder, path), lines: view.lines }}
+            onNumber={view.comment} overlay={view.quotes} margin={!!view.quotes} />
           : !error && <Loading />}
       </div>
       <OverviewRuler scroller={box} marks={marks} drawn={blocks} reverted={NONE} />

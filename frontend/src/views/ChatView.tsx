@@ -48,7 +48,7 @@ import { FilePanel } from './FileView'
 import { showInEditor } from '../toReview'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { ReplyFolder, useUnlinked } from '../linkedFile'
+import { checkedQuotes, ReplyFolder, useUnlinked } from '../linkedFile'
 import { fileTabKey, go, goStart, href, openFile, openResult, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
@@ -687,12 +687,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
       // A file quoted (Reply in the viewer) goes with the message too, as an attachment, when it is in the open folder.
       // (The open folder is the interface root when its path is empty.)
+      const passages = await checkedQuotes(quoted)
       const folder = app.status?.workspace_path, prefix = folder ? folder + '/' : ''
-      const quotedFiles = quoted.flatMap((quote) => isFileQuote(quote) && folder != null && quote.file.startsWith(prefix)
+      const quotedFiles = quoted.flatMap((quote) => isFileQuote(quote) && quote.folder === undefined && folder != null && quote.file.startsWith(prefix)
         ? [quote.file.slice(prefix.length)] : [])
       const message = { content: body, files: [...new Set([...submitted, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
         ...(quotedFiles.length ? { quote_only: quotedFiles.filter(path => !submitted.has(path)) } : {}),
-        ...(quoted.length ? { quotes: quoted } : {}) }
+        ...(quoted.length ? { quotes: passages } : {}) }
       if (free) {
         // An unavailable launcher falls back to manual review. Send the message only once.
         const submission = registerTurn ? await registerTurn(chatId, message).catch(() => undefined) : undefined

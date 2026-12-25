@@ -9,6 +9,7 @@
 
 import { useContext, useEffect, useLayoutEffect, useState, type RefObject } from 'react'
 import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
+import { quotedKey } from '../linkedFile'
 import { asked, fileLines, offsetOf, passageText, posOfBound, posOfOffset, selectionsOf, type Pos } from '../selections'
 import { EditorMargin } from './CodeEditor'
 import type { EditorHandle } from '../editor/handle'
@@ -35,9 +36,12 @@ export function placed(lines: string[], quote: FileQuote): Span | null {
 /** The bounds and text of a span as a quote carries them (selections.ts). */
 const boundsOf = (lines: string[], span: Span) => selectionsOf(lines, [{ id: '', ...span }])[0] ?? null
 
-/** Passages of the text file `path` open in `editor`: the editor's own selection; a quote found again in the text as
+/** The file whose passages are quoted: its path in the workspace, or in the linked folder with that folder. */
+type Quoted = Pick<FileQuote, 'file' | 'folder' | 'folder_name'>
+
+/** Passages of the text file `of` open in `editor`: the editor's own selection; a quote found again in the text as
  * it is now. */
-export function fileSource(path: string, editor: RefObject<EditorHandle | null>): QuoteSource {
+export function fileSource(of: Quoted, editor: RefObject<EditorHandle | null>): QuoteSource {
   const placeOf = (lines: string[], span: Span) => editor.current?.placeOf(offsetOf(lines, span.start), offsetOf(lines, span.end)) ?? null
   return {
     placeholder: 'Comment on this passage',
@@ -49,17 +53,17 @@ export function fileSource(path: string, editor: RefObject<EditorHandle | null>)
       const bounds = boundsOf(lines, span)
       const place = bounds?.text.trim() ? placeOf(lines, span) : null
       if (!bounds || !place) return null
-      return { where: { file: path, start: bounds.start, end: bounds.end }, text: bounds.text, place, marked: true, spot: null,
+      return { where: { ...of, start: bounds.start, end: bounds.end }, text: bounds.text, place, marked: true, spot: null,
         upward: selected.backward }
     },
     locate(quote, _root, chip): Picked | null {
-      if (!isFileQuote(quote) || quote.file !== path) return null
+      if (!isFileQuote(quote) || quotedKey(quote) !== quotedKey(of)) return null
       if (!editor.current) return null
       const lines = fileLines(editor.current.text())
       const span = placed(lines, quote)
       const bounds = span && boundsOf(lines, span)
       const found = span && placeOf(lines, span)
-      if (bounds && found) return { where: { file: path, start: bounds.start, end: bounds.end }, text: quote.text, place: found, marked: true,
+      if (bounds && found) return { where: { ...of, start: bounds.start, end: bounds.end }, text: quote.text, place: found, marked: true,
         spot: null, upward: false }
       // Its text is no longer in the file: the bubble goes to the line it was on, unmarked.
       const line = { line: Math.min(quote.start[0], lines.length), ch: 0 }
@@ -70,18 +74,18 @@ export function fileSource(path: string, editor: RefObject<EditorHandle | null>)
         range.selectNodeContents(chip)
         place = placeOfRange(range)
       }
-      return { where: { file: path, start: quote.start, end: quote.end }, text: quote.text, place, marked: false, spot: null, upward: false }
+      return { where: { ...of, start: quote.start, end: quote.end }, text: quote.text, place, marked: false, spot: null, upward: false }
     },
   }
 }
 
-/** A whole line of the text file `path` open in `editor`, from its number; null when it has no text. */
-export function linePassage(path: string, editor: EditorHandle, line: number): Picked | null {
+/** A whole line of the text file `of` open in `editor`, from its number; null when it has no text. */
+export function linePassage(of: Quoted, editor: EditorHandle, line: number): Picked | null {
   const lines = fileLines(editor.text())
   if (line > lines.length) return null
   const span = { start: { line, ch: 0 }, end: { line, ch: lines[line - 1].length } }, bounds = boundsOf(lines, span)
   if (!bounds?.text.trim()) return null
-  return { where: { file: path, start: bounds.start, end: bounds.end }, text: bounds.text,
+  return { where: { ...of, start: bounds.start, end: bounds.end }, text: bounds.text,
     place: editor.placeOf(offsetOf(lines, span.start), offsetOf(lines, span.end)), marked: true, spot: null, upward: false }
 }
 /** A whole line of the file `file` as it is now, from the cell of its number in a diff; null for any other cell, and when

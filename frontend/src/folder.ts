@@ -29,6 +29,8 @@ export type FolderListing = Answer & { entries: FolderEntry[]; omitted: string[]
 export interface FolderText {
   path: string; name: string; kind: 'text' | 'markdown'; size: number
   modified_at: string; text: string; encoding: string; line_breaks: 'lf' | 'crlf' | 'cr' | 'mixed' | null; sha256: string; fixed: string
+  /** Whether the Assistant may read this file: only then can a passage of it be quoted. */
+  quotable?: boolean
 }
 /** An image or a PDF: its bytes come with readFolderBytes. */
 export interface FolderMedia { path: string; name: string; kind: 'image' | 'pdf'; size: number; modified_at: string }
@@ -187,6 +189,14 @@ export async function folderTexNames(path: string, folder: string, unsaved: Reco
   if ('refused' in names) throw new Error(names.note)
   return names
 }
+/** The passages of a message about to be sent, looked for on the disk: a receipt for each, or why there is none. */
+export type FoundPassage = { file: string } & ({ receipt: string } | { note: string })
+export async function findPassages(folder: string, passages: { file: string; start: [number, number]; end: [number, number]; text: string }[]): Promise<FoundPassage[]> {
+  return (await ask({ verb: 'quote', folder, text: JSON.stringify(passages) })).quotes
+}
+/** The folder linked now, asked again: what the earlier revisions became is then known too (placeNow). Null for none. */
+export const folderNow = (): Promise<string | null> => ask({ verb: 'drafts' })
+  .then((answer: Answer) => answer.folder, (reason) => { if ((reason as { unlinked?: boolean }).unlinked) return null; throw reason })
 /** A file of the linked folder was saved here. */
 export const FOLDER_SAVED = 'square-folder-saved'
 /** Tell the app which files have unsaved changes (squareUnsavedPaths), so that the Assistant does not write over them. */

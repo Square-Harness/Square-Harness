@@ -28,7 +28,7 @@ import { useInFront, useOnScreen } from '../keptTabs'
 import { Beside } from '../components/SideBySide'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
-import { dataUrl, FolderBase, linkedChange, readLinkedFile, sameChange, unreadable, useUnlinked, type LinkedChange } from '../linkedFile'
+import { dataUrl, FolderBase, linkedChange, quotedKey, readLinkedFile, sameChange, unreadable, useUnlinked, type LinkedChange } from '../linkedFile'
 import { FOLDER_LINKED, FOLDER_SAVED, folderDiff, hasFolder, repositoryOf, saveFolderFile, type FolderDiff, type FolderRefusal, type FolderSaved } from '../folder'
 import { drafts, saveDocument, showLinked, texDrafts, useOpenFile, useUnsavedFiles, type NotSaved } from '../fileDrafts'
 import { DiffView } from '../components/Changes'
@@ -79,6 +79,8 @@ export type ShownFile = {
   state: string; saveButton: ReactNode; reply: ReactNode
   /** Comment on a line, where its passages can be quoted. */
   comment?: (line: number) => void
+  /** The passages quoted from the file, for the margin of the editor: in the file's own tab only. */
+  quotes?: ReactNode
 }
 /** The name the viewer keeps a write-up's file under while it is not in the folder (its drafts, its tab): no path of
  * the folder starts this way. */
@@ -984,22 +986,25 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const beside = useRouteValue(assistantChat), quoteChat = changes ? changes.chat : beside
   const { quotes: chatQuotes, editing: chatEditing, setQuotes, setEditing: setQuoteEditing } = useDraftQuotes(quoteChat ?? null)
   const jupyter = isJupyter(file)
-  // Not from the linked folder: what comes from it stays out of later prompts, shares and memory, and a quoted passage
-  // would enter them all with the message.
-  const quotable = quoteChat != null && !snapshot && !linked && (file?.kind === 'text' && (!jupyter || editing) || file?.kind === 'markdown' && editing)
-  const fileQuotes = useMemo(() => chatQuotes.filter((quote): quote is FileQuote => isFileQuote(quote) && quote.file === path), [chatQuotes, path])
-  const editingHere = quotable && !changes && chatEditing && fileQuotes.includes(chatEditing as FileQuote) ? chatEditing : null
+  // From the linked folder, a passage is what the user copies into the message: only of a file the Assistant may read, in
+  // the folder linked now. The quote says which folder, and is looked for on the disk as it is sent (linkedFile.ts).
+  const quotable = quoteChat != null && !snapshot && (!linked || !unlinked && !!original?.quotable) && (file?.kind === 'text' && (!jupyter || editing) || file?.kind === 'markdown' && editing)
+  const quotedOf = useMemo(() => linked ? { file: linked.path, folder: linked.folder, folder_name: original?.folderName ?? '' } : { file: path }, [path, linked?.folder, linked?.path, original?.folderName])
+  const fileQuotes = useMemo(() => chatQuotes.filter((quote): quote is FileQuote => isFileQuote(quote) && quotedKey(quote) === quotedKey(quotedOf)), [chatQuotes, quotedOf])
+  // A file of the linked folder is drawn in its own tab with the changes left to review in it.
+  const ownTab = !changes || !!changes.when
+  const editingHere = quotable && ownTab && chatEditing && fileQuotes.includes(chatEditing as FileQuote) ? chatEditing : null
   const inChanges = !!changes, seen = changes?.seen
   const quoteSource = useMemo(() => {
-    const source = fileSource(path, textEditor)
+    const source = fileSource(quotedOf, textEditor)
     // A quote is edited in the file's own tab.
-    if (!seen) return source
+    if (!seen || ownTab) return source
     const pick: typeof source.pick = (...given) => {
       const selected = textEditor.current?.selection()
       return selected && seen(selected.from, selected.to) ? source.pick(...given) : null
     }
-    return { ...source, pick, locate: () => null }
-  }, [path, seen])
+    return { ...source, pick, locate: linked ? source.locate : () => null }
+  }, [quotedOf, seen, ownTab, !linked])
   const editorBox = useMemo(() => ({ get current() { return textEditor.current?.scroller() ?? null } }), [])
   const draftLines = useMemo(() => fileLines(draft), [draft])
   /** The file a passage is quoted from, as the conversation will read it: the passage is located in the file as saved,
@@ -1007,12 +1012,13 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
    * goes on with the copy). Null when that failed: the message above says why, and nothing is quoted. */
   const quotedFile = async () => {
     if (writeup) return (await toFolder())?.tex ?? null
-    return !dirty || await save() ? path : null
+    // In the linked folder, only the user's own gesture on Save writes: the message waits for it (UnsavedHold).
+    return linked || !dirty || await save() ? path : null
   }
-  const inFile = (quote: ReplyQuote, file: string) => isFileQuote(quote) ? { ...quote, file } : quote
+  const inFile = (quote: ReplyQuote, file: string) => isFileQuote(quote) && !linked ? { ...quote, file } : quote
   const opener = useRef<((passage: Picked) => void) | null>(null)
   const commentLine = quotable ? (line: number) => {
-    const passage = textEditor.current && linePassage(path, textEditor.current, line)
+    const passage = textEditor.current && linePassage(quotedOf, textEditor.current, line)
     if (passage) opener.current?.(passage)
   } : undefined
   const quoting = quotable && <ReplySelection root={editorBox} enabled comment={opener} source={quoteSource} sendable={!!quoteChat} editing={editingHere}
@@ -1276,11 +1282,13 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     </div>
   </Modal>
   if (changes) return <>
-    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: saves(), notices: <>{notices}{changed}</>, state, saveButton, reply: quoting, comment: commentLine })}
+    {!!linked && <Fragment key="reply">{quoting}</Fragment>}
+    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: saves(), notices: <>{notices}{changed}</>, state, saveButton, reply: !linked && quoting, comment: commentLine, quotes: ownTab && quoteMargin })}
     {replaceDialog}
   </>
   return (
     <>
+      {!!linked && <Fragment key="reply">{quoting}</Fragment> /* the bubble stays open when the changes to review are drawn, or no longer */}
       {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · ${unlinked ? '' : 'linked folder '}${original?.folderName || ''}` : displayPath(path))} onClose={onClose!} files={linked && filesMenu}
         meta={<>{hasFolder() || split ? <>{state && <><span className="file-view-state-inline">{state}</span> · </>}{meta}</>  // a long path is cut, never the state
           : <>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}</>}<span className="sr-only" role="status">{state}</span></>}
@@ -1339,7 +1347,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
         {file?.kind === 'text' && (jupyter && !editing ? <FolderBase.Provider value={linked?.folder ?? null}><NotebookDocument text={draft} linkBase={folderOf(linked?.path ?? file.path)} /></FolderBase.Provider>
           : <FileEditor file={path} id={open.id} before={before} disk={original?.text} name={file.name} value={draft} onChange={setDraft} handle={textEditor} lines={lines} errorLines={errorLines} readOnly={fixed}
           onSyncClick={file.pair ? (line) => void toPdf(line) : undefined} overlay={quoteMargin} margin={!!quoteMargin} />)}
-        {quoting}
+        {!linked && quoting}
         {file?.kind === 'too_large' && <p className="muted file-view-note">{file.note || 'This file is too large to open here.'}</p>}
         {file?.kind === 'unsupported' && <p className="muted file-view-note">{file.note || 'This kind of file cannot be shown here.'}</p>}
       </div>

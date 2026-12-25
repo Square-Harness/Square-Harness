@@ -552,7 +552,7 @@ class Changes:
         """The very folder a conversation is linked to: its path, and what the native part identifies it by."""
         return chat, scope['root'], scope.get('folder') or tuple(scope['identity'])
 
-    def _earlier(self, chat, scope):
+    def earlier(self, chat, scope):
         """The other revisions under which this conversation was linked to this same folder. Each link gives a new one."""
         with self.telling:
             here = self._place(chat, scope)
@@ -720,7 +720,7 @@ class Changes:
             acts = verb in ACTS | review_state.ACTS | square_git_write.ACTS
             if not acts and verb not in FOLDER_VERBS | review_state.READS and not git:
                 raise ValueError('The page can only read the linked folder.')
-            earlier = self._earlier(chat, scope)
+            earlier = self.earlier(chat, scope)
             if request.get('folder') != scope['revision'] and (acts or request.get('folder') not in (None, *earlier)):
                 raise ValueError('This conversation is now linked to another folder. Open the file again.')
             if verb == 'browse':

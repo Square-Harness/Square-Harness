@@ -9,7 +9,8 @@ import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffec
 import { createPortal } from 'react-dom'
 import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
 import { placeOfRange, type Place as PagePlace } from '../editor/place'
-import { openViewer, parse } from '../router'
+import { quotedKey, quoteTarget } from '../linkedFile'
+import { fileTabKey, openViewer, parse } from '../router'
 import { CheckIcon, CloseIcon, CommentAddIcon, CommentIcon, FileIcon, ReplyIcon, TrashIcon } from './Icons'
 import { Markdown } from './Markdown'
 import { MathMacros } from './MathMacros'
@@ -159,7 +160,7 @@ export type QuoteSource = {
 /** The quote of a passage with a comment. */
 const quoteOf = (passage: Picked, comment: string): ReplyQuote => ({ ...passage.where, text: passage.text, comment })
 const quoteKey = (quote: ReplyQuote) => JSON.stringify(isFileQuote(quote)
-  ? [quote.file, quote.start, quote.end, quote.text, quote.comment] : [quote.reply, quote.text, quote.comment])
+  ? [quote.folder, quote.file, quote.start, quote.end, quote.text, quote.comment] : [quote.reply, quote.text, quote.comment])
 const sameQuote = (a: ReplyQuote, b: ReplyQuote) => quoteKey(a) === quoteKey(b)
 
 /** The passage selected in a reply under `root`, or null: both ends in the same reply. */
@@ -187,7 +188,8 @@ const withSpot = (quote: ReplyQuote, spot: Spot | null): ReplyQuote => spot ? Ob
 
 /** The quotes of the message box as kept in the conversation's draft, with where their passages are. */
 export const storedQuotes = (quotes: ReplyQuote[]) => quotes.map((quote) => isFileQuote(quote)
-  ? { file: quote.file, start: quote.start, end: quote.end, text: quote.text, comment: quote.comment }
+  ? { file: quote.file, start: quote.start, end: quote.end, text: quote.text, comment: quote.comment,
+    ...(quote.folder !== undefined && { folder: quote.folder, folder_name: quote.folder_name }) }
   : { reply: quote.reply, text: quote.text, comment: quote.comment, spot: (quote as Spotted)[SPOT] ?? null })
 
 const isBound = (value: unknown): value is [number, number] =>
@@ -197,9 +199,11 @@ const isBound = (value: unknown): value is [number, number] =>
 export function restoredQuotes(value: unknown): ReplyQuote[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((item) => {
-    const { reply, file, start, end, text, comment, spot } = (item ?? {}) as Record<string, unknown>
+    const { reply, file, start, end, text, comment, spot, folder, folder_name } = (item ?? {}) as Record<string, unknown>
     if (typeof text !== 'string' || !text || typeof comment !== 'string') return []
-    if (typeof file === 'string' && file && isBound(start) && isBound(end)) return [{ file, start, end, text, comment }]
+    if (typeof file === 'string' && file && isBound(start) && isBound(end)) return [{ file, start, end, text, comment,
+      // Never taken for a passage of the workspace: what says its folder is kept as it is, and judged when it is used.
+      ...(folder !== undefined && { folder: String(folder), folder_name: String(folder_name ?? '') }) }]
     if (!Number.isInteger(reply)) return []
     const place = Array.isArray(spot) && spot.length === 2 && spot.every(Number.isInteger) ? spot as Spot : null
     return [withSpot({ reply: reply as number, text, comment }, place)]
@@ -404,6 +408,14 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
     return () => { window.removeEventListener('scroll', move, true); window.removeEventListener('resize', move) }
   }, [passage])
 
+  // A file of the linked folder is drawn by another editor when the Assistant changes it: the bubble goes on in that one.
+  useEffect(() => {
+    const element = root.current
+    if (!open || !passage || !element || !('folder' in passage.where) || passage.place.under(element)) return
+    const found = live.current.source.locate(quoteOf(passage, ''), element, bubble.current, live.current.macros)
+    if (found) setPassage(found)
+  })
+
   // While the comment is typed, the passage stays marked (the browser's selection leaves it for the field).
   useEffect(() => {
     if (open && !drawing && passage?.marked) return passage.place.mark()
@@ -483,17 +495,18 @@ const showReply = (index: number) =>
 
 /** Opens a quoted file in the viewer at the passage's lines. */
 export const showFileQuote = (quote: FileQuote) =>
-  openViewer({ kind: 'file', path: quote.file, lines: { start: quote.start[0], end: quote.end[0] } })
+  openViewer({ ...quoteTarget(quote), lines: { start: quote.start[0], end: quote.end[0] } })
 
 /** Opens a quoted file to edit its quote, when the viewer does not show it already: the Reply bubble of the file then
  * brings the passage into view (no lines given: they would be selected in the editor, and become the passage). */
 export const openFileQuote = (quote: FileQuote) => {
   const shown = parse(window.location.hash).viewer
-  if (shown?.kind !== 'file' || shown.path !== quote.file) openViewer({ kind: 'file', path: quote.file })
+  if (fileTabKey({ viewer: shown }) !== quotedKey(quote)) openViewer(quoteTarget(quote))
 }
 
 /** "name.tex, line 12", "name.tex, lines 12–14": where a quoted passage of a file is. */
-export const fileQuotePlace = (quote: FileQuote) => (quote.file.split('/').pop() || quote.file) + ', '
+export const fileQuotePlace = (quote: FileQuote) => (quote.file.split('/').pop() || quote.file)
+  + (quote.folder === undefined ? ', ' : ` in the linked folder ${quote.folder_name}, `)
   + (quote.start[0] === quote.end[0] ? `line ${quote.start[0]}` : `lines ${quote.start[0]}–${quote.end[0]}`)
 
 /** The passage and the comment in full, for a chip's hover title. */

@@ -11,6 +11,8 @@ import json
 from pathlib import PurePosixPath
 import uuid
 
+from mathagent import quotes
+
 from mathagent.source_views.contracts import (
     Coverage, Selection, Target, VERSION, path_valid, valid_digest,
 )
@@ -160,7 +162,8 @@ class Conversation:
                 continue
             if record['status'] != 'complete':
                 cut.add(len(self.goals))
-            self.goals.append(item['content'])
+            # A passage quoted from this folder is part of what the user wrote.
+            self.goals.append(quotes.request(item['content'], [q for q in item.get('quotes') or () if 'folder' in q]))
             self.turns.add(turn)
             if tag:
                 matching[turn] = len(self.goals) - 1

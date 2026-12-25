@@ -4009,6 +4009,20 @@ lines cannot. A write-up kept with its job is
 quoted from its copy in your folder, made at your first reply (see
 [Write-up](#write-up)).
 
+**In the linked folder** (Square Desktop), select a passage of a file and choose
+**Reply** in the same way, also in **To review**, where a click on a line's number
+comments on that line. The message tells the Assistant the folder, the file and the
+lines, and that a file of the same name in the workspace is another one. The passage
+is what you chose to put in your message, as if you had pasted it: it goes to the
+model with it and stays in the conversation. It does not open the folder to the
+Assistant. If the file has unsaved changes, the message waits and offers **Save and
+send**. As you send, Square looks for each passage in the file on disk. If it was
+changed or renamed, or if the conversation is no longer linked to that folder, nothing
+is sent: a line says which passage, and your message stays in the box. There is no
+Reply on a file the Assistant may not read: a secret, a dependency, build output, or
+a repository that is not linked. A shared copy of the conversation keeps your comment
+and leaves the passage out.
+
 Rendered Markdown notes are the exception: they keep their own conversation
 and their block-by-block **Ask** (see
 [Asking from your notes](#asking-from-your-notes)), and have no Reply. Reply

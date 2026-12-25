@@ -14,8 +14,18 @@ item's `quotes`). The routing step, the Assistant and its workers read the messa
 (`request`): that text is the turn's query, so it stays in the conversation's history for later turns and a paused
 turn resumes with it. A passage of a file is given with where it is in the file as saved when the turn starts
 (notes.locate), or said to be no longer in it.
+
+In the desktop app, a passage can also come from the folder linked to the conversation. The request then carries only
+{'receipt', 'comment'}: the runtime found the passage in that folder as the message was sent (square_folder.py), and
+gives it back here with `folder`, the revision of the link, and `folder_name`. Such a path is never read in the
+workspace.
 """
+import json
+
 from . import notes
+
+# Set by the desktop runtime: the passage of the linked folder kept under a receipt, or None. Elsewhere there are none.
+linked = None
 
 REPLY_KEYS = {'reply', 'text', 'comment'}
 FILE_KEYS = {'file', 'start', 'end', 'text', 'comment'}
@@ -42,6 +52,12 @@ def checked(value):
         comment = item.get('comment', '') if keys else ''
         if not isinstance(comment, str):
             raise ValueError("A quote's comment is text")
+        if linked is not None and 'receipt' in keys <= {'receipt', 'comment'}:
+            found = linked(item['receipt']) if isinstance(item['receipt'], str) else None
+            if found is None:
+                raise ValueError('A passage of the linked folder could not be checked. Send the message again.')
+            out.append({**found, 'comment': comment.strip()})
+            continue
         if {'file', 'start', 'end', 'text'} <= keys <= FILE_KEYS:
             out.append(_file_quote(item, comment))
             continue
@@ -78,6 +94,10 @@ def _lines(start, end):
 def _where(quote, read):
     """Where a quoted passage of a file is: its file, and its lines in the file as saved now (`read(path)`: the file's
     text, or None when it cannot be read, and its path as the model's tools name it)."""
+    if 'folder' in quote:
+        return (f'from the file {json.dumps(quote["file"], ensure_ascii=False)} of the linked folder '
+                f'{json.dumps(quote["folder_name"], ensure_ascii=False)}, '
+                f'{_lines(quote["start"][0], quote["end"][0])} as saved when the user sent this message')
     text, path = read(quote['file']) if read else (None, quote['file'])
     if text is None:
         return f'from the file {path} ({_lines(quote["start"][0], quote["end"][0])} when quoted; '\
@@ -112,5 +132,8 @@ def request(content, quotes, read=None):
         where = ', ' + _where(quote, read) if 'file' in quote else ''
         parts.append((f'Passage {number}{where}:\n' if count > 1 else f'Passage{where}:\n') + _quoted(quote['text'])
                      + (f'\nTheir comment on it: {quote["comment"]}' if quote['comment'] else ''))
+    if any('folder' in q for q in quotes):
+        parts.append('The linked folder is the one linked to this conversation when this message was sent. A file of the '
+                     'same name in the Square workspace, or in a folder linked later, is another file.')
     parts.append('Their message:\n' + content)
     return '\n\n'.join(parts)

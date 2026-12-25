@@ -84,7 +84,7 @@
     const { verb, folder, directory, path, text, match_case, cursor, id, side } = question
     if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare' &&
         verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp' && verb !== 'review_list' && verb !== 'review_read' &&
-        verb !== 'tex_names' &&
+        verb !== 'tex_names' && verb !== 'quote' &&
         verb !== 'git_status' && verb !== 'git_diff' && verb !== 'graph' && verb !== 'commit' && verb !== 'branches' &&
         verb !== 'last_commit' && verb !== 'server' && verb !== 'discards' && verb !== 'discarded') {
       throw Error('The page can only read the linked folder.')

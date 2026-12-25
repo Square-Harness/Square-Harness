@@ -154,7 +154,7 @@ type ChatSubmission = {
   upload_ids: string[]
   reasoning_effort?: ThinkingLevel | 'none'
   /** Passages of earlier replies quoted with the message (Reply, components/ReplyQuote.tsx; mathagent/quotes.py). */
-  quotes?: ReplyQuote[]
+  quotes?: (ReplyQuote | QuoteReceipt)[]
   /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it). */
   notes?: NotesAnchor
 }
@@ -175,7 +175,11 @@ export type CardAnswers = { reply: number; items: QuestionAnswer[] }
 export type ReplyQuote = { reply: number; text: string; comment: string } | FileQuote
 /** A passage of a text file quoted in a message: the file (its path as the viewer opens it), [line, column] bounds from
  * 1 (columns in characters, the end just after the last character) and its text when quoted. */
-export type FileQuote = { file: string; start: [number, number]; end: [number, number]; text: string; comment: string }
+export type FileQuote = { file: string; start: [number, number]; end: [number, number]; text: string; comment: string
+  /** From the linked folder (linkedFile.ts, desktop app only): the revision and the name of that folder. `file` is then a path in it. */
+  folder?: string; folder_name?: string }
+/** How a passage of the linked folder is sent: the app found it on the disk, and keeps it under this receipt. */
+export type QuoteReceipt = { receipt: string; comment: string }
 export const isFileQuote = (quote: ReplyQuote): quote is FileQuote => 'file' in quote
 /** A file in no project, at its first question: what the user chooses from (store._settle_notes). */
 export type PlacementChoice = { path: string; kind: 'notes'; name: string; sources: { id: string; title: string }[]; copied: boolean }
@@ -977,7 +981,7 @@ export const REFRESH_CITATIONS = 'square-refresh-citations'
 export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
   size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
   /** A file of the linked folder (linkedFile.ts): the folder's name, and the bytes of an image or a PDF. */
-  folderName?: string; blob?: Blob; line_breaks?: string | null
+  folderName?: string; blob?: Blob; quotable?: boolean; line_breaks?: string | null
   /** There is no such file in the linked folder any more. */
   gone?: boolean
   /** Source and PDF linked by a recorded build. A name match alone is offered separately. */

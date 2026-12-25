@@ -7,6 +7,9 @@
   If one cannot be saved, nothing is compiled and the file is named.
 - In the PDF viewer, type the zoom you want. **Fit** fits the page to the panel's width.
 - In **View changes**, click a line number to comment on that line in your next message.
+- In Square Desktop, **Reply** also works on the files of the linked folder and in **To review**.
+  The Assistant is told which folder the passage comes from. If the passage or its folder is no
+  longer there, nothing is sent and Square says why.
 - In a LaTeX file, `\cite{` lists the bibliography, searched by key, author, title or year, and
   `\ref{` the labels of the document. Unsaved changes count. In Square Desktop, this also works
   in the linked folder.
