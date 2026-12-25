@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom'
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
-import { CHANGES_WIDTH, FILES_MIN, filesShown, filesWidth, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_FILES, useNotebookExpanded, workPreferences } from '../panels'
+import { CHANGES_WIDTH, FILES_MIN, filesShown, filesWidth, madeToLink, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_FILES, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parse, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { Beside, type Pair, type SideBySide } from './SideBySide'
@@ -546,7 +546,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     const pref = workPreferences()
     const firstParallel = wide && currentTurn && autoTurn.current !== currentTurn && pref.open === undefined
     if (firstParallel) autoTurn.current = currentTurn
-    if (wide && first && pref.open || firstParallel) {
+    if (wide && first && pref.open && !madeToLink.has(chat.id) || firstParallel) {
       const tab = firstParallel ? 'contents' : pref.tab || 'contents'
       openWorkPanel(tab === 'plan' && !chat.investigation ? 'contents' : tab, null, true)
     }

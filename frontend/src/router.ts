@@ -3,7 +3,7 @@
 
 import { setRise } from './pageMotion'
 import { useKeptStore } from './keptTabs'
-import { rememberWorkPanel, workPreferences } from './panels'
+import { madeToLink, rememberWorkPanel, workPreferences } from './panels'
 import { hasFolder, placeNow } from './folder'
 
 export type Mode = 'free' | 'prove' | 'critic' | 'explore' | 'literature' | 'referee' | 'writeup' | 'style'
@@ -173,12 +173,13 @@ if (typeof window !== 'undefined') window.addEventListener('hashchange', () => {
   const after = parse(window.location.hash)
   shownHash = window.location.hash
   const conversation = (route: Route) => CHAT_MODES.includes(route.mode) && !!route.id
+  if (before.id && before.id !== after.id) madeToLink.delete(before.id)
   // A conversation opened while the notebook is kept open arrives with the notebook in its address. The notebook
   // used to be reopened only once the conversation had loaded (WorkPanel's effect): the conversation was drawn at
   // the full width of the window first, then squeezed beside it ("it goes super wide", Louis, 2026-12-05).
   if (conversation(after) && !after.panel && !after.viewer && (!conversation(before) || before.id !== after.id)) {
     const kept = workPreferences()
-    if (kept.open && window.matchMedia('(min-width: 640px)').matches) {
+    if (kept.open && !madeToLink.has(after.id!) && window.matchMedia('(min-width: 640px)').matches) {
       const tab = !kept.tab || kept.tab === 'plan' ? 'contents' : kept.tab
       window.history.replaceState(null, '', href(after.mode, after.id, after.tab, after.from, { tab, selected: null }, undefined, after.result))
       shownHash = window.location.hash
@@ -278,8 +279,9 @@ export function viewHref(route: Route, path: string) {
 
 export const REVEAL_LINES = 'square-reveal-lines'
 /** What a file has to say once it is opened (unsaved changes left out of the PDF, a compile that failed, a place that is
- * only estimated, another file than the one a reply was about), by path: shown once there. */
-export type OpeningNote = { text: string }
+ * only estimated, another file than the one a reply was about), by path: shown once there.
+ * `pdf`: the build the note is about, to open as it is: the switch would compile the newer source first. */
+export type OpeningNote = { text: string; pdf?: string }
 /** undefined: the note a viewer still shows no longer holds. */
 export const openingNotes = new Map<string, OpeningNote | undefined>()
 export const OPENING_NOTE = 'square-opening-note'

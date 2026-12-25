@@ -22,7 +22,7 @@ const PIECES_FROM = 8 * 1024 * 1024
 const DECODERS = '/pdfjs/'
 const CHUNK = 64 * 1024  // the smallest piece asked for (measured: larger pieces fetch more of a scan)
 const PAD = 12
-const ZOOM = 1.2
+const ZOOM = 1.2, ZOOM_MIN = 0.25, ZOOM_MAX = 5
 /** The point of the pages held under the fingers by a pinch: in the scrolled pages, and in the panel's view. */
 type Pinch = { x: number; y: number; left: number; top: number }
 
@@ -30,6 +30,9 @@ type Size = { width: number; height: number }
 type Pdfjs = typeof import('pdfjs-dist')
 /** An entry of the PDF's outline (its bookmarks), as pdf.js gives it. */
 type OutlineNode = Awaited<ReturnType<PDFDocumentProxy['getOutline']>>[number]
+/** A link of a page: its box in the page's own size, and where it leads (a place of the PDF, or a web address). */
+type PageLink = { box: { left: number; top: number; width: number; height: number }; url?: string; dest?: OutlineNode['dest'] }
+const webAddress = (url: unknown): url is string => typeof url === 'string' && /^https?:\/\//i.test(url)
 type Loaded = { pdf: PDFDocumentProxy; lib: Pdfjs; outline: OutlineNode[] | null }
 
 let loading: Promise<Pdfjs> | null = null
@@ -70,6 +73,7 @@ export function PdfView({ path, sha256, size, url, blob, name, version, place, o
   const outlineId = useId()
   const [failed, setFailed] = useState<Error | null>(null)
   const [zoom, setZoom] = useState<number | 'fit'>('fit')
+  const [typedZoom, setTypedZoom] = useState<string | null>(null)
   const [width, setWidth] = useState(0)
   const [flash, setFlash] = useState<{ page: number; box: [number, number, number, number]; key: number } | null>(null)
   // The reader's point while they have not scrolled away from it: where the switch landed, or the last click. A place
@@ -267,7 +271,7 @@ export function PdfView({ path, sha256, size, url, blob, name, version, place, o
       const { factor, base, x, y, top, left } = pinch
       pinch = null
       if (zoomer.current) { zoomer.current.style.transform = ''; zoomer.current.style.transformOrigin = '' }
-      const next = Math.min(5, Math.max(0.25, base * factor))
+      const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, base * factor))
       if (Math.abs(next - latest.current) < 1e-6) return  // already at the limit: nothing will redraw
       anchor.current = { x, y, top, left }
       setZoom(next)
@@ -278,7 +282,7 @@ export function PdfView({ path, sha256, size, url, blob, name, version, place, o
         const left = clientX - rect.left, top = clientY - rect.top
         pinch = { x: box.scrollLeft + left, y: box.scrollTop + top, left, top, factor: 1, base: latest.current }
       }
-      pinch.factor = Math.min(5 / pinch.base, Math.max(0.25 / pinch.base, pinch.factor * by))
+      pinch.factor = Math.min(ZOOM_MAX / pinch.base, Math.max(ZOOM_MIN / pinch.base, pinch.factor * by))
       if (zoomer.current) {
         zoomer.current.style.transformOrigin = `${pinch.x - PAD}px ${pinch.y - PAD}px`
         zoomer.current.style.transform = `scale(${pinch.factor})`
@@ -422,12 +426,19 @@ export function PdfView({ path, sha256, size, url, blob, name, version, place, o
       {outline && <button ref={outlineButton} type="button" className="btn btn-quiet btn-small" aria-pressed={outlineOpen}
         aria-expanded={outlineOpen} aria-controls={outlineId} title={outlineOpen ? 'Hide the outline' : 'Show the outline'}
         aria-label="Outline" onClick={() => setOutlineOpen(!outlineOpen)}><OutlineIcon size={16} /></button>}
-      <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom out" title="Zoom out" disabled={!doc}
-        onClick={() => setZoom(Math.max(0.25, scale / ZOOM))}>−</button>
+      <button type="button" className="btn btn-quiet btn-small" data-glyph aria-label="Zoom out" title="Zoom out" disabled={!doc}
+        onClick={() => setZoom(Math.max(ZOOM_MIN, scale / ZOOM))}>−</button>
+      <label className="pdf-view-page pdf-view-zoom muted small"><input type="text" inputMode="numeric" aria-label="Zoom, in percent" title="Type a size, then Enter" size={3} disabled={!doc}
+        value={typedZoom ?? String(Math.round(scale * 100))} onChange={(event) => setTypedZoom(event.target.value.replace(/\D/g, ''))}
+        onFocus={(event) => event.target.select()} onBlur={() => setTypedZoom(null)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && Number(typedZoom)) setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(typedZoom) / 100)))
+          if (event.key === 'Enter' || event.key === 'Escape') setTypedZoom(null)
+        }} />%</label>
+      <button type="button" className="btn btn-quiet btn-small" data-glyph aria-label="Zoom in" title="Zoom in" disabled={!doc}
+        onClick={() => setZoom(Math.min(ZOOM_MAX, scale * ZOOM))}>+</button>
       <button type="button" className="btn btn-quiet btn-small" aria-pressed={zoom === 'fit'} disabled={!doc}
-        onClick={() => setZoom('fit')} title="Fit the page width to the panel">{Math.round(scale * 100)}%</button>
-      <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom in" title="Zoom in" disabled={!doc}
-        onClick={() => setZoom(Math.min(5, scale * ZOOM))}>+</button>
+        onClick={() => setZoom('fit')} title="Fit the page width to the panel">Fit</button>
       {doc && <label className="pdf-view-page muted small">Page
         <input type="text" inputMode="numeric" aria-label="Page" size={Math.max(2, String(sizes.length).length)}
           value={typed ?? String(current)} onChange={(event) => setTyped(event.target.value.replace(/\D/g, ''))}
@@ -441,7 +452,7 @@ export function PdfView({ path, sha256, size, url, blob, name, version, place, o
         {!doc && <Loading />}
         {doc && <div ref={zoomer}>{sizes.map((page, i) => (
           <PdfPage key={i} doc={doc} number={i + 1} size={page} scale={scale} root={scroller} onSize={resize}
-            flash={flash?.page === i + 1 ? flash : null} onClick={(event) => click(event, i + 1)} />
+            flash={flash?.page === i + 1 ? flash : null} onLink={(dest) => void goTo(dest)} onClick={(event) => click(event, i + 1)} />
         ))}</div>}
       </div>
       {/* Kept while hidden: the entries opened stay open, as in the browser's viewer. */}
@@ -464,7 +475,7 @@ function OutlineEntry({ item, onGo }: { item: OutlineNode; onGo: (dest: OutlineN
   const [open, setOpen] = useState(!(typeof item.count === 'number' && item.count < 0))
   const style: CSSProperties = { fontWeight: item.bold ? 600 : undefined, fontStyle: item.italic ? 'italic' : undefined }
   const title = item.title || '(untitled)'
-  const link = item.url && /^https?:\/\//i.test(item.url)
+  const link = webAddress(item.url)
   return <li className="pdf-outline-entry">
     <div className="pdf-outline-row">
       {children.length > 0
@@ -481,16 +492,19 @@ function OutlineEntry({ item, onGo }: { item: OutlineNode; onGo: (dest: OutlineN
 }
 
 /** One page, drawn (with its text layer) once it is near the panel's view, and again after a zoom. */
-function PdfPage({ doc, number, size, scale, root, flash, onClick, onSize }: {
+function PdfPage({ doc, number, size, scale, root, flash, onClick, onLink, onSize }: {
   doc: { pdf: PDFDocumentProxy; lib: Pdfjs }; number: number; size: Size; scale: number
   root: RefObject<HTMLDivElement | null>; flash: { box: [number, number, number, number]; key: number } | null
   onClick: (event: ReactMouseEvent<HTMLDivElement>) => void
+  /** A link of the page to another place of the PDF. */
+  onLink: (dest: OutlineNode['dest']) => void
   /** The page's own size, once read (a PDF read in pieces assumes the first page's). */
   onSize: (number: number, size: Size) => void
 }) {
   const frame = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [near, setNear] = useState(false)
+  const [links, setLinks] = useState<PageLink[]>([])
   useEffect(() => {
     const element = frame.current
     if (!element) return
@@ -532,10 +546,41 @@ function PdfPage({ doc, number, size, scale, root, flash, onClick, onSize }: {
     })().catch(() => { /* a cancelled drawing (zoom, scroll away) is drawn again when needed */ })
     return () => { live = false; task?.cancel(); layer?.cancel() }
   }, [near, doc, number, scale, onSize])
+  useEffect(() => {
+    if (!near) return
+    let live = true
+    ;(async () => {
+      const page = await doc.pdf.getPage(number)
+      const viewport = page.getViewport({ scale: 1 })
+      const found: PageLink[] = []
+      for (const { subtype, rect, url, dest } of await page.getAnnotations()) {
+        if (subtype !== 'Link' || !Array.isArray(rect) || !(webAddress(url) || dest)) continue
+        const [x1, y1] = viewport.convertToViewportPoint(rect[0], rect[1])
+        const [x2, y2] = viewport.convertToViewportPoint(rect[2], rect[3])
+        found.push({ box: { left: Math.min(x1, x2), top: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) },
+          ...(webAddress(url) ? { url } : { dest }) })
+      }
+      if (live) setLinks(found)
+    })().catch(() => { /* the page is shown without its links */ })
+    return () => { live = false }
+  }, [near, doc, number])
   const width = size.width * scale, height = size.height * scale
+  // Cmd+click (Ctrl+click) on a link stays the page's own: the source there.
+  const follow = (event: ReactMouseEvent, link: PageLink) => {
+    if (event.metaKey || event.ctrlKey) return
+    event.stopPropagation()
+    if (!link.url) onLink(link.dest!)
+  }
   return <div ref={frame} className="pdf-page" data-page={number} onClick={onClick}
     style={{ width, height, '--scale-factor': scale, '--total-scale-factor': scale } as CSSProperties}>
     <canvas ref={canvas} style={{ width, height }} aria-hidden="true" />
+    {near && links.map((link, i) => {
+      const style = { left: link.box.left * scale, top: link.box.top * scale, width: link.box.width * scale, height: link.box.height * scale }
+      return link.url
+        ? <a key={i} className="pdf-link" style={style} href={link.url} title={link.url} aria-label={link.url} target="_blank"
+            rel="noopener noreferrer" onClick={(event) => follow(event, link)} />
+        : <button key={i} type="button" className="pdf-link" style={style} aria-label="Go to this place in the PDF" onClick={(event) => follow(event, link)} />
+    })}
     {flash && flash.box[1] < size.height && <span key={flash.key} className="pdf-flash" aria-hidden="true" style={{ left: flash.box[0] * scale - 4,
       top: flash.box[1] * scale - 2, width: flash.box[2] * scale + 8, height: flash.box[3] * scale + 4 }} />}
   </div>

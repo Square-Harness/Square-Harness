@@ -102,6 +102,8 @@ export const filesWidth = () => Math.max(FILES_MIN, workPreferences().files ?? F
 /** Show them: the linked folder's name was clicked in the desktop card (ChatView to WorkPanel), or, with the detail
  * 'linked', a folder has just been linked there: what is in front then stays in front. */
 export const SHOW_FILES = 'square-show-files'
+/** The conversations made to link a folder: the notebook waits for the folder to open, though it was open before. */
+export const madeToLink = new Set<string>()
 const filesOpen = (): string[] => {
   try {
     const value = JSON.parse(localStorage.getItem('square-folder-files') || '[]')

@@ -23,7 +23,7 @@ import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAtta
 import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
-import { filesShown, filesWidth, SHOW_FILES, workPreferences } from '../panels'
+import { filesShown, filesWidth, madeToLink, SHOW_FILES, workPreferences } from '../panels'
 import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, SourceLink, sourceLink, StreamingMarkdown } from '../components/Markdown'
@@ -756,6 +756,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       createdChat.current = target
       adoptNewQuotes(target)
       saveDraft(null, '')
+      madeToLink.add(target)
       event.detail(target)
       depart(target, '')
     } catch (reason) { setSendError((reason as Error).message) }

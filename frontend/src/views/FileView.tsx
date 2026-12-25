@@ -735,6 +735,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
         setLeftOut(left)
         if (result.needs_rebuild && current()) setReplacing(true)
         else if (result.ok && current()) await toPdfLatest.current(currentLine(), result.tex, current, undefined, left)
+        else if (result.compiled && result.note) setNote({ text: result.note, pdf: result.pdf })
       } catch (reason) {
         if (request === latest.current) {
           if (reason instanceof ApiError && reason.status === 409) {
@@ -870,7 +871,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     try {
       const found = await api.syncInverse(path, point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0)
       if (window.location.href !== location) return
-      if (found.approximate) openingNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
+      if (found.approximate) openingNotes.set(found.tex, { text: found.generated ? `This source line is an estimate. LaTeX generated this part of the PDF (${found.generated}).`
+        : 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
       const source: ViewerTarget = { kind: 'file', path: found.tex }
       if (aside && halves && split?.source !== fileTabKey({ viewer: source })) halves.open(source, target)
       openViewer({ ...source, lines: { start: found.line, end: found.line } }, { keep: true })
@@ -890,7 +892,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const pdfName = compiled?.pdf.split('/').pop() || ''
   const compileNote = compiled && !compiled.needs_rebuild && !compiled.ok && (
     <div className="error-note file-view-compile" role="alert">
-        <p>The document did not compile.{compiled.note ? ' ' + compiled.note : ''}{' '}
+        <p>{[compiled.errors.length > 0 && 'The document did not compile.', compiled.note].filter(Boolean).join(' ')}{' '}
           <button type="button" className="link-btn" onClick={() => setCompiled(null)}>Dismiss</button></p>
         {compiled.errors.length > 0 && <ul>{compiled.errors.map((error, index) => <li key={index}>
           {error.file && error.line
@@ -1241,6 +1243,10 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
         title={dirty ? 'Save your changes first' : 'Create a numbered source and PDF without replacing either file'}>Compile a copy</button>
     </p>}
     {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
+      {note.pdf && <><button type="button" className="link-btn" onClick={() => {
+        openingNotes.set(note.pdf!, { text: note.text })
+        openViewer({ kind: 'file', path: note.pdf! }, { keep: true })
+      }}>Open this PDF</button>{' '}</>}
       <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
     {conflicting ? <div className="warning-note file-view-conflict" role="alert">
       <strong>{theirs ? `This file changed on disk ${conflicting.again ? 'again ' : ''}while you were editing.` : conflicting.text}</strong> Your text is still here, not saved.

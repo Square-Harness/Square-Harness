@@ -75,15 +75,18 @@ _OVERFULL = re.compile(r'Overfull \\hbox \(([\d.]+)pt too wide\) (?:(?:in paragr
 _TALL = re.compile(r'Overfull \\vbox \(([\d.]+)pt too high\) detected at line (\d+)')
 # -file-line-error also points into listed scripts and nested source files.
 LOG_FILE_ERROR = re.compile(r'^(?:\./)?((?![./])[^:\r\n]+\.[A-Za-z0-9]+):(\d+): (.+)$', re.M)
+# The same for a build that reads the source's folder in place (writeup.compile_latex with `folder`): also ../file.
+_PARENT_FILE_ERROR = re.compile(r'^(?:\./)?((?:\.\./)*(?![./])[^:\r\n]+\.[A-Za-z0-9]+):(\d+): (.+)$', re.M)
 _MISSING_FILE = re.compile(r"File [`'‘]([^'’\n]+)['’] not found")
 
 
-def file_line_errors(log):
+def file_line_errors(log, parents=False):
     """The (file, line, message) errors of a -file-line-error log. LaTeX's own errors in nonstop mode (a missing
     package or class) are printed with "! LaTeX Error: ..." while the file:line form only says "Emergency stop.":
-    such a line takes the message of the "!" error before it, which names the cause."""
+    such a line takes the message of the "!" error before it, which names the cause. `parents`: files read through ../
+    are named too."""
     out = []
-    for match in LOG_FILE_ERROR.finditer(log):
+    for match in (_PARENT_FILE_ERROR if parents else LOG_FILE_ERROR).finditer(log):
         name, line, message = match.groups()
         if 'Fatal error occurred' in message:
             continue

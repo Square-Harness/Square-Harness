@@ -10,6 +10,8 @@
 .git-graph .graph-fold { flex: 1; }
 /* Under the lists of Changes (GitPanel.css): they keep their height while there is room, and it takes what is left. */
 .git-panel > .git-graph-open { flex: 1 0 216px; }
+/* Folded, it is the bottom line of the panel. */
+.git-panel > .git-graph:not(.git-graph-open) { margin-top: auto; }
 .git-graph-large { position: absolute; inset: 0; z-index: 5; border-top: 0; }
 .graph-bar { flex: none; display: flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 8px 0 4px; }
 .graph-fold { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border: 0; background: none; color: var(--text-2); font: var(--small); font-weight: 700; cursor: pointer; }
