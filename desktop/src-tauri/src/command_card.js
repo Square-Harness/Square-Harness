@@ -1203,6 +1203,8 @@
       return b
     }
     const refused = s.refused.get(key), mine = []
+    // What changed while a command ran may be someone else's: its Undo is in the editor, beside what it would take away.
+    const ran = new Set(group.commands.flatMap(command => command.files))
     for (const path of names) {
       const line = node('div', null, 'file')
       const row = files.find(row => row.path === path || row.was === path)
@@ -1210,7 +1212,11 @@
       line.append(fileButton(s, path))
       if (row?.turns.length === 1 && row.turns[0] === key) {
         mine.push(row)
-        if (row.can_undo) line.append(act('Undo', 'review_undo', asked([row]), path))
+        if (row.can_undo && ran.has(path)) {
+          const look = button(s, 'Review', 'act', () => { if (!inEditor(s, path)) changesPanel(s, null, look, key) })
+          look.setAttribute('aria-label', 'Review ' + path)
+          line.append(look)
+        } else if (row.can_undo) line.append(act('Undo', 'review_undo', asked([row]), path))
         if (row.can_keep) line.append(act('Keep', 'review_keep', asked([row]), path))
         if (row.reason) line.append(node('span', (row.can_undo ? '' : 'Undo unavailable. ') + row.reason, 'refused'))
       } else if (row) line.append(node('span', 'Also changed by another reply', 'said'))
@@ -1220,10 +1226,9 @@
       box.append(line)
     }
     const undo = mine.filter(row => row.can_undo), keep = mine.filter(row => row.can_keep), all = node('div', null, 'all')
-    if (undo.length > 1) all.append(act('Undo all', 'review_undo', asked(undo), 'of this reply'))
+    if (undo.length > 1 && !undo.some(row => ran.has(row.path) || ran.has(row.was))) all.append(act('Undo all', 'review_undo', asked(undo), 'of this reply'))
     if (keep.length > 1) all.append(act('Keep all', 'review_keep', asked(keep), 'of this reply'))
     if (all.firstChild) box.prepend(all)
-    // Before the buttons: Undo would remove these edits too. Redo brings them back.
     if (group.commands.length && names.size) box.prepend(node('p', 'What changed while a command ran may also come from another application.'))
     for (const {git, ignored, note} of group.commands) {
       if (git) box.append(node('p', 'Git changed ' + git + (git === 1 ? ' file.' : ' files.')))

@@ -117,7 +117,8 @@ export const redoOf = (folder: string, operations: string[]) =>
 /** Do what the button just clicked carries. Call it at once, in the event. */
 export function reviewAct(): Promise<Answer & { done: ReviewOutcome[] }> {
   const act = hasFolder() && (globalThis as { squareReviewAct?: () => Promise<Answer & { done: ReviewOutcome[] }> }).squareReviewAct
-  return act ? act() : Promise.reject(new Error('Linked folders are available in the desktop app only.'))
+  // The card under the reply shows the same files (command_card.js).
+  return act ? act().finally(() => window.dispatchEvent(new Event('square-command-changed'))) : Promise.reject(new Error('Linked folders are available in the desktop app only.'))
 }
 
 /** Unchanged lines left around a change when the others are folded: those of the other diffs (CONTEXT in revisions.py). */

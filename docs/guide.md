@@ -1137,8 +1137,8 @@ you to look at it again. Files of a repository that is not linked are never list
 
 **Files changed by a command.** Square compares the linked folder before and after each
 command that works in it, and lists what changed with the rest. Under the reply, each file
-has **Undo** and **Keep**, or the reason why Undo is unavailable: the file is not text or
-is too large, only its permissions changed, or Git did not hold its exact earlier text. An
+has **Review**, which opens it with its changes and their **Undo**, and **Keep**. The reply
+gives the reason when Undo is unavailable: the file is not text or is too large, only its permissions changed, or Git did not hold its exact earlier text. An
 edit you make in another application while the command runs is listed too, since Square
 cannot tell it from the command's. When a command changes branch or pulls, one line says how
 many files Git changed; go back with Git. Without a Git repository, only the files already
