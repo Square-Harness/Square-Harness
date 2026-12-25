@@ -220,6 +220,10 @@ export function useUnsavedHere(chat: string | null | undefined) {
   const revision = chat && linkedRevision(chat), files = useUnsavedFiles()
   return chat === undefined ? [] : files.filter((key) => inWorkspace(key) || revision && key.startsWith(linkedKey(revision, '')) && !repositoryOf(revision, linkedPath(key)))
 }
+const TEX = /\.(?:tex|ltx|latex|bib|bbl|sty|cls|def)$/i
+/** The unsaved LaTeX and BibTeX texts of the workspace, or of the files that `mine` names, by path. */
+export const texDrafts = (mine: (key: string) => boolean = inWorkspace): Record<string, string> =>
+  Object.fromEntries([...drafts].filter(([key]) => TEX.test(key) && mine(key)).map(([key, { text }]) => [linkedPath(key), text]))
 export const linkedPath = (key: string) => key.replace(/^folder:[^:]*:/, '')
 
 export type NotSaved = { key: string; why: string }
@@ -236,10 +240,17 @@ export function saveUnsaved(files: string[]): Promise<NotSaved[]> {
   }), ...files.filter((key) => !isLinked(key)).map(async (key) => ({ key, why: await saveOwn(key) }))])
     .then((done) => done.filter(({ why }) => why))
 }
-/** A file of the workspace, open or left unsaved. */
+const parked = new Map<string, Promise<string>>()
+/** A file of the workspace, open or left unsaved. A text no viewer shows is written once at a time: a second save of the
+ * version it replaces would be refused. */
 async function saveOwn(path: string) {
   const open = opened.get(path)
   if (open) return await open.save(open.state.text) ? '' : open.state.error || 'The file was not saved.'
+  const write = parked.get(path) ?? saveParked(path).finally(() => parked.delete(path))
+  parked.set(path, write)
+  return write
+}
+async function saveParked(path: string) {
   const draft = drafts.get(path)
   if (!draft) return ''
   try {
@@ -265,6 +276,13 @@ async function followParked(key: string, write: Promise<FolderSaved>) {
   } catch (reason) {
     return reason instanceof TypeError ? 'Square could not tell whether your text was saved.' : (reason as Error).message
   }
+}
+
+/** Before a LaTeX file of the workspace is compiled: save the unsaved texts of the files it is made of, and no others.
+ * Gives the files of the document, and those that were not saved. */
+export async function saveDocument(path: string): Promise<{ files: string[]; failed: NotSaved[] }> {
+  const { document: files } = await api.texNames(path, texDrafts())
+  return { files, failed: await saveUnsaved(files.filter((file) => file !== path && drafts.has(file))) }
 }
 
 const within = (path: string, item: string) => path === item || path.startsWith(item + '/')

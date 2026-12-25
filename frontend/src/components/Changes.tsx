@@ -16,8 +16,8 @@ import type { Block, Compared, DiffHandle, Fold as FoldedLines } from '../editor
 import { FileViewer, ViewerHead, ViewerPanel, type ShownFile } from '../views/FileView'
 import { ErrorNote, Loading, Modal } from './common'
 import { ChevronIcon, UndoIcon } from './Icons'
-import { diffSource } from './FileQuote'
-import { QUOTE_SEND, ReplySelection, type QuoteSend } from './ReplyQuote'
+import { diffSource, rowPassage } from './FileQuote'
+import { QUOTE_SEND, ReplySelection, type Picked, type QuoteSend } from './ReplyQuote'
 import { useDraftQuotes } from '../quoteDrafts'
 import { DocumentActions } from './JobDownloads'
 import { Markdown } from './Markdown'
@@ -145,6 +145,12 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   // comment in the conversation's next message, as in the file itself (FileQuote.tsx); it is edited from the file.
   const { setQuotes } = useDraftQuotes(chat.id)
   const quoteSource = useMemo(() => diffSource(folder + path), [folder, path])
+  const opener = useRef<((passage: Picked) => void) | null>(null)
+  const onNumber = useCallback((cell: Element, press: boolean) => {
+    const passage = rowPassage(folder + path, cell)
+    if (passage && press) opener.current?.(passage)
+    return !!passage
+  }, [folder, path])
   const quotable = !!data?.diff && !!data.rows && data.current !== 'missing' && data.current !== 'before'
   const revertable = data && !data.reverted && data.current !== 'missing' && data.current !== 'before' && canRevert(chat, card)
   const changed = conflict || data?.current === 'changed'
@@ -264,13 +270,13 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
             : <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>)}
           {data.diff && data.rows && <DiffTable rows={data.rows} path={data.path} reverted={back} current={blocks[at]}
             onRevert={revertable && data.compared === 'now' && data.digest ? revertBlock : undefined} busy={busy} split={split}
-            onLine={setClicked} onJump={jump} onCopyNotice={setNotice} />}
+            onLine={setClicked} onNumber={quotable ? onNumber : undefined} onJump={jump} onCopyNotice={setNotice} />}
           {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
         </>}
       </div>
       {data?.diff && data.rows && <OverviewRuler scroller={scroller} marks={tableMarks} drawn={data.rows} reverted={back} />}
     </div>
-    <ReplySelection root={scroller} enabled={quotable} source={quoteSource} sendable editing={null}
+    <ReplySelection root={scroller} enabled={quotable} comment={opener} source={quoteSource} sendable editing={null}
       onQuote={(quote) => setQuotes((now) => [...now, quote])} onEdit={() => {}} onEditEnd={() => {}}
       onSend={(quote, text) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: chat.id, quote, text } }))} />
     {dialog}
@@ -391,7 +397,7 @@ function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, 
         {data.summary && <details className="work-fold changes-summary"><summary>What changed, in words</summary><Markdown>{data.summary}</Markdown></details>}
         {file && first.current ? <DiffEditor split={split} name={file.name} value={text} disk={file.text} readOnly={!file.editable} handle={shown.editor} diff={editor}
             compared={first.current} server={matched ? compared.blocks : null} onBlocks={setBlocks}
-            onRevert={onRevert ? revertBlock : undefined} onChange={(next) => { onTyped(); shown.onText(next) }} onSyncClick={onView} />
+            onRevert={onRevert ? revertBlock : undefined} onChange={(next) => { onTyped(); shown.onText(next) }} onSyncClick={onView} onNumber={shown.comment} />
           : file ? <DiffView rows={data.rows!} path={data.path} /> : !failure && <Loading />}
       </div>
       <OverviewRuler scroller={box} marks={marks} drawn={blocks} reverted={NONE} />
@@ -523,7 +529,7 @@ const Line = memo(function Line({ type, old, now, block, html, action }: {
   // `data-now`: the line's number in the file as it is now (a removed line has none), for Reply (FileQuote.tsx).
   return <tr className={'diff-line diff-' + type} data-block={block} data-now={type === 'del' ? undefined : now ?? undefined}>
     <td className="diff-number">{old ?? ''}</td>
-    <td className="diff-number">{now ?? ''}</td>
+    <td className={'diff-number' + (type === 'del' ? '' : ' diff-now')}>{now ?? ''}</td>
     <td className="diff-text" data-version={type === 'del' ? 'old' : type === 'add' ? 'new' : 'both'}>
       <span className="diff-sign" aria-hidden="true">{SIGN[type]}</span>
       {SAID[type] && <span className="sr-only">{SAID[type]}</span>}
@@ -535,7 +541,7 @@ const Line = memo(function Line({ type, old, now, block, html, action }: {
 type Side = { type: 'context' | 'del' | 'add'; number: number | null; html: string }
 
 const sideCells = (side: Side | undefined, version: Version, action?: ReactNode) => side ? <>
-  <td className={'diff-number diff-' + side.type}>{side.number ?? ''}</td>
+  <td className={'diff-number diff-' + side.type + (version === 'new' ? ' diff-now' : '')}>{side.number ?? ''}</td>
   <td className={'diff-text diff-' + side.type} data-version={version}><span className="diff-sign" aria-hidden="true">{SIGN[side.type]}</span>
     {SAID[side.type] && <span className="sr-only">{SAID[side.type]}</span>}
     <span className="diff-code" dangerouslySetInnerHTML={{ __html: side.html }} />{action}</td>
@@ -578,12 +584,14 @@ const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]
  * of unchanged lines the server folded opens from either end, FOLD_STEP lines at a time, while its text was sent, and
  * its Hide folds it again. `split`: side by side, the version before left and the file now right, a block's removed
  * and added lines face to face (the place of a line one side has alone is hatched on the other). */
-const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split, onLine, onJump, onCopyNotice }: {
+const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split, onLine, onNumber, onJump, onCopyNotice }: {
   rows: DiffRow[]; path: string; reverted: number[] | 'all'; current?: number; onRevert?: (block: number) => void; busy: boolean
   /** Side by side: the version before on the left, the version after on the right. */
   split: boolean
   /** A click on a line: its number after the changes (none for a removed line). */
   onLine: (line: number | null) => void
+  /** The number of a line of the file as it is now pressed, or under the pointer (`press` false): whether it takes a comment. */
+  onNumber?: (cell: Element, press: boolean) => boolean
   /** Cmd+click (Ctrl+click) on a line: the file opened in the viewer at that line (a removed line: the file). */
   onJump: (line: number | null) => void
   onCopyNotice: (notice: 'copy' | null) => void
@@ -699,7 +707,15 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
   }
   return <div className="diff-scroll">
     <table className={'diff-table' + (split ? ' diff-table-split' : '')} onCopy={copy}
+      onMouseOver={(event) => {
+        const cell = onNumber && event.target instanceof HTMLElement && event.target.closest<HTMLElement>('.diff-now')
+        if (!cell) return
+        const takes = onNumber(cell, false)
+        cell.title = takes ? `Comment on line ${cell.textContent}` : ''
+        cell.classList.toggle('diff-commented', takes)
+      }}
       onMouseDown={(event) => {
+        if (!event.button && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && onNumber?.(event.target as Element, true)) { event.preventDefault(); return }
         pickVersion(event)
         onLine(clickedLine(event.target))
       }}

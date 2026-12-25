@@ -23,6 +23,7 @@ from .typolint import label_kinds
 _ROOT = re.compile(r'^[ \t]*%+[ \t]*![ \t]*TEX[ \t]+root[ \t]*=[ \t]*(.+?)[ \t\r]*$', re.M | re.I)
 _BIBLIOGRAPHY = re.compile(r'\\(?:(?:no)?(bibliography)|add(?:bibresource|globalbib|sectionbib)\s*(?:\[[^\[\]]*\])?)\s*\{([^{}]*)\}')
 _BIBITEM = re.compile(r'\\bibitem\s*(?:\[[^\[\]]*\])?\s*\{([^{}]+)\}(.*?)(?=\\bibitem\b|\\end\s*\{|\Z)', re.S)
+_BEGIN = re.compile(r'\\begin\s*\{document\}')
 _THEOREM = re.compile(r'\\newtheorem\*?\{\w+\}(?:\[\w+\])?\{[^}]*\}')
 _HEADING = re.compile(r'\\(?:part|chapter|(?:sub)*section|(?:sub)?paragraph|caption)\*?\s*(?:\[[^\[\]]*\])?\s*\{')
 _ENVIRONMENT = re.compile(r'\\begin\s*\{[^{}]*\}(?:\s*\[([^\[\]]*)\])?|\\end\s*\{[^{}]*\}')
@@ -145,12 +146,17 @@ class Project:
             why = 'its name is computed by a macro' if '\\' in name else 'it is outside the folder Square opens'
         return {'name': name, 'why': why, 'file': file}
 
-    def files_of(self, main, base=None):
+    def _read_by_latex(self, path, head):
+        """The active text of `path`; of `head`, only what comes before its \\begin{document}."""
+        text = self.active(path)
+        return text[:_BEGIN.search(text + '\\begin{document}').start()] if path == head else text
+
+    def files_of(self, main, base=None, head=None):
         """`main` and the files it includes, in reading order, and the inclusions not followed. LaTeX looks for them from
-        `base`, the folder of the document that is compiled."""
+        `base`, the folder of the document that is compiled. `head`: a file whose preamble alone is read."""
         top = _directory(main) if base is None else base
-        if (main, top) in self._trees:
-            return self._trees[main, top]
+        if (main, top, head) in self._trees:
+            return self._trees[main, top, head]
         files, missing, pending = {}, [], [(main, top)]
         while pending:
             path, base = pending.pop()
@@ -158,7 +164,7 @@ class Project:
                 continue
             files[path] = True
             directory, found = _directory(path), []
-            for match in _INCLUDE.finditer(self.active(path)):
+            for match in _INCLUDE.finditer(self._read_by_latex(path, head)):
                 command, name = match[1], match[2] if match[2] is not None else match[4] or ''
                 searches, inner = [directory, base] if command == 'subfile' else [base, directory], base
                 if command in _TWO_ARGUMENTS:
@@ -173,8 +179,8 @@ class Project:
                     tried = [p + end for d in searches if d is not None and (p := member_path(d, name)) for end in ('', '.tex')]
                     missing.append(self._missing(name.strip(), searches[0] or '', path, tried))
             pending.extend(reversed(found))
-        self._trees[main, top] = list(files), missing
-        return self._trees[main, top]
+        self._trees[main, top, head] = list(files), missing
+        return self._trees[main, top, head]
 
     def mains_of(self, path):
         """The documents this file is a part of: the one it names (`% !TEX root`, `subfiles`), itself when it starts one,
@@ -202,11 +208,11 @@ class Project:
                 return found, missing
             directory = _directory(directory)
 
-    def _bibliographies(self, files, base):
-        """The .bib files these files name."""
+    def _bibliographies(self, files, base, head=None):
+        """The .bib files these files name (in `head`, before its \\begin{document})."""
         found, missing = [], []
         for file in files:
-            for match in _BIBLIOGRAPHY.finditer(self.active(file)):
+            for match in _BIBLIOGRAPHY.finditer(self._read_by_latex(file, head)):
                 for name in filter(None, (name.strip() for name in match[2].split(','))) if match[1] else [match[2].strip()]:
                     full = name if name.lower().endswith('.bib') or not match[1] else name + '.bib'
                     tried = [p for p in (member_path(d, full) for d in dict.fromkeys((base, _directory(file)))) if p]
@@ -218,9 +224,22 @@ class Project:
                         missing.append(lost if full.lower().endswith('.bib') or not tried else {**lost, 'why': 'only .bib files are read here'})
         return found, missing
 
+    def document(self, path):
+        """The files that LaTeX and BibTeX read when `path` itself is compiled: its own, and for a `subfiles` chapter the
+        preamble of the document it names, never the other chapters. A name computed by a macro is not among them."""
+        own, head = _DOCUMENTCLASS.search(self.active(path)), None
+        if own and own[2].strip() == 'subfiles' and (mains := self.mains_of(path)[0]) and mains[0] != path:
+            head = mains[0]
+        files = {}
+        for main in filter(None, (path, head)):
+            tree = self.files_of(main, head=head)[0]
+            files.update(dict.fromkeys([*tree, *self._bibliographies(tree, _directory(main), head)[0]]))
+        return list(files)
+
     def names(self, path):
         """What \\ref and \\cite can name in the file `path`: the labels and the bibliography of its document (of each, when
-        it is part of several), and what could not be read. Raises as `read` does when `path` itself cannot be read."""
+        it is part of several), and what could not be read; `document`, the files read when this one is
+        compiled. Raises as `read` does when `path` itself cannot be read."""
         path, self._texts[path] = self._read(path)
         self._paths[path] = path
         mains, missing = self.mains_of(path)
@@ -256,7 +275,8 @@ class Project:
                     line, at = line + 1, end + 1
                 labels.append({'name': m[1].strip(), 'kind': kinds.get(m[1].strip()) or '', 'file': file, 'line': line + 1,
                                'text': _excerpt(_beside(lines, line, m.start() - at))})
-        return {'mains': mains, 'citations': citations, 'labels': labels, 'bibliography': 'document' if declared else 'folder',
+        return {'mains': mains, 'document': self.document(path), 'citations': citations, 'labels': labels,
+                'bibliography': 'document' if declared else 'folder',
                 'missing': [dict(item, kind=kind) for kind, items in (('tex', missing), ('bib', lost)) for item in items]}
 
 

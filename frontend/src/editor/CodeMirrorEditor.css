@@ -19,6 +19,7 @@
 .code-editor.code-editor-cm .cm-gutters { border: 0; background: var(--paper-2); color: var(--text-3); }
 .code-editor.code-editor-cm .cm-lineNumbers .cm-gutterElement {
   box-sizing: border-box; width: calc(var(--gutter, 2ch) + 16px); min-width: 0; padding: 0 8px; font-variant-numeric: tabular-nums; }
+.code-editor.code-editor-cm .cm-gutterElement.commented-line-number:hover { color: var(--ink); text-decoration: underline; cursor: pointer; }
 .code-editor.code-editor-cm .cm-gutterElement.cited-line-number { color: var(--ink); font-weight: 700; }
 .code-editor.code-editor-cm .cm-gutterElement.error-line-number { color: var(--red); font-weight: 700; }
 .code-editor-cm .cm-line.cited-source-selected { background: var(--ink-soft); }

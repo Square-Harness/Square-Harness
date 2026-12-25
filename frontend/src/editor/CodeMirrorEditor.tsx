@@ -438,7 +438,7 @@ const alone: Mount = (parent, state) => {
   return { view, scroller: view.scrollDOM, destroy: () => view.destroy() }
 }
 
-export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, errorLines, caret, overlay, margin = false, handle, readOnly = false, mount = alone, className = '', rows = 0, texPath, before, disk }: EditorProps & { mount?: Mount; className?: string
+export default function CodeMirrorEditor({ name, value, onChange, autoFocus = false, lines, onSyncClick, onNumber, errorLines, caret, overlay, margin = false, handle, readOnly = false, mount = alone, className = '', rows = 0, texPath, before, disk }: EditorProps & { mount?: Mount; className?: string
   /** Leave room for the numbers of this many lines at least. */
   rows?: number
   /** A LaTeX file of the workspace, by its path, or of the linked folder, by its key: \cite and \ref are completed. */
@@ -451,8 +451,8 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     return { over, named: new Compartment(), view: { current: null as EditorView | null } }
   })
   const { over, named, view } = parts
-  const live = useRef({ onChange, onSyncClick })
-  useLayoutEffect(() => { live.current = { onChange, onSyncClick } })
+  const live = useRef({ onChange, onSyncClick, onNumber })
+  useLayoutEffect(() => { live.current = { onChange, onSyncClick, onNumber } })
   // The texts given to onChange that have not come back as `value` yet: one that comes back late is not a change.
   const sent = useRef([value])
   const [count, setCount] = useState(() => value.split(/\r\n?|\n/).length)
@@ -462,9 +462,26 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
   useLayoutEffect(() => {
     const listeners = new Set<() => void>()
     let pressed: EditorSelection | null = null  // the selection when the pointer went down
+    const numbered = (act: (line: number, event: MouseEvent) => boolean) => (view: EditorView, { from }: { from: number }, event: Event) => {
+      const line = view.state.doc.lineAt(from), text = !!live.current.onNumber && !!line.text.trim()
+      if (event.type === 'mouseover' && event.target instanceof HTMLElement) {
+        event.target.title = text ? `Comment on line ${line.number}` : ''
+        event.target.classList.toggle('commented-line-number', text)
+      }
+      return text && act(line.number, event as MouseEvent)
+    }
+    const numbers = lineNumbers({ domEventHandlers: {
+      mouseover: numbered(() => false),
+      mousedown: numbered((line, event) => {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false
+        event.preventDefault()  // the bubble takes the keyboard
+        live.current.onNumber!(line)
+        return true
+      }),
+    } })
     const left = mount === alone ? takeOver(handle, value, false) : undefined
     const { view: made, scroller, destroy } = mount(box.current!, { doc: value, selection: left?.selection, extensions: [
-      left ? historyField.init(() => left.history) : [], history(), marks, quoted, updated, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
+      left ? historyField.init(() => left.history) : [], history(), marks, quoted, updated, numbers, EditorView.lineWrapping, EditorState.tabSize.of(4), named.of(namedAs(name)),
       unit.of(indentUnit.of(indentationOf(Text.of(value.split(/\r\n?|\n/))))), grammar.of([]), aroundLines, closeBrackets(), framed.of([]), indentOnInput(), fileSearch, texPath ? texComplete(() => texNamesOf(texNow.current!)) : [],
       EditorView.focusChangeEffect.of((_, focusing) => framed.reconfigure(focusing ? bracketMatching() : [])),
       // Cmd+click goes to the PDF.

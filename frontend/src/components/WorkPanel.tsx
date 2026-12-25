@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
 import { CHANGES_WIDTH, FILES_MIN, filesShown, filesWidth, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_FILES, useNotebookExpanded, workPreferences } from '../panels'
-import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
+import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parse, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
+import { Beside, type Pair, type SideBySide } from './SideBySide'
 import { chatOutputs } from '../outputs'
 import { cameFrom, hasDraft, mayClose, movedPath, useUnsavedFiles } from '../fileDrafts'
 import { FilePanel, InNotebookTab } from '../views/FileView'
@@ -108,7 +109,7 @@ function draftKey(tabKey: string, chat: Chat, folder?: string) {
 }
 
 /** A file's tab: a document icon, the file's name and its ×. */
-function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; tabKey: string; front: boolean; onOpen: () => void; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
+function FileTab({ chat, tabKey, front, beside, onOpen, onClose, onKey }: { chat: Chat; tabKey: string; front: boolean; beside: boolean; onOpen: () => void; onClose: () => void; onKey: (event: KeyboardEvent) => void }) {
   const { proofs, research, status } = useApp()
   const at = tabKey.indexOf(':'), kind = tabKey.slice(0, at), path = tabKey.slice(at + 1)
   const linked = kind === 'folder' ? path.slice(path.indexOf(':') + 1) : ''
@@ -124,10 +125,10 @@ function FileTab({ chat, tabKey, front, onOpen, onClose, onKey }: { chat: Chat; 
   }, [kind, path, linked, chat, proofs, research])
   const closeKeys = useShortcuts().closeTab, closeHint = front && closeKeys ? ` (${keysShown(closeKeys)})` : ''  // in the desktop app only
   const unsaved = useUnsavedFiles().includes(draftKey(tabKey, chat, status?.workspace_path)) && hasFolder()  // in the desktop app only
-  return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : '')}
+  return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : beside ? ' work-page-tab-beside' : '')}
     onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) onOpen() }}>
     {unsaved ? <span className="work-file-mark work-file-unsaved" role="img" aria-label="Unsaved changes" title="Unsaved changes">●</span> : <span className="work-file-mark" aria-hidden="true">{linked ? <FolderIcon size={15} /> : <FileIcon size={15} />}</span>}
-    <button type="button" role="tab" id={'work-tab-' + tabKey} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls="work-panel-content"
+    <button type="button" role="tab" id={'work-tab-' + tabKey} aria-selected={front} tabIndex={front ? 0 : -1} aria-controls={beside ? 'work-panel-beside' : 'work-panel-content'} aria-description={beside ? 'Shown beside the source' : undefined}
       className="work-page-name" title={linked ? linked + ' · linked folder' : kind === 'file' ? path : name} onKeyDown={onKey}><FileName name={name} /></button>
     <button type="button" className="work-page-close" aria-label={`Close the ${name} tab`} title={`Close the ${name} tab${closeHint}`} onClick={onClose}>
       <CloseIcon size={13} /></button>
@@ -177,7 +178,24 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const steady = useRef(open)
   if (!open) steady.current = false
   const front = !fileKey && selection?.tab === 'page' ? parsePage(selection.selected) : null
-  const frontKey = fileKey || (front ? pageKey(front) : null)
+  // A file's tab shows what the address named when it was last in front (its lines, its PDF place); coming back to
+  // it asks for the same, so nothing in it moves.
+  const targets = useRef(new Map<string, ViewerTarget | string>())
+  // Read once: a PDF named by the address can since have been brought elsewhere from its source, beside it.
+  const address = useRef(''), named = JSON.stringify(route.viewer ?? route.result)
+  if (fileKey && (address.current !== named || !targets.current.has(fileKey))) targets.current.set(fileKey, route.viewer ?? route.result!)
+  address.current = named
+  // A source and its PDF side by side, whichever of the two the address names: the source counts as the one in front.
+  const [pairs, setPairs] = useState<Pair[]>([])
+  const refused = useRef(new Set<string>())
+  /** Whether two files fit, and what the notebook's width holds besides them (its frame, the folder's files). */
+  const [space, setSpace] = useState({ room: false, around: 0 })
+  const lastPair = useRef<Pair | null>(null)
+  const here = !fileKey || !space.room ? [] : pairs.filter(({ source, pdf }) => (source === fileKey || pdf === fileKey) && targets.current.has(source) && targets.current.has(pdf))
+  const pair = here.find(({ source }) => source === lastPair.current?.source) ?? here[0]
+  useEffect(() => { if (pair) lastPair.current = pair }, [pair])
+  const besideKey = pair?.pdf ?? null
+  const frontKey = pair?.source ?? fileKey ?? (front ? pageKey(front) : null)
   const [pages, setPages] = useState(() => notebookPages(chat.id))
   // When each tab last left the front (a tab restored after a reload and not shown since: never).
   const leftFront = useRef(new Map<string, number>())
@@ -191,17 +209,20 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     let next = [...pages, frontKey]
     // Past the limit, the tabs longest out of the front close; never the one in front, never a file with unsaved
     // changes (the limit gives way rather than lose text or ask).
-    const spare = next.filter((key) => key !== frontKey && !hasDraft(draftKey(key, chat, workspace)))
+    const spare = next.filter((key) => key !== frontKey && key !== besideKey && !hasDraft(draftKey(key, chat, workspace)))
       .sort((a, b) => (leftFront.current.get(a) ?? 0) - (leftFront.current.get(b) ?? 0))
     const gone = new Set(spare.slice(0, Math.max(0, next.length - MAX_NOTEBOOK_TABS)))
     if (gone.size) {
       next = next.filter((key) => !gone.has(key))
       setKept((items) => items.filter((key) => !gone.has(key)))
+      part(gone)
       for (const key of gone) { targets.current.delete(key); leftFront.current.delete(key) }
     }
     setPages(next)
     rememberNotebookPages(chat.id, next)
   }, [frontKey, pages, chat.id])
+  /** Closed files are no longer side by side with any other. */
+  const part = (gone: Set<string>) => setPairs((now) => now.some(({ source, pdf }) => gone.has(source) || gone.has(pdf)) ? now.filter(({ source, pdf }) => !gone.has(source) && !gone.has(pdf)) : now)
   const shownPages = frontKey && !pages.includes(frontKey) ? [...pages, frontKey] : pages
   // Every tab, a file's too, stays mounted once it has been in front, behind the one in front: coming back to it is a
   // repaint, with its scroll, its data, its PDF pages and an editor's unsaved text, caret and scroll as they were.
@@ -211,14 +232,13 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const allFiles = !frontKey && selection?.tab === 'files'
   const shown = frontKey || (allFiles ? 'files' : tab)
   const [kept, setKept] = useState<string[]>([])
-  useEffect(() => { if (shown && !kept.includes(shown)) setKept([...kept, shown]) }, [shown, kept])
+  useEffect(() => {
+    const missing = [shown, besideKey].filter((key) => key !== null && !kept.includes(key)) as string[]
+    if (missing.length) setKept([...kept, ...missing])
+  }, [shown, besideKey, kept])
   useEffect(() => { if (!open) setKept([]) }, [open])  // reopened, the notebook mounts only the tab it shows
-  useLayoutEffect(() => { setFrontTab(open ? shown : null) }, [open, shown])
+  useLayoutEffect(() => { setFrontTab(open ? shown : null, open ? besideKey : null) }, [open, shown, besideKey])
   useLayoutEffect(() => { setViewerKept(open); return () => setViewerKept(false) }, [open])
-  // A file's tab shows what the address named when it was last in front (its lines, its PDF place); coming back to
-  // it asks for the same, so nothing in it moves.
-  const targets = useRef(new Map<string, ViewerTarget | string>())
-  if (fileKey) targets.current.set(fileKey, route.viewer ?? route.result!)
   // What React knows each tab by. It stays when the file goes by another path (`carry`): its editor is not made again, and
   // no key typed meanwhile is lost.
   const ids = useRef({ last: 0, of: new Map<string, number>() })
@@ -227,7 +247,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     if (!of.has(key)) of.set(key, ++ids.current.last)
     return of.get(key)
   }
-  const live = [...kept, ...(!kept.includes(shown) ? [shown] : [])]
+  const live = [...new Set([...kept, shown, ...(besideKey ? [besideKey] : [])])]
     // To review stays drawn behind the others: there may be unsaved text in it.
     .filter((key) => (tabs as string[]).includes(key) || key === 'review' && toReview !== null || shownPages.includes(key) && (!!parsePage(key) || targets.current.has(key)))
   // The files of the linked folder (FolderPanel), in the desktop app: beside the tab in front, over the whole notebook
@@ -315,6 +335,11 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const { openFile: fileKeys, toggleFiles: toggleKeys } = useShortcuts()
   const openFile = (key: string) => { const target = targets.current.get(key); openFileTab(key, typeof target === 'object' ? target : undefined) }
   const openTab = (key: string) => { const page = parsePage(key); if (page) openNotebookPage(page); else openFile(key) }
+  /** Alone in its tab, a PDF is the one on the disk, where the reader left it, not the build it was brought here for. */
+  const alone = (pdf: string) => {
+    const target = targets.current.get(pdf)
+    if (typeof target === 'object') targets.current.set(pdf, { kind: target.kind, path: target.path })
+  }
   const closePage = (key: string) => {
     // A file with unsaved edits asks first, in front or not; nothing is lost silently.
     if (/^(file|folder|result):/.test(key) && !mayClose(draftKey(key, chat, workspace))) return
@@ -323,7 +348,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     rememberNotebookPages(chat.id, next)
     setKept(kept.filter((item) => item !== key))
     targets.current.delete(key)
-    if (key === frontKey) leaveFront(next)
+    part(new Set([key]))
+    if (key === frontKey || key === besideKey) leaveFront(next, false, key)
   }
   // The app's menu closes the window with the same keys, when nothing here takes them. Held down, or pressed again at once,
   // they stop at the tab: the app does not close by surprise after its last file.
@@ -336,7 +362,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       if (event.defaultPrevented || actionOf(event) !== 'closeTab') return
       if (!event.repeat && open && frontKey && route.id === chat.id && !modalOpen()) {
         event.preventDefault()
-        closePage(frontKey)
+        // Of a source and its PDF, the one the reader is in.
+        closePage(besideKey && document.activeElement?.closest('#work-panel-beside') ? besideKey : frontKey)
         closed.current = { held: true, at: performance.now() }
       } else if (event.repeat || closed.current.held || performance.now() - closed.current.at < PRESSED_TWICE) event.preventDefault()
     }
@@ -344,8 +371,15 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     kinds.forEach((kind) => window.addEventListener(kind, press as (event: Event) => void))
     return () => kinds.forEach((kind) => window.removeEventListener(kind, press as (event: Event) => void))
   })
-  /** The tab in front closed; these stay. `gone`: its file was deleted, perhaps from the explorer, which stays too. */
-  const leaveFront = (next: string[], gone = false) => {
+  /** The tab in front closed, or the one beside it (`closed`); these stay. `gone`: its file was deleted, perhaps from the
+   * explorer, which stays too. */
+  const leaveFront = (next: string[], gone: boolean, closed: string) => {
+    const other = closed === besideKey ? frontKey : besideKey
+    if (other && next.includes(other)) {
+      if (other === besideKey) alone(other)
+      if (fileKey !== other) openFile(other)
+      return
+    }
     // In the app, the notebook does not close while it has other tabs: the next Cmd+W would then close the window.
     const others = hasFolder() && !selection && next.length > 0
     if (others || tree && (gone || !next.length || selection?.tab === 'files')) {
@@ -367,8 +401,10 @@ export function WorkPanel({ chat }: { chat: Chat }) {
       setPages(next)
       rememberNotebookPages(chat.id, next)
       setKept(kept.filter((key) => !gone.has(key)))
+      part(gone)
       for (const key of gone) targets.current.delete(key)
-      if (frontKey && gone.has(frontKey)) leaveFront(next, true)
+      const closed = [frontKey, besideKey].find((key) => key && gone.has(key))
+      if (closed) leaveFront(next, true, closed)
     }
     // A file or folder of the linked folder was renamed, or that folder was linked again: the tabs keep their place and
     // show the same text.
@@ -413,6 +449,28 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     window.addEventListener(FOLDER_RELINKED, relinked)
     return () => { window.removeEventListener(FOLDER_RELINKED, relinked); window.removeEventListener(TABS_GONE, deleted); window.removeEventListener(TABS_MOVED, moved) }
   })
+  const bring = useEffectEvent((source: ViewerTarget, target: ViewerTarget) => {
+    const key = fileTabKey({ viewer: source })!, pdf = fileTabKey({ viewer: target })!
+    refused.current.delete(key)
+    if (!targets.current.has(key)) targets.current.set(key, source)
+    // As the address would give it back: named there later, it is the same place, and the PDF does not move.
+    targets.current.set(pdf, parse(href(route.mode, chat.id, null, null, undefined, target)).viewer!)
+    if (!pages.includes(pdf)) {
+      const next = pages.includes(key) ? pages.flatMap((item) => item === key ? [key, pdf] : [item]) : [...pages, key, pdf]
+      setPages(next)
+      rememberNotebookPages(chat.id, next)
+    }
+    setPairs((now) => [{ source: key, pdf }, ...now.filter((item) => item.source !== key)])
+  })
+  const separate = useEffectEvent(({ source, pdf }: Pair) => {
+    for (const item of pairs) if (item.pdf === pdf) refused.current.add(item.source)
+    alone(pdf)
+    setPairs(pairs.filter((item) => item.pdf !== pdf))
+    if (fileKey === pdf) openFile(source)
+  })
+  const sideBySide = useMemo<SideBySide>(() => ({ room: space.room, pairs, open: (source, pdf) => bring(source, pdf),
+    close: (pair) => separate(pair), closed: (source) => refused.current.has(source),
+    reopen: (source) => { refused.current.delete(source) } }), [space.room, pairs])
   const expanded = useNotebookExpanded()
   const closeNotebook = () => {
     if ((route.viewer || selection?.tab === 'review' || route.result?.startsWith('changes:')) && !leaveFile()) return
@@ -433,8 +491,25 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const beside = tree && column ? filesAt : 0
   const chosenWidth = useFittedNotebook(beside ? clampPanel(notebookWidth + beside) : notebookWidth)
   const pane = useRef<HTMLElement>(null)
+  const files = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const box = files.current
+    if (!box) return
+    const measure = () => {
+      const width = box.clientWidth, room = width >= 2 * PANEL_MIN, around = (pane.current?.offsetWidth ?? width) - width
+      setSpace((now) => now.room === room && now.around === around ? now : { room, around })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [open, explorable])
+  const focusBeside = () => {
+    const box = document.getElementById('work-panel-beside')
+    ;(box?.querySelector<HTMLElement>('.pdf-view-pages') ?? box)?.focus({ preventScroll: true })
+  }
   useNotebookRoom(open ? chosenWidth : 0)
-  const [width, takeWidth] = useGiveWay(pane, { width: chosenWidth, floor: PANEL_MIN + beside, active: open && wide && !expanded, shown })
+  const [width, takeWidth] = useGiveWay(pane, { width: chosenWidth, floor: besideKey ? 2 * PANEL_MIN + space.around : PANEL_MIN + beside, active: open && wide && !expanded, shown })
   // Pressed without being moved, the edge of a notebook that gives way changes nothing.
   const resized = (value: number) => value !== width || width === chosenWidth
   // The files and the open file share the notebook: what one gains the other loses, and the notebook stays as it is.
@@ -553,7 +628,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   if (!open) return <span aria-live="polite" className="sr-only">{announcement}</span>
   const choose = (key: FixedTab) => openWorkPanel(key)
   // Arrow keys move across every tab, fixed and open pages alike.
-  const all = [...tabs.map((key) => () => choose(key)), ...shownPages.map((key) => () => openTab(key))]
+  const all = [...tabs.map((key) => () => choose(key)), ...shownPages.map((key) => () => { if (key !== besideKey) openTab(key) })]
   const keys = (event: KeyboardEvent, index: number) => {
     const target = event.key === 'ArrowRight' ? (index + 1) % all.length : event.key === 'ArrowLeft'
       ? (index + all.length - 1) % all.length : event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : -1
@@ -562,11 +637,13 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     all[target]()
     tablist.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus()
   }
-  const body = <div className="work-panel-body">
+  const body = <Beside.Provider value={sideBySide}><div ref={files} className="work-panel-body" style={{ '--panel-min': PANEL_MIN + 'px' } as CSSProperties}>
     {live.map((key) => {
-      const page = parsePage(key), active = key === shown, target = page ? undefined : targets.current.get(key)
-      return <div key={idOf(key)} role="tabpanel" id={active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
+      const page = parsePage(key), aside = key === besideKey, active = key === shown || aside, target = page ? undefined : targets.current.get(key)
+      return <div key={idOf(key)} role="tabpanel" id={aside ? 'work-panel-beside' : active ? 'work-panel-content' : undefined} aria-labelledby={'work-tab-' + key}
         tabIndex={active ? 0 : -1} className={'work-panel-scroll' + (page ? ' work-panel-page' : target || key === 'review' ? ' work-panel-file' : '')
+          // Those of a pair keep their half behind another tab too: nothing in them is laid out again.
+          + (space.room && pairs.some(({ source }) => source === key) ? ' work-panel-left' : space.room && pairs.some(({ pdf }) => pdf === key) ? ' work-panel-right' : '')
           + (active ? '' : ' work-panel-kept')}>
         {target === undefined && key !== 'review' && <ScrollThumb />}
         <KeptTab.Provider value={key}>
@@ -585,7 +662,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
         </KeptTab.Provider>
       </div>
     })}
-  </div>
+  </div></Beside.Provider>
   return <>
     {!wide && !expanded && <div className="work-panel-scrim" onClick={closeNotebook} aria-hidden="true" />}
     {/* Expanded, the notebook covers the conversation, which stays mounted (and keeps its width) underneath. */}
@@ -616,7 +693,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
               {shownPages.map((key, i) => {
                 const page = parsePage(key)
                 return page ? <PageTab key={key} page={page} front={key === frontKey} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
-                  : <FileTab key={'file ' + idOf(key)} chat={chat} tabKey={key} front={key === frontKey} onOpen={() => openFile(key)} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
+                  : <FileTab key={'file ' + idOf(key)} chat={chat} tabKey={key} front={key === frontKey} beside={key === besideKey} onOpen={() => key === besideKey ? focusBeside() : openFile(key)} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
               })}
             </div>
             {hidden.before && <button type="button" className="work-page-more work-page-more-left" tabIndex={-1} aria-hidden="true" title="Tabs to the left" onClick={() => slide(-1)}>‹</button>}

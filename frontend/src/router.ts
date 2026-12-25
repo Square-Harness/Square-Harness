@@ -280,7 +280,8 @@ export const REVEAL_LINES = 'square-reveal-lines'
 /** What a file has to say once it is opened (unsaved changes left out of the PDF, a compile that failed, a place that is
  * only estimated, another file than the one a reply was about), by path: shown once there. */
 export type OpeningNote = { text: string }
-export const openingNotes = new Map<string, OpeningNote>()
+/** undefined: the note a viewer still shows no longer holds. */
+export const openingNotes = new Map<string, OpeningNote | undefined>()
 export const OPENING_NOTE = 'square-opening-note'
 
 /** Open a file or document in the viewer. `keep` (the switch between a LaTeX source and its PDF) replaces the viewer

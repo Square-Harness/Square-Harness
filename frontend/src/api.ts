@@ -1142,9 +1142,10 @@ async function zip(path: string, body: unknown): Promise<Blob> {
   return response.blob()
 }
 
-/** The names a LaTeX document defines (mathagent/texproject.py). `mains`: the documents the file is part of; `missing`: what was not read. */
+/** The names a LaTeX document defines (mathagent/texproject.py). `mains`: the documents the file is part of; `missing`: what was not read;
+ * `document`: the files LaTeX reads when this one is compiled. */
 export type TexNames = {
-  mains: string[]; bibliography: 'document' | 'folder'
+  mains: string[]; document: string[]; bibliography: 'document' | 'folder'
   citations: { key: string; title: string; authors: string[]; year: string; file: string; damaged?: boolean }[]
   labels: { name: string; kind: string; text: string; file: string; line: number }[]
   missing: { name: string; why: string; file: string; kind: 'tex' | 'bib' }[]

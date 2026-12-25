@@ -5,7 +5,7 @@
 // quoted in the next message with an optional comment, or answered at once (mathagent/quotes.py). The browser's own
 // selection is used: a reply is rendered Markdown and formulas, not numbered lines.
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
 import { placeOfRange, type Place as PagePlace } from '../editor/place'
@@ -284,12 +284,14 @@ export const MARGIN_NOTE = '[data-quote-margin]'
  * into view, with its comment: Enter saves it (`onEdit(quote, changed)`), the bin removes it (`onEdit(quote, null)`).
  * While the bubble is open, a new selection in a reply becomes its passage and the comment typed stays; a click
  * elsewhere closes it (`onEditEnd` then ends an edit, saving what was changed; Escape leaves the quote as it was).
+ * `comment` opens the bubble at once on a passage given to it, in the event of a pointer pressed: a line, by its number.
  * `source`: where the passages are (the replies under `root` by default; a text file in the viewer, FileQuote.tsx).
  */
-export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSend, onEdit, onEditEnd, source = replySource }: {
+export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSend, onEdit, onEditEnd, comment: opener, source = replySource }: {
   root: RefObject<HTMLElement | null>; enabled: boolean; sendable: boolean; editing: ReplyQuote | null
   onQuote: (quote: ReplyQuote) => void; onSend: (quote: ReplyQuote, text: string) => void
   onEdit: (quote: ReplyQuote, changed: ReplyQuote | null) => void; onEditEnd: () => void
+  comment?: RefObject<((passage: Picked) => void) | null>
   source?: QuoteSource
 }) {
   const [passage, setPassage] = useState<Picked | null>(null)
@@ -307,6 +309,11 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
   const field = useRef<HTMLTextAreaElement>(null)
 
   const macros = useContext(MathMacros)
+  useImperativeHandle(opener, () => (passage: Picked) => {
+    kept.current = true  // its release reads no selection
+    window.getSelection()?.removeAllRanges()
+    setDrawing(false); setPassage(passage); setOpen(true); setFocusing((n) => n + 1)
+  }, [])
 
   const close = useCallback(() => { setPassage(null); setOpen(false); setComment('') }, [])
   // Closing the bubble ends an edit too.

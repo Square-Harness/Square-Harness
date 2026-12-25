@@ -75,6 +75,27 @@ export function fileSource(path: string, editor: RefObject<EditorHandle | null>)
   }
 }
 
+/** A whole line of the text file `path` open in `editor`, from its number; null when it has no text. */
+export function linePassage(path: string, editor: EditorHandle, line: number): Picked | null {
+  const lines = fileLines(editor.text())
+  if (line > lines.length) return null
+  const span = { start: { line, ch: 0 }, end: { line, ch: lines[line - 1].length } }, bounds = boundsOf(lines, span)
+  if (!bounds?.text.trim()) return null
+  return { where: { file: path, start: bounds.start, end: bounds.end }, text: bounds.text,
+    place: editor.placeOf(offsetOf(lines, span.start), offsetOf(lines, span.end)), marked: true, spot: null, upward: false }
+}
+/** A whole line of the file `file` as it is now, from the cell of its number in a diff; null for any other cell, and when
+ * the line has no text. */
+export function rowPassage(file: string, target: Element): Picked | null {
+  const row = target.closest('.diff-now')?.closest<HTMLElement>('tr[data-now]')
+  const code = row?.querySelector('[data-version="new"] .diff-code, [data-version="both"] .diff-code')
+  const text = (code?.textContent ?? '').replace(/\u200b/g, ''), line = Number(row?.dataset.now)
+  if (!code || !text.trim()) return null
+  const range = document.createRange()
+  range.selectNodeContents(code)
+  return { where: { file, start: [line, 1], end: [line, Array.from(text).length + 1] }, text, place: placeOfRange(range), marked: true, spot: null, upward: false }
+}
+
 /** The part of one line of a diff (its `.diff-code`) that a selection covers, as characters [from, to] of its text. */
 function covered(code: Element, range: Range): [number, number] {
   const whole = document.createRange()

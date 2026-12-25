@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In a wide notebook, a LaTeX source and its PDF can stand side by side. **Compile** opens them
+  this way and first saves the document's other open files: its chapters and its bibliography.
+  If one cannot be saved, nothing is compiled and the file is named.
+- In **View changes**, click a line number to comment on that line in your next message.
 - In a LaTeX file, `\cite{` lists the bibliography, searched by key, author, title or year, and
   `\ref{` the labels of the document. Unsaved changes count. In Square Desktop, this also works
   in the linked folder.

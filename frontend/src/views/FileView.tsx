@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { createContext, Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { api, apiFetch, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFRESH_CITATIONS, type CitedDocument, type DiffRow, type FileQuote, type ReplyQuote, type CompileError, type FileCompile, type FilePlacement, type NotesAnchor, type PlacementChoice, type ViewedFile } from '../api'
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeView } from '../components/CodeEditor'
 import { FileEditor, loadEditor } from '../editor/FileEditor'
-import { fileSource, QuoteMargin } from '../components/FileQuote'
+import { fileSource, linePassage, QuoteMargin } from '../components/FileQuote'
 import type { EditorHandle } from '../editor/handle'
-import { QUOTE_SEND, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
+import { QUOTE_SEND, ReplySelection, type Picked, type QuoteSend } from '../components/ReplyQuote'
 import { FilePlacementDialog } from '../components/FileProject'
 import { CopyButton, ErrorNote, Loading, Modal, modalOpen } from '../components/common'
-import { ChevronIcon, CloseIcon, DownloadIcon, FileIcon, TrashIcon } from '../components/Icons'
+import { ChevronIcon, CloseIcon, DownloadIcon, FileIcon, SideBySideIcon, TrashIcon } from '../components/Icons'
 import { NotebookDocument } from '../components/Notebook'
 import { NotesDocument, updateAsked, useAsked, type AskedQuestion, type NotesCell } from '../components/Notes'
 import { OfficeFilePreview } from '../components/OfficeFiles'
@@ -24,12 +24,13 @@ import { fileLines } from '../selections'
 import { useDraftQuotes } from '../quoteDrafts'
 import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
 import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, fileTabKey, filesDeleted, href, leaveFile, openingNotes, OPENING_NOTE, openResult, openViewer, parse, REVEAL_LINES, useRouteValue, type LineRange, type OpeningNote, type ViewerTarget } from '../router'
-import { useInFront } from '../keptTabs'
+import { useInFront, useOnScreen } from '../keptTabs'
+import { Beside } from '../components/SideBySide'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
 import { dataUrl, FolderBase, linkedChange, readLinkedFile, sameChange, unreadable, useUnlinked, type LinkedChange } from '../linkedFile'
 import { FOLDER_LINKED, FOLDER_SAVED, folderDiff, hasFolder, repositoryOf, saveFolderFile, type FolderDiff, type FolderRefusal, type FolderSaved } from '../folder'
-import { drafts, showLinked, useOpenFile } from '../fileDrafts'
+import { drafts, saveDocument, showLinked, texDrafts, useOpenFile, useUnsavedFiles, type NotSaved } from '../fileDrafts'
 import { DiffView } from '../components/Changes'
 import { LinkButton, NOT_LINKED } from '../components/FolderActions'
 import { FilesMenu } from '../components/FolderPanel'
@@ -76,10 +77,21 @@ export type ShownFile = {
   notices: ReactNode
   /** "Unsaved changes", "Saving…", "Saved". */
   state: string; saveButton: ReactNode; reply: ReactNode
+  /** Comment on a line, where its passages can be quoted. */
+  comment?: (line: number) => void
 }
 /** The name the viewer keeps a write-up's file under while it is not in the folder (its drafts, its tab): no path of
  * the folder starts this way. */
 export const writeupPath = (job: string, name: string) => 'writeup:' + job + '/' + name
+
+const fileName = (path: string) => path.split('/').pop()!
+const LEFT_OUT = 'Not in this PDF: the unsaved changes in'
+/** The unsaved texts that a PDF just built does not have. One saved since then is no longer named. */
+function LeftOut({ files, onOpen }: { files: string[]; onOpen: (path: string) => void }) {
+  const unsaved = useUnsavedFiles(), left = files.filter((file) => unsaved.includes(file))
+  return left.length > 0 && <p className="warning-note file-view-switch-note" role="status">{LEFT_OUT} {left.map((file, i) => <Fragment key={file}>
+    {i > 0 && ', '}<button type="button" className="link-btn" title={displayPath(file)} onClick={() => onOpen(file)}>{fileName(file)}</button></Fragment>)}.</p>
+}
 
 /** A file ready to be shown: the editor of a text is loaded, and its lines end as the editor gives them back, so that a
  * text typed back to what it was is not an unsaved change. The server puts the file's own line breaks back (save_text). */
@@ -216,15 +228,23 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   // The block of rendered Markdown notes being edited in place (a double-click), its changes in the draft.
   const [cell, setCell] = useState<NotesCell | null>(null)
   const { status, snapshot: tasks } = useApp()
-  // A kept tab can still hold an older PDF when switching from a verified build.
-  const changedPdf = target.pdfSha && original?.kind === 'pdf' && original.sha256 !== target.pdfSha
+  // A source of the workspace and its PDF, side by side in the notebook. Not with the changes made to a file, which have a
+  // tab of their own.
+  const notebook = useContext(Beside), halves = kind === 'file' && !writeup && !given ? notebook : null
+  const tabKey = fileTabKey({ viewer: target })!
+  const pair = halves?.pairs.find(({ source, pdf }) => source === tabKey || pdf === tabKey)
+  const split = halves?.room ? pair : undefined
+  // A kept tab can still hold an older PDF when switching from a verified build. Beside its source, a PDF is always the
+  // last one built: another build is shown as it comes, and `place` is only of the build it was found in.
+  const otherBuild = !!target.pdfSha && original?.kind === 'pdf' && original.sha256 !== target.pdfSha
+  const changedPdf = otherBuild && !pair
   const file = snapshot || changedPdf ? null : original
   const path = original?.path || requestedPath
   const docId = kind === 'document' ? requestedPath : target.citation?.id
   const cited = kind === 'document' ? target.lines : target.citation?.lines
   const chat = useRouteValue(citationChat)
   // In a notebook tab not in front, the file keeps its state but answers no shortcut, link or reveal.
-  const inFront = useInFront()
+  const inFront = useInFront(), onScreen = useOnScreen()
   const inTab = useContext(InNotebookTab)
   const filesMenu = useContext(FilesMenu)
   const filesChanged = useTick('files')
@@ -243,7 +263,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const [switching, setSwitching] = useState('')
   const [note, setNote] = useState<OpeningNote | undefined>(() => openingNotes.get(requestedPath))
   useEffect(() => {
-    if (!inFront) return
+    if (!onScreen) return
     const tell = () => {
       if (!openingNotes.has(requestedPath)) return
       setNote(openingNotes.get(requestedPath))
@@ -252,7 +272,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     tell()
     window.addEventListener(OPENING_NOTE, tell)
     return () => window.removeEventListener(OPENING_NOTE, tell)
-  }, [requestedPath, inFront])
+  }, [requestedPath, onScreen])
   useEffect(() => { if (shown) setNote(shown.note ? { text: shown.note } : undefined) }, [shown])
   // A write-up kept with its job: whether its copy in the folder holds an earlier version, and the copy under way.
   const [outdated, setOutdated] = useState(false)
@@ -647,15 +667,19 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
 
   // Saves need not wait for a build. Only the latest requested build waits its turn,
   // and only its unchanged, still visible source may switch to the PDF.
-  const toPdfLatest = useRef<(line: number, tex?: string, autoOpen?: () => boolean) => Promise<void>>(async () => {})
+  const toPdfLatest = useRef<(line: number, tex?: string, autoOpen?: () => boolean, aside?: boolean, left?: string[]) => Promise<void>>(async () => {})
   const latest = useRef(0)
   const building = useRef<Promise<void> | null>(null)
-  const editor = useRef({ draft, inFront })
-  editor.current = { draft, inFront }
+  const editor = useRef({ draft, inFront, split })
+  editor.current = { draft, inFront, split }
   const [compiling, setCompiling] = useState(false)
   const [compiled, setCompiled] = useState<FileCompile | null>(null)
   const [replacing, setReplacing] = useState(false)
-  useEffect(() => { setCompiled(null); setReplacing(false) }, [path])
+  /** Not compiled: files of the document could not be saved, or (`why`) could not be told. */
+  const [stopped, setStopped] = useState<{ failed: NotSaved[]; why?: string } | null>(null)
+  /** Files with unsaved texts when the PDF was built without them. */
+  const [leftOut, setLeftOut] = useState<string[]>([])
+  useEffect(() => { setCompiled(null); setReplacing(false); setStopped(null); setLeftOut([]) }, [path])
   const compile = useCallback(async (pdfSha?: string, makeCopy = false) => {
     if (!file?.compilable) return
     if (writeup) {
@@ -681,17 +705,36 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     }
     const request = ++latest.current
     if ((dirty || open.writing) && !(await save())) return
+    const others = () => Object.keys(texDrafts()).filter((file) => file !== path)
+    let document: string[] = []
+    if (others().length) {
+      try {
+        const { files, failed } = await saveDocument(path)
+        if (request !== latest.current) return
+        if (failed.length) { setStopped({ failed }); return }
+        document = files
+      } catch (reason) {
+        if (request === latest.current) setStopped({ failed: [], why: (reason as Error).message })
+        return
+      }
+    }
     if (building.current) await building.current
     if (request !== latest.current || !view.current) return
-    const current = () => request === latest.current && !!view.current && editor.current.inFront && editor.current.draft === draft
+    const current = () => request === latest.current && !!view.current && editor.current.inFront
+      // Beside its source, the PDF comes without taking the place of the text being typed.
+      && (!!editor.current.split || editor.current.draft === draft)
     const build = async () => {
-      setCompiling(true); setError(''); setNote(undefined)
+      setCompiling(true); setError(''); setNote(undefined); setStopped(null); setLeftOut([])
       try {
         const result = await api.compileFile(path, pdfSha, makeCopy)
         if (request !== latest.current) return
         setCompiled(result.ok ? null : result)
+        // The document's own (typed in since), and those beside it, which nothing says are part of it.
+        const folder = path.slice(0, path.lastIndexOf('/') + 1)
+        const left = result.ok ? others().filter((file) => document.includes(file) || file.startsWith(folder)) : []
+        setLeftOut(left)
         if (result.needs_rebuild && current()) setReplacing(true)
-        else if (result.ok && current()) await toPdfLatest.current(currentLine(), result.tex, current)
+        else if (result.ok && current()) await toPdfLatest.current(currentLine(), result.tex, current, undefined, left)
       } catch (reason) {
         if (request === latest.current) {
           if (reason instanceof ApiError && reason.status === 409) {
@@ -752,7 +795,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const currentLine = () => textEditor.current?.lineInView() ?? 1
   /** From the source to its PDF at `line`: the saved source is compiled first when needed, never with unsaved changes
    * (they stay as a draft for the switch back). Recheck automatic navigation after the lookup too. */
-  const toPdf = async (line: number, tex = path, autoOpen?: () => boolean) => {
+  const toPdf = async (line: number, tex = path, autoOpen?: () => boolean, aside = !!split, left: string[] = []) => {
     if (!(file?.pair || file?.compilable) || switching) return
     const location = window.location.href
     if (writeup) {
@@ -775,15 +818,27 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     }
     setSwitching('Opening…'); setError(''); setNote(undefined)
     try {
-      const found = await api.syncForward(tex, line, !autoOpen && dirty)
+      const typed = () => now.current.state.text !== now.current.state.file?.text
+      const found = await api.syncForward(tex, line, autoOpen ? !!split && typed() : dirty)
       if (window.location.href !== location || (autoOpen && !autoOpen())) return
       if (!found.ok || !found.pdf_sha) {
         if (!found.needs_rebuild) setNote({ text: found.note })
         setRecheck((value) => value + 1)
         return
       }
-      if (found.note) openingNotes.set(found.pdf, { text: found.note })
-      openViewer({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) }, { keep: true })
+      const pdf: ViewerTarget = { kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) }
+      const source: ViewerTarget = { kind: 'file', path: tex }
+      if (halves?.room && (aside || autoOpen && !halves.closed(fileTabKey({ viewer: source })!))) {
+        openingNotes.set(found.pdf, found.note ? { text: found.note } : undefined)
+        halves.open(source, pdf)
+        window.dispatchEvent(new Event(OPENING_NOTE))
+        if (tex !== path) openViewer(source, { keep: true })  // a copy was compiled, under a new name
+        return
+      }
+      // The source, which says it too, is no longer on screen.
+      const text = [found.note, left.length ? `${LEFT_OUT} ${left.map(fileName).join(', ')}.` : ''].filter(Boolean).join(' ')
+      if (text) openingNotes.set(found.pdf, { text })
+      openViewer(pdf, { keep: true })
     } catch (reason) {
       if (!autoOpen || autoOpen()) setError((reason as Error).message)
     } finally {
@@ -792,7 +847,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   }
   toPdfLatest.current = toPdf
   /** From the PDF to its source at the line of `point` (an estimate without SyncTeX data for this PDF). */
-  const toSource = async (point: PdfPoint | null | undefined) => {
+  const toSource = async (point: PdfPoint | null | undefined, aside = !!split) => {
     if (!file?.pair || switching) return
     if (writeup) {
       if (!point) { openResult(writeup.job + ':tex'); return }
@@ -816,7 +871,9 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       const found = await api.syncInverse(path, point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0)
       if (window.location.href !== location) return
       if (found.approximate) openingNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
-      openViewer({ kind: 'file', path: found.tex, lines: { start: found.line, end: found.line } }, { keep: true })
+      const source: ViewerTarget = { kind: 'file', path: found.tex }
+      if (aside && halves && split?.source !== fileTabKey({ viewer: source })) halves.open(source, target)
+      openViewer({ ...source, lines: { start: found.line, end: found.line } }, { keep: true })
     } catch (reason) {
       setError((reason as Error).message)
     } finally {
@@ -849,6 +906,19 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toSource(pdfHandle.current?.current())}
           title={`Show the LaTeX source at this place (or ${MOD_KEY}+click the page)`}>{switching || 'View source'}</button>
       : null)
+
+  const sideBySide = () => {
+    if (split) { halves!.close(split); return }
+    if (file?.kind === 'pdf') { void toSource(pdfHandle.current?.current(), true); return }
+    if (file?.pair) { void toPdf(currentLine(), path, undefined, true); return }
+    halves!.reopen(tabKey)
+    void compile()
+  }
+  // Beside its source, a PDF leaves the button to it.
+  const splitButton = halves?.room && (split ? split.source === tabKey : file?.compilable || file?.kind === 'pdf' && file.pair)
+    && <button type="button" className="icon-btn file-split-toggle" aria-pressed={!!split} disabled={!split && (compiling || saving || !!switching)}
+      aria-label="Source and PDF side by side" title={split ? 'Show the source alone' : 'Source and PDF side by side' + (file?.pair ? '' : '; the source is compiled first')}
+      onClick={sideBySide}><SideBySideIcon size={17} /></button>
 
   // Markdown notes of the open folder have a conversation of their own (Ask), where their questions are answered.
   const prefix = status?.workspace_path ? status.workspace_path + '/' : ''
@@ -938,7 +1008,12 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     return !dirty || await save() ? path : null
   }
   const inFile = (quote: ReplyQuote, file: string) => isFileQuote(quote) ? { ...quote, file } : quote
-  const quoting = quotable && <ReplySelection root={editorBox} enabled source={quoteSource} sendable={!!quoteChat} editing={editingHere}
+  const opener = useRef<((passage: Picked) => void) | null>(null)
+  const commentLine = quotable ? (line: number) => {
+    const passage = textEditor.current && linePassage(path, textEditor.current, line)
+    if (passage) opener.current?.(passage)
+  } : undefined
+  const quoting = quotable && <ReplySelection root={editorBox} enabled comment={opener} source={quoteSource} sendable={!!quoteChat} editing={editingHere}
     onQuote={(quote) => void quotedFile().then((file) => {
       if (!file) return
       setQuotes((now) => [...now, inFile(quote, file)])
@@ -1037,7 +1112,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       if (!files[0]?.deleted) throw new Error(files[0]?.error || 'The file was not deleted.')
       // Its unsaved changes and its notebook tab go with it, so closing asks nothing.
       drafts.delete(path); filesDeleted([path])
-      closeFile()
+      if (!inTab || fileTabKey(parse(window.location.hash)) === tabKey) closeFile()  // the notebook may show the other of the two by now
     } catch (reason) {
       leaving.current = false; setDeleteError((reason as Error).message); setDeleting('ask')
     }
@@ -1151,6 +1226,14 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const notices = <>
     {!conflict && <ErrorNote>{error}</ErrorNote>}
     {compileNote}
+    {stopped && <div className="error-note file-view-compile" role="alert">
+      <p>{stopped.why ? `Not compiled: Square could not tell which of your unsaved files are part of this document. ${stopped.why}`
+        : `Not compiled: ${stopped.failed.length > 1 ? 'files of this document were' : 'a file of this document was'} not saved. Your text is still there.`}{' '}
+        <button type="button" className="link-btn" onClick={() => setStopped(null)}>Dismiss</button></p>
+      {stopped.failed.length > 0 && <ul>{stopped.failed.map(({ key, why }) => <li key={key}><button type="button" className="link-btn" title={displayPath(key)}
+        onClick={() => openViewer({ kind: 'file', path: key }, { keep: true })}>Open {fileName(key)}</button>: {why}</li>)}</ul>}
+    </div>}
+    <LeftOut files={leftOut} onOpen={(file) => openViewer({ kind: 'file', path: file }, { keep: true })} />
     {file?.existing_pdf && <p className="warning-note file-view-switch-note" role="status">
       <strong>{file.existing_pdf.split('/').pop()}</strong> may belong to another document.{' '}
       <button type="button" className="btn btn-small" onClick={() => openViewer({ kind: 'file', path: file.existing_pdf! }, { keep: true })}>Open existing PDF</button>{' '}
@@ -1187,13 +1270,13 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     </div>
   </Modal>
   if (changes) return <>
-    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: saves(), notices: <>{notices}{changed}</>, state, saveButton, reply: quoting })}
+    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: saves(), notices: <>{notices}{changed}</>, state, saveButton, reply: quoting, comment: commentLine })}
     {replaceDialog}
   </>
   return (
     <>
       {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · ${unlinked ? '' : 'linked folder '}${original?.folderName || ''}` : displayPath(path))} onClose={onClose!} files={linked && filesMenu}
-        meta={<>{hasFolder() ? <>{state && <><span className="file-view-state-inline">{state}</span> · </>}{meta}</>  // a long path is cut, never the state
+        meta={<>{hasFolder() || split ? <>{state && <><span className="file-view-state-inline">{state}</span> · </>}{meta}</>  // a long path is cut, never the state
           : <>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}</>}<span className="sr-only" role="status">{state}</span></>}
         tools={<>
           {readOnly}
@@ -1201,6 +1284,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
           {workingFile}
           {copyText}
           {compileButton}
+          {splitButton}
           {switchButton}
           {markdownMode}
           {notebookMode}
@@ -1228,7 +1312,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
         {changed}
         {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && !stale && <Loading />}
         {snapshot && <CodeView name={snapshot.title} text={snapshot.text} syntax={snapshot.syntax} lines={lines} />}
-        {file?.kind === 'pdf' && <PdfView {...(file.blob ? { blob: file.blob } : writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256, size: file.size })} name={file.name} version={file.updated_at} place={target.place}
+        {file?.kind === 'pdf' && <PdfView {...(file.blob ? { blob: file.blob } : writeup ? { url: writeup.pdfUrl } : { path, sha256: file.sha256, size: file.size })} name={file.name} version={file.updated_at} place={otherBuild ? undefined : target.place}
           handle={file.pair ? pdfHandle : undefined} onSource={file.pair ? (point) => void toSource(point) : undefined} />}
         {file?.kind === 'image' && <div className="file-view-image">{file.blob ? <BlobImage blob={file.blob} name={file.name} /> : <img src={fileRawUrl(path)} alt={file.name} />}</div>}
         {(file?.kind === 'docx' || file?.kind === 'xlsx') && <OfficeFilePreview format={file.kind} name={file.name}

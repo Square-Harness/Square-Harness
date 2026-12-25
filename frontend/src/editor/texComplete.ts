@@ -10,7 +10,7 @@ import { acceptCompletion, autocompletion, closeCompletion, completionStatus, cu
 import { Prec, StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap, showTooltip, type Tooltip } from '@codemirror/view'
 import { api, type TexNames } from '../api'
-import { drafts, isLinked, linkedPath } from '../fileDrafts'
+import { isLinked, linkedPath, texDrafts } from '../fileDrafts'
 import { folderTexNames } from '../folder'
 import { linkedKey } from '../router'
 
@@ -150,7 +150,6 @@ const note = StateField.define<Tooltip | null>({
   provide: (field) => showTooltip.from(field),
 })
 
-const TEX = /\.(?:tex|ltx|latex|bib|bbl|sty|cls|def)$/i
 /** A list already there is shown after this long (ms) when the new one is not: it is searched from the next key on. */
 const SOON = 200
 
@@ -159,11 +158,9 @@ export type NamesSource = { path: string; read: () => Promise<TexNames> }
 /** For a file of the workspace, by its path, or of a linked folder, by its key. Each is read with the unsaved texts of its own
  * place only: the same path can be in both. */
 export function texNamesOf(file: string): NamesSource {
-  const unsaved = (mine: (key: string) => boolean) =>
-    Object.fromEntries([...drafts].filter(([key]) => TEX.test(key) && mine(key)).map(([key, { text }]) => [linkedPath(key), text]))
-  if (!isLinked(file)) return { path: file, read: () => api.texNames(file, unsaved((key) => !isLinked(key) && !key.startsWith('writeup:'))) }
+  if (!isLinked(file)) return { path: file, read: () => api.texNames(file, texDrafts()) }
   const path = linkedPath(file), folder = file.slice('folder:'.length, -path.length - 1), prefix = linkedKey(folder, '')
-  return { path, read: () => folderTexNames(path, folder, unsaved((key) => key.startsWith(prefix))) }
+  return { path, read: () => folderTexNames(path, folder, texDrafts((key) => key.startsWith(prefix))) }
 }
 
 /** `place`: where the names are read now. The file of an open editor can get another path. */

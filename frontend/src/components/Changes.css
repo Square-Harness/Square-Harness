@@ -20,6 +20,7 @@
   width: 1%; min-width: 3.4em; padding: 0 8px; vertical-align: top; text-align: right; white-space: nowrap;
   color: var(--text-3); border-inline-end: 1px solid var(--line); user-select: none;
 }
+.diff-commented:hover { color: var(--ink); text-decoration: underline; cursor: pointer; }
 .diff-text { padding: 0 12px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-sign { display: inline-block; width: 1.8em; text-align: center; color: var(--text-3); user-select: none; }
 .diff-add { background: var(--green-soft); }

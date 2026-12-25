@@ -1660,7 +1660,14 @@ refused with a short message and the buttons redraw to the current state.
   on a Mac) saves
   your changes, then builds the PDF of the same name in the same folder, creating
   it the first time, and shows it at the place you were editing. If you keep typing,
-  the editor stays open. Saving again with the shortcut during a build saves
+  the editor stays open. In a wide notebook, the source and its PDF then stand side by side:
+  the button after **Compile** shows both or the source alone, each compile updates
+  the PDF, and a ⌘+click (Ctrl+click) in one goes to the same place in the other. In a
+  notebook too narrow for two files, the PDF opens in its tab, and both come back once there is room.
+  Compile first saves the unsaved files the document is made of: its `\input` and `\include`
+  files and its `.bib`. If one cannot be saved, nothing is compiled, and the viewer names the file.
+  It does not save other files: those beside the document with unsaved changes are
+  named after the build. Save a `.sty`, a `.cls` or a file whose name a macro computes yourself. Saving again with the shortcut during a build saves
   your edits and queues one build of the latest saved version. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
   that file opens), and the line is marked in red in the margin. A PDF already
@@ -3953,7 +3960,8 @@ starts (or are told that it is no longer there), then your comments, then your
 message: a question in a comment is answered, and a change it asks for is made
 by Revise, on that file. A message that refers to your comments as a whole asks
 for every one of them. In **View changes**, context and added lines can be
-quoted the same way; removed lines cannot. A write-up kept with its job is
+quoted the same way, and a click on a line's number comments on that line; removed
+lines cannot. A write-up kept with its job is
 quoted from its copy in your folder, made at your first reply (see
 [Write-up](#write-up)).
 

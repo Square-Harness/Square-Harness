@@ -124,6 +124,8 @@ export type EditorProps = {
   errorLines?: ReadonlySet<number>
   /** Cmd+click (Ctrl+click) on a line: the switch to the PDF at that line (a LaTeX source with its PDF). */
   onSyncClick?: (line: number) => void
+  /** A click on the number of a line that has text: a comment on that line. */
+  onNumber?: (line: number) => void
   /** Put the caret at the start of this line, a third of the way down (a double-click in rendered notes). */
   caret?: { line: number }
   /** Drawn over the text, in its coordinates (the quoted passages and their Reply bubble). */
