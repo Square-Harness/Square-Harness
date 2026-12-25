@@ -198,6 +198,9 @@ enum Request {
         chat: String,
         id: String,
     },
+    CommandLatex {
+        chat: String,
+    },
 }
 
 fn authorized(window: &WebviewWindow<Wry>, chat: &str) -> Result<Commands, String> {
@@ -409,6 +412,12 @@ pub async fn chat_command(
             let session = authorized(&window, &chat)?;
             session.check_chat(&id, &chat)?;
             session.stop(&id)?;
+        }
+        Request::CommandLatex { chat } => {
+            authorized(&window, &chat)?;
+            let main = app.clone();
+            app.run_on_main_thread(move || crate::tex_settings(&main))
+                .map_err(|e| e.to_string())?;
         }
         Request::CommandFolder { chat, id } => {
             let session = authorized(&window, &chat)?;

@@ -6,7 +6,7 @@
 
 import { createContext, useSyncExternalStore } from 'react'
 import { api, isFileQuote, type FileQuote, type QuoteReceipt, type ReplyQuote, type ViewedFile } from './api'
-import { findPassages, folderNow, hasFolder, placeNow, readFolderBytes, readFolderFile, unlinkedFile, watchLinks, type FolderFile } from './folder'
+import { findPassages, folderNow, hasFolder, placeNow, readFolderBytes, readFolderFile, unlinkedFile, watchLinks, type FolderFile, type TexFacts } from './folder'
 import { fileTabKey, linkedKey, type ViewerTarget } from './router'
 
 /** The reply being drawn: the revision of the folder linked when its message was sent, '' when unknown (a reply being
@@ -23,6 +23,11 @@ export const mayBeLinked = (folder: string | null): folder is string => folder !
 export const useUnlinked = (target?: { kind: string; path: string; folder?: string } | null) =>
   useSyncExternalStore(watchLinks, () => target?.kind === 'folder' && target.folder ? unlinkedFile(target.folder, target.path) : '')
 
+const TEX_FACTS = ['pair', 'existing_pdf', 'compilable', 'chapter', 'main', 'outdated'] as const
+/** Paths of the folder, not keys. */
+const texFacts = (value: TexFacts) => Object.fromEntries(TEX_FACTS.filter((name) => value[name]).map((name) => [name, value[name]])) as TexFacts
+const sameTex = (a: TexFacts, b: TexFacts) => TEX_FACTS.every((name) => (a[name] || '') === (b[name] || ''))
+
 /** Its `path` is the tab's key, not a path: nothing meant for the workspace can reach the file of the same name there. A
  * file that stays closed is shown as the sentence that says why; for a text that cannot be edited, `note` says it. */
 export async function readLinkedFile({ path, folder }: ViewerTarget): Promise<ViewedFile> {
@@ -30,7 +35,7 @@ export async function readLinkedFile({ path, folder }: ViewerTarget): Promise<Vi
   const file = { path: linkedKey(folder!, path), name: path.split('/').pop()!, folderName: value.folder_name }
   const closed = (note: string): ViewedFile => ({ ...file, kind: 'unsupported', size: 0, updated_at: '', note })
   if ('refused' in value) return { ...closed(value.note), gone: value.refused === 'missing' }
-  const facts = { ...file, size: value.size, updated_at: value.modified_at }
+  const facts = { ...file, size: value.size, updated_at: value.modified_at, ...texFacts(value) }
   if ('text' in value) return { ...facts, kind: value.kind, text: value.text, encoding: value.encoding, sha256: value.sha256,
     line_breaks: value.line_breaks, editable: !value.fixed, quotable: value.quotable, ...(value.fixed && { note: value.fixed }) }
   const bytes = await readFolderBytes(path, folder)
@@ -61,9 +66,9 @@ export async function unreadable({ path, folder }: ViewerTarget, reason: Error):
 export async function linkedChange({ path, folder }: ViewerTarget, shown: ViewedFile): Promise<LinkedChange | null> {
   const value = await readFolderFile(path, folder)
   if ('refused' in value) return value.note === shown.note ? null : { text: value.note, gone: value.refused === 'missing' }
-  if ('text' in value ? value.sha256 === shown.sha256 && !value.fixed === !!shown.editable : value.size === shown.size && value.modified_at === shown.updated_at) return null
+  if (sameTex(value, shown) && ('text' in value ? value.sha256 === shown.sha256 && !value.fixed === !!shown.editable : value.size === shown.size && value.modified_at === shown.updated_at)) return null
   const disk = await readLinkedFile({ kind: 'folder', path, folder })
-  return disk.sha256 === shown.sha256 && disk.editable === shown.editable ? null : { text: disk.sha256 ? 'This file changed on disk.' : disk.note!, disk }
+  return disk.sha256 === shown.sha256 && disk.editable === shown.editable && sameTex(disk, shown) ? null : { text: disk.sha256 ? 'This file changed on disk.' : disk.note!, disk }
 }
 
 /** Where a link of a reply leads: the linked folder when it has the file, since the Assistant works there; otherwise the

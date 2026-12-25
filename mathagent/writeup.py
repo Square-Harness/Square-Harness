@@ -1491,7 +1491,78 @@ def _bibliography_files(folder, search, source, contents):
     return {name for name in named if name in contents or not os.path.isabs(name) and Path(source, name).is_file()}
 
 
-_TEX_TREES = {}  # the distribution's own folders, by kpsewhich program
+_TEX_TREES = {}  # the distribution's own folders, by kpsewhich program and variables
+
+
+def _tex_trees(finder, ask, names=('TEXMFDIST', 'TEXMFSYSVAR', 'TEXMFSYSCONFIG', 'TEXMFVAR', 'TEXMFCONFIG'), spelled=False):
+    """Their real places, and with `spelled` the paths TeX names them by too."""
+    if (finder, names) not in _TEX_TREES:
+        found = [tree for tree in ask('--expand-var', '\n'.join(f'${tree}' for tree in names)) if os.path.isabs(tree)]
+        trees = tuple(dict.fromkeys([os.path.realpath(tree) for tree in found] + (found if spelled else [])))
+        if not trees:
+            return ()
+        _TEX_TREES[finder, names] = trees
+    return _TEX_TREES[finder, names]
+
+
+_READ_BY_BIBTEX = re.compile(r"^(?:Database file #\d+: |The style file: |(?:The top-level|A level-\d+) auxiliary file: |"
+                             r".*INFO - (?:Found (?:BibTeX data source|BibLaTeXML data file)|Reading) ')(.+?)'?$", re.M)
+
+
+def _read_everywhere(reads, live):
+    """Every name that any run of TeX, BibTeX or Biber says it opened: `reads` holds the lists of the finished runs, out
+    of TeX's reach, `live` is the list of the last one. None when a document wrote over that list."""
+    names = set()
+    for path in (*sorted(Path(reads).iterdir()), live):
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        if path.suffix == '.blg':
+            names.update(_READ_BY_BIBTEX.findall(text))
+            continue
+        for line in text.splitlines():
+            kind, _, name = line.partition(' ')
+            if kind == 'INPUT':
+                names.add(name)
+            elif kind not in ('OUTPUT', 'PWD') or name.lower().endswith('.fls'):
+                return None
+    return names
+
+
+def _kept_out(names, folder, top, source, base, closed, trees):
+    """The first file, of those a build in `folder` opened, that it may not read, as (its name, why): `closed` in Square,
+    or `outside` the root `base`. Allowed: the scratch folder `top`, the folders of TeX, and the visible files of the
+    root. Every link and every `..` is followed first, so that no spelling of a name leads elsewhere."""
+    top, base = os.path.realpath(top), Path(os.path.realpath(base))
+    roots = {os.path.dirname(tree) for tree in trees}
+    for name in sorted(names):
+        path = os.path.realpath(os.path.join(folder, name))
+        places = [path] if '..' in name.split('/') else [path, name]
+        if not os.path.exists(path) or Path(path).is_relative_to(top) \
+                or any(Path(place).is_relative_to(tree) for place in places for tree in trees) \
+                or os.path.basename(path) == 'texmf.cnf' and os.path.dirname(path) in roots:
+            continue
+        if not Path(path).is_relative_to(base):
+            return name, 'outside'
+        inside = Path(path).relative_to(base).as_posix()
+        if any(part.startswith('.') for part in inside.split('/')) or closed(inside):
+            return inside, 'closed'
+    return None
+
+
+def _unreachable(names, source, base, closed):
+    """The same for files the build did not find, because they were kept from it."""
+    base, source = os.path.realpath(base), os.path.realpath(source)
+    for name in names:
+        path = os.path.normpath(os.path.join(source, name))
+        if not Path(path).is_relative_to(base):
+            return name, 'outside'
+        inside = Path(path).relative_to(base).as_posix()
+        for there in (inside, inside + '.tex'):
+            if (any(part.startswith('.') for part in there.split('/')) or closed(there)) and os.path.lexists(os.path.join(base, there)):
+                return there, 'closed'
+    return None
 
 
 def _outside_inputs(top, folder, main, contents, exe, env, deadline):
@@ -1511,12 +1582,7 @@ def _outside_inputs(top, folder, main, contents, exe, env, deadline):
                                   timeout=max(0.1, deadline - time.monotonic())).stdout.decode('utf-8', 'replace').splitlines()
         except (OSError, subprocess.TimeoutExpired):
             return []
-    trees = _TEX_TREES.get(finder, ())
-    if finder and not trees:
-        trees = tuple(os.path.realpath(tree) for tree in ask('--expand-var', '\n'.join(
-            f'${tree}' for tree in ('TEXMFDIST', 'TEXMFSYSVAR', 'TEXMFSYSCONFIG', 'TEXMFVAR', 'TEXMFCONFIG')))
-            if os.path.isabs(tree))
-        _TEX_TREES[finder] = trees
+    trees = _tex_trees(finder, ask) if finder else ()
     if finder and cited:
         names.update(ask(*sorted(cited)))  # BibTeX says a name, not where it found it
     # A link of the search folder leads to a file already named from the source's folder.
@@ -1543,7 +1609,7 @@ def _missing_bibliographies(folder, contents, exe, env, deadline):
         try:  # it prints the files found and says nothing of the others: ask for each alone
             if name and subprocess.run([finder, name], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                        timeout=max(0.1, deadline - time.monotonic())).returncode:
-                missing.append({'file': None, 'line': None, 'message': f'The bibliography {name} was not found'})
+                missing.append(name)
         except (OSError, subprocess.TimeoutExpired):
             break
     return missing
@@ -1614,7 +1680,7 @@ def _bibliography_errors(path):
 
 
 def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=False, *,
-                  folder=None, base=None, name='document', codec='utf-8'):
+                  folder=None, base=None, name='document', codec='utf-8', closed=None):
     """Compile with latexmk in a scratch folder: no shell escape, paranoid file access.
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
@@ -1622,6 +1688,9 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
     With `folder`, the source's own, TeX also finds there every file `assets` leaves out (texfiles.expose, `base`), and
     a bibliography error is a warning ('warnings'), as in a TeX editor: the PDF is kept. `name` is the document's name
     in the scratch folder (revisions.job_name), `codec` the encoding `tex` is written in.
+    `closed` (the folder linked in the desktop app) says which files of `base`, by path, stay closed. Those are kept from
+    TeX, and a build whose document opened one all the same, or any file outside `base` and TeX's own folders, gives
+    neither PDF nor log: `kept_out` is that file and why. Without `closed`, nothing of this applies.
     With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile.
     In the desktop app's own TinyTeX (texlive.py), a package the log says is missing is installed
     and the compile starts again in a new scratch folder, within the same `timeout`."""
@@ -1629,7 +1698,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
     tried, installed, notes = set(), [], []
     while True:
         result = _compile_once(tex, files, max(0.1, deadline - time.monotonic()), assets, cancel, synctex,
-                               folder, base, name, codec)
+                               folder, base, name, codec, closed)
         bibliography_log = result.pop('bibliography_log', '')
         if result['ok'] or not result['available']:
             break
@@ -1649,7 +1718,7 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
 
 
 def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, base=None, name='document',
-                  codec='utf-8'):
+                  codec='utf-8', closed=None):
     """One latexmk run of compile_latex in a new scratch folder."""
     exe = texlive.compiler()
     if exe is None:
@@ -1657,6 +1726,9 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
     with tempfile.TemporaryDirectory(prefix='square-writeup-', dir=texfiles.scratch()) as folder:
         top = folder
         main, started, search, beside = name + '.tex', time.time_ns(), None, set()
+        if closed is not None:
+            inside = Path(os.path.realpath(source)).relative_to(os.path.realpath(base))
+            assets = [(path, data) for path, data in assets if not closed((inside / path).as_posix())]
         contents = _compile_files(tex, files, assets, main, codec)
         deadline = time.monotonic() + max(0.1, timeout)
 
@@ -1667,7 +1739,7 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
                 raise TimeoutError
         if source is not None:
             try:
-                folder, search = texfiles.expose(folder, source, base, check)
+                folder, search = texfiles.expose(folder, source, base, check, closed)
                 beside = _copy_beside(contents, search, folder, check)
             except TimeoutError:
                 return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
@@ -1683,6 +1755,25 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
             for variable in ('TEXINPUTS', 'BIBINPUTS', 'BSTINPUTS', 'TFMFONTS', 'VFFONTS', 'T1FONTS', 'TTFONTS',
                              'OPENTYPEFONTS', 'ENCFONTS', 'TEXFONTMAPS', 'INDEXSTYLE'):
                 env[variable] = f'.:{search}:' + env.get(variable, '')
+        reads, trees = Path(top, 'square-writeup-reads'), ()
+        if closed is not None:
+            reads.mkdir()
+            env['SQUARE_READS'] = str(reads)
+            finder = shutil.which('kpsewhich', path=os.path.dirname(exe) + os.pathsep + env.get('PATH', os.defpath))
+
+            def ask(*arguments):
+                try:
+                    return subprocess.run([finder, *arguments], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                          timeout=max(0.1, deadline - time.monotonic())).stdout.decode('utf-8', 'replace').splitlines()
+                except (OSError, subprocess.TimeoutExpired):
+                    return []
+            # The user's own packages too, wherever a link of theirs leads.
+            trees = finder and _tex_trees(finder, ask, ('TEXMFDIST', 'TEXMFSYSVAR', 'TEXMFSYSCONFIG', 'TEXMFVAR', 'TEXMFCONFIG',
+                                                        'TEXMFHOME', 'TEXMFLOCAL'), spelled=True)
+            if not trees:
+                return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
+                    {'file': None, 'line': None, 'message': "TeX did not say where its own files are (kpsewhich), so Square "
+                     'cannot check what the document reads. Nothing was compiled.'}]}
         # A biber.conf of the project can send Biber's output anywhere, over a user's file: only the user's own is read.
         own, settings = os.path.expanduser('~/.biber.conf'), '--noconf'
         if os.path.isfile(own):
@@ -1690,11 +1781,21 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
         # -norc: a user's latexmkrc may move document.log (for example $aux_dir), and the log is read below.
         command = [exe, '-norc', '-pdf', '-recorder', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
                    '-no-shell-escape', *(['-synctex=1'] if synctex else []),
-                   '-e', f"$biber = 'biber {settings} %O %S';",
+                   '-e', f"$biber = '{'internal square_bib ' if closed is not None else ''}biber {settings} %O %S';",
                    # -f goes on after a bibliography error, as a TeX editor does. An error of LaTeX itself is final:
                    # another run would take as long to say the same.
                    *(['-f', '-e', "$pdflatex = 'internal square_latex pdflatex %O %S'; "
-                      'sub square_latex { system(@_) and exit 12; return 0; }'] if search is not None else []), main]
+                      'sub square_latex { system(@_) and exit 12; return 0; }'] if search is not None and closed is None else []),
+                   # The same, and after each run its list of the files it opened goes where TeX cannot write: the next
+                   # run replaces that list, and what a run read can come back through an .aux.
+                   *(['-f', '-e', "$pdflatex = 'internal square_latex pdflatex %O %S'; $bibtex = 'internal square_bib bibtex %O %S'; "
+                      'use File::Copy (); $main::square_run = 0; '
+                      'sub square_keep { my ($name, $kind) = @_; $main::square_run++; '
+                      'File::Copy::copy("$name$kind", sprintf("%s/%06d%s", $ENV{SQUARE_READS}, $main::square_run, $kind)); } '
+                      f'sub square_latex {{ my $failed = system(@_); square_keep("{name}", ".fls"); exit 12 if $failed; return 0; }} '
+                      'sub square_bib { my @run = @_; s/^--configfile=.*/--configfile=$ENV{SQUARE_BIBER_CONF}/ for @run; '
+                      'my $failed = system(@run); my $name = $run[-1]; $name =~ s/\\.(?:aux|bcf)$//; '
+                      'square_keep($name, ".blg"); return $failed; }'] if closed is not None else []), main]
         timed_out = False
         # What the compiler prints is also in document.log, which is read below: it goes nowhere else.
         with _COMPILERS_LOCK:
@@ -1724,7 +1825,23 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
                 _COMPILERS.discard(process.pid)
             process.wait()
         # Before anything it says or shows is used: neither its log nor its PDF may carry such a file.
-        if search is not None and (name_read := texfiles.refused(_read_in_place(folder, main, search, contents), source, base)):
+        def kept(name_read, why):
+            said = {'closed': f'The document reads {name_read}, which stays closed in Square: it may hold secrets.',
+                    'outside': f'The document reads {name_read}, which is outside the linked folder.',
+                    'hidden': 'The document writes over the list of the files that LaTeX read, so Square cannot check them.'}[why]
+            return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [],
+                    'kept_out': {'name': name_read, 'why': why}, 'errors': [{'file': None, 'line': None, 'message': said}]}
+        if closed is not None:
+            opened = _read_everywhere(reads, Path(folder, name + '.fls'))
+            if timed_out:  # stopped in the middle of a run, whose list is not complete
+                return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
+                    {'file': None, 'line': None, 'message': 'Compilation stopped: LaTeX did not finish in the time allowed'}]}
+            if opened is None:
+                return kept('', 'hidden')
+            opened |= set(ask(*sorted(name for name in opened if not os.path.isabs(name) and name.endswith(('.bib', '.bst')))) if opened else ())
+            if found := _kept_out(opened, folder, top, source, base, closed, trees):
+                return kept(*found)
+        if search is not None and closed is None and (name_read := texfiles.refused(_read_in_place(folder, main, search, contents), source, base)):
             return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
                 {'file': None, 'line': None, 'message': f'The document reads {name_read}, which is hidden, behind a symbolic '
                  'link or outside the folder the interface was started on. Copy it to a visible folder there.'}]}
@@ -1763,11 +1880,13 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
         # The last pass wrote its pages: only a tool beside LaTeX (BibTeX, an index) can have failed.
         written = process.returncode == 0 or search is not None and page_count is not None and process.returncode > 0
         produced = written and not timed_out and pdf_path.exists()
+        absent = []
         warnings = [] if process.returncode == 0 or search is None else [
             error for path in sorted(_written(folder, contents, '.blg')) for error in _bibliography_errors(path)]
         # A .bbl beside the source does without the .bib files, unless it lacks a reference.
         if produced and search is not None and (name + '.bbl' not in contents or reference_diagnostics(log)['citations']):
-            warnings += _missing_bibliographies(folder, contents, exe, env, deadline)
+            absent = _missing_bibliographies(folder, contents, exe, env, deadline)
+            warnings += [{'file': None, 'line': None, 'message': f'The bibliography {name} was not found'} for name in absent]
         too_large = produced and pdf_path.stat().st_size >= PDF_LIMIT
         pdf = pdf_path.read_bytes() if produced and not too_large else None
         bibliography_log = ''
@@ -1792,6 +1911,11 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
                 inputs.update((file, _unchanged_digest(Path(source, file), started)) for file in read - set(contents))
             inputs.update((file, _unchanged_digest(Path(file), started))
                           for file in _outside_inputs(top, folder, main, contents, exe, env, deadline))
+    if closed is not None:
+        said = [line for line in log.splitlines() if line.startswith('! ')] + [m for *_, m in texcheck.file_line_errors(log, True)]
+        lost = [texcheck.missing_file(line) for line in said] + absent
+        if found := _unreachable(filter(None, lost), source, base, closed):
+            return kept(*found)
     errors = [{'file': name, 'line': int(line), 'message': message.strip()[:300]}
               for name, line, message in texcheck.file_line_errors(log, parents=source is not None)]
     if not errors:

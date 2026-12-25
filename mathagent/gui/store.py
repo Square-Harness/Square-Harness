@@ -4862,9 +4862,14 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
 
 
 def tex_names(base, relative, drafts, *, publication=nullcontext()):
-    """What \\ref and \\cite can name in a LaTeX file (texproject.names): every file is opened as the viewer opens it, or
-    named as missing. `drafts`: the unsaved texts of the page, by path, read in place of the files they belong to."""
+    """What \\ref and \\cite can name in a LaTeX file (texproject.names)."""
     from .. import texproject
+    return texproject.names(relative, *tex_reader(base, drafts, publication=publication))
+
+
+def tex_reader(base, drafts, *, publication=nullcontext()):
+    """The (read, folder) of a texproject.Project: every file is opened as the viewer opens it, or named as missing.
+    `drafts`: the unsaved texts of the page, by path, read in place of the files they belong to."""
     def identity(path):
         with publication:
             info = root_file(base, path).stat()
@@ -4891,7 +4896,7 @@ def tex_names(base, relative, drafts, *, publication=nullcontext()):
         except (LookupError, ValueError, OSError):
             return []
         return [f'{path}/{name}' if path else name for name in names]
-    return texproject.names(relative, read, folder)
+    return read, folder
 
 
 def _ordinary_view(base, path, kind, size, result):

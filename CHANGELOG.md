@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Compile** works from a chapter: it builds the main document, and asks which one when there
+  are several. LaTeX errors name the right file and line, with the cause in plain words, and a
+  PDF older than its source says so.
+- In Square Desktop, LaTeX compiles in the linked folder: the PDF is written beside its source,
+  with ⌘S, source and PDF side by side and the way from one to the other. Files outside the folder and
+  closed files are not used. If LaTeX is not ready, a button opens its settings.
 - In a wide notebook, a LaTeX source and its PDF can stand side by side. **Compile** opens them
   this way and first saves the document's other open files: its chapters and its bibliography.
   If one cannot be saved, nothing is compiled and the file is named.

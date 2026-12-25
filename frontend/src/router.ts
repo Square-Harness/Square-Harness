@@ -106,10 +106,10 @@ function readViewer(params: URLSearchParams, fileKey: string, linked = false): V
   if (!target) return
   const range = readLines(params.get('lines'))
   if (range) target.lines = range
-  const place = target.kind === 'file' ? readPlace(params.get('at')) : undefined
+  const place = target.kind !== 'document' ? readPlace(params.get('at')) : undefined
   if (place) target.place = place
   const digest = params.get('pdfSha')
-  if (target.kind === 'file' && digest && /^[a-f0-9]{64}$/.test(digest)) target.pdfSha = digest
+  if (target.kind !== 'document' && digest && /^[a-f0-9]{64}$/.test(digest)) target.pdfSha = digest
   if (target.kind === 'file' && target.lines) {
     const [id, range] = (params.get('cite') || '').split(':')
     const lines = readLines(range)
@@ -123,8 +123,8 @@ function setViewer(params: URLSearchParams, target: ViewerTarget, fileKey: strin
   if (target.kind === 'folder') params.set('root', target.folder!)
   if (target.lines) params.set('lines', lineParam(target.lines))
   if (target.kind === 'file' && target.citation) params.set('cite', target.citation.id + ':' + lineParam(target.citation.lines))
-  if (target.kind === 'file' && target.place) params.set('at', placeParam(target.place))
-  if (target.kind === 'file' && target.pdfSha) params.set('pdfSha', target.pdfSha)
+  if (target.kind !== 'document' && target.place) params.set('at', placeParam(target.place))
+  if (target.kind !== 'document' && target.pdfSha) params.set('pdfSha', target.pdfSha)
 }
 
 export function citationTarget(passage: DocumentPassage, source?: LineRange & { path: string }): ViewerTarget {

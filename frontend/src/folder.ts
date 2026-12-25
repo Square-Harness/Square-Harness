@@ -6,7 +6,7 @@
 // desktop/runtime/square_folder.py answers. On the web there is no such folder: hasFolder() is false and every call is
 // refused here, before any request.
 
-import type { DiffRow, TexNames } from './api'
+import type { DiffRow, FileCompile, ForwardSync, InverseSync, TexMains, TexNames } from './api'
 import type { GitCommit, GitRef } from './gitGraph'
 
 /** Why something stays closed. `note` says it in a sentence. */
@@ -32,10 +32,12 @@ export interface FolderText {
   /** Whether the Assistant may read this file: only then can a passage of it be quoted. */
   quotable?: boolean
 }
+/** What a LaTeX source or a PDF says of the other one, as for a file of the workspace (api.ts, ViewedFile). */
+export type TexFacts = { pair?: string; existing_pdf?: string; compilable?: boolean; chapter?: boolean; main?: string; outdated?: string }
 /** An image or a PDF: its bytes come with readFolderBytes. */
 export interface FolderMedia { path: string; name: string; kind: 'image' | 'pdf'; size: number; modified_at: string }
 /** `repository`: the one inside the linked folder that holds the file, which is not linked; '' for the linked folder. */
-export type FolderFile = Answer & { repository?: string } & (FolderText | FolderMedia | FolderRefusal)
+export type FolderFile = Answer & { repository?: string } & (FolderText & TexFacts | FolderMedia & TexFacts | FolderRefusal)
 export type FolderBytes = Answer & ({ path: string; blob: Blob; sha256: string } | FolderRefusal)
 export type FolderState = 'modified' | 'new' | 'deleted' | 'ignored' | 'conflicted'
 export interface FolderChanges extends Answer {
@@ -197,6 +199,25 @@ export async function findPassages(folder: string, passages: { file: string; sta
 /** The folder linked now, asked again: what the earlier revisions became is then known too (placeNow). Null for none. */
 export const folderNow = (): Promise<string | null> => ask({ verb: 'drafts' })
   .then((answer: Answer) => answer.folder, (reason) => { if ((reason as { unlinked?: boolean }).unlinked) return null; throw reason })
+/** The documents a LaTeX file of this folder can be compiled in. */
+export const folderTexMains = (path: string, folder: string): Promise<TexMains> => ask({ verb: 'tex_mains', path, folder, text: '{}' })
+/** From a line of a source to its place in the PDF, and back. Nothing is compiled: an older PDF is shown as it is, and says so. */
+export const folderForward = (path: string, folder: string, line: number, unsaved: boolean): Promise<ForwardSync> =>
+  ask({ verb: 'tex_forward', path, folder, text: JSON.stringify({ line, unsaved }) })
+export const folderInverse = (path: string, folder: string, page: number, x: number, y: number, fraction: number): Promise<InverseSync> =>
+  ask({ verb: 'tex_inverse', path, folder, text: JSON.stringify({ page, x, y, fraction }) })
+/** What one Compile does: the save of each unsaved text it took (null: not part of the document), then the PDF. */
+export type FolderCompile = { files: ArrayLike<{ key: string; own: boolean; done: Promise<FolderSaved | null> }>
+  compiled: Promise<Answer & FileCompile & { document?: Record<string, true> } | { stopped: true }> }
+/** Save and compile the source of the gesture under way: a click on a button, or a shortcut typed in the text, that carry
+ * `data-square-compile`. Call it at once, in the event. */
+export function compileFolderFile(): FolderCompile {
+  const compile = hasFolder() && (globalThis as { squareFolderCompile?: () => FolderCompile }).squareFolderCompile
+  if (!compile) throw new Error('Linked folders are available in the desktop app only.')
+  return compile()
+}
+/** A PDF of the linked folder was built here. */
+export const FOLDER_BUILT = 'square-folder-built'
 /** A file of the linked folder was saved here. */
 export const FOLDER_SAVED = 'square-folder-saved'
 /** Tell the app which files have unsaved changes (squareUnsavedPaths), so that the Assistant does not write over them. */

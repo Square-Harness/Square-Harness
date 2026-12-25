@@ -8,7 +8,7 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, REFRESH_CITATIONS, type ViewedFile } from './api'
-import { FOLDER_RELINKED, FOLDER_SAVED, keepBoth, linkedRevision, placeNow, repositoryOf, saveFolderFiles, tellDrafts, type FolderSaved, type Relinked } from './folder'
+import { FOLDER_RELINKED, FOLDER_SAVED, keepBoth, linkedRevision, placeNow, repositoryOf, saveFolderFiles, tellDrafts, type FolderCompile, type FolderSaved, type Relinked } from './folder'
 import { useKeptStore } from './keptTabs'
 import { dropUnsavedFile, leaveFile, linkedKey, setUnsavedFile } from './router'
 
@@ -240,6 +240,15 @@ export function saveUnsaved(files: string[]): Promise<NotSaved[]> {
   }), ...files.filter((key) => !isLinked(key)).map(async (key) => ({ key, why: await saveOwn(key) }))])
     .then((done) => done.filter(({ why }) => why))
 }
+/** The saves of a Compile in the linked folder. Call it at once, in the event. Gives those that were not saved. */
+export function followCompile({ files }: FolderCompile): Promise<NotSaved[]> {
+  return Promise.all(Array.from(files, async ({ key, own, done }) => {
+    const view = viewOf(key), sent = textOf(key) ?? ''
+    if (!own && !await done.catch(() => true)) return { key, why: '' }  // not part of the document
+    const write = done as Promise<FolderSaved>
+    return { key, why: await (view ? view.follow(write, sent) : followParked(key, write)) }
+  })).then((done) => done.filter(({ why }) => why))
+}
 const parked = new Map<string, Promise<string>>()
 /** A file of the workspace, open or left unsaved. A text no viewer shows is written once at a time: a second save of the
  * version it replaces would be refused. */
@@ -279,10 +288,13 @@ async function followParked(key: string, write: Promise<FolderSaved>) {
 }
 
 /** Before a LaTeX file of the workspace is compiled: save the unsaved texts of the files it is made of, and no others.
- * Gives the files of the document, and those that were not saved. */
-export async function saveDocument(path: string): Promise<{ files: string[]; failed: NotSaved[] }> {
-  const { document: files } = await api.texNames(path, texDrafts())
-  return { files, failed: await saveUnsaved(files.filter((file) => file !== path && drafts.has(file))) }
+ * Gives the files of the document, and those that were not saved. `part`: it can be compiled in another document, `main`
+ * when the reader has just chosen it; `mains` are then those they choose from, when Square cannot tell. */
+export async function saveDocument(path: string, part = false, main?: string): Promise<{ files: string[]; failed: NotSaved[]; main?: string; mains?: string[] }> {
+  const found = part ? await api.texMains(path, texDrafts(), main) : null
+  if (found && !found.main) return { files: [], failed: [], mains: found.mains }
+  const files = found ? found.document : (await api.texNames(path, texDrafts())).document
+  return { files, ...(found?.main && { main: found.main }), failed: await saveUnsaved(files.filter((file) => file !== path && drafts.has(file))) }
 }
 
 const within = (path: string, item: string) => path === item || path.startsWith(item + '/')

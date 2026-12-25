@@ -524,7 +524,8 @@ class Changes:
             return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name)
         # A read decides nothing. Never make an approval or an undo wait for it.
         # Nor for a commit, which lasts as long as its hooks do. The native part orders the writes of one repository.
-        free = FOLDER_VERBS | square_git_status.VERBS | square_git_write.ACTS | review_state.READS
+        # Nor for LaTeX: only the PDF is written, under the journal's own lock.
+        free = {'compile'} | FOLDER_VERBS | square_git_status.VERBS | square_git_write.ACTS | review_state.READS
         with nullcontext() if request['verb'] in free else self.lock:
             try:
                 result = self._action(chat, scope, request)

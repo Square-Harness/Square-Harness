@@ -41,16 +41,22 @@ def scratch():
 SOURCES = ('.tex', '.ltx', '.sty', '.cls', '.tikz', '.pgf')
 
 
-def expose(top, folder, base=None, check=lambda: None):
+def expose(top, folder, base=None, check=lambda: None, closed=None):
     """Let a build in scratch folder `top` read the files of the source's `folder` without being able to change them.
     Returns (the folder to compile in, the folder to add to TeX's search paths). TeX writes where it compiles, so
     that folder never holds a link to a user's file. The search folder links all the others, however many there are.
     With `base`, what is beside the source's folder and beside its parents, up to `base`, answers to `../`, where TeX
     does not write (openout_any=p). Symbolic links and hidden files are left out where that takes no walk of the
     workspace; `refused` finds the others in what the build read.
+    `closed` says which paths of `base` are left out too, where that takes no other walk either.
     `check` is called along the way and stops the work by raising."""
     folder, run, search = Path(folder).resolve(), Path(top, 'square-writeup-run'), Path(top, 'square-writeup-files')
-    kept = _mirror(folder, search, check)
+    if closed is not None:
+        root = Path(base).resolve()
+        out = lambda path: closed(Path(path).relative_to(root).as_posix())
+    else:
+        out = lambda path: False
+    kept = _mirror(folder, search, check, out)
     if base is not None and folder != Path(base).resolve() and folder.is_relative_to(Path(base).resolve()):
         here, place = Path(base).resolve(), Path(top, 'parents')
         place.mkdir()
@@ -62,7 +68,8 @@ def expose(top, folder, base=None, check=lambda: None):
                 (place / part).mkdir()
             for entry in _entries(here):
                 check()
-                _link(entry.path, place / entry.name)
+                if not out(entry.path):
+                    _link(entry.path, place / entry.name)
             here, place = here / part, place / part
         run = place.with_name(run.name)
     run.mkdir()
@@ -91,14 +98,17 @@ def refused(names, folder, base=None):
     return None
 
 
-def _mirror(folder, place, check):
+def _mirror(folder, place, check, out=lambda path: False):
     """Make `place` answer for `folder`, without symbolic links. Returns its folders with what each holds."""
     # A folder with nothing to leave out is one link. The others are made again, entry by entry.
     kept, partial, waiting = {}, {folder}, [folder]
     while waiting:
         check()
         current = waiting.pop()
-        kept[current] = _entries(current, partial)
+        found = _entries(current, partial)
+        kept[current] = [entry for entry in found if not out(entry.path)]
+        if len(kept[current]) < len(found):
+            partial.add(current)
         waiting.extend(Path(entry.path) for entry in kept[current] if entry.is_dir(follow_symlinks=False))
     for left_out in list(partial):
         while left_out != folder:

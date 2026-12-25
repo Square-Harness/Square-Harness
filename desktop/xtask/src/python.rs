@@ -360,6 +360,7 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
         "square_files.py",
         "square_changes.py",
         "square_folder.py",
+        "square_latex.py",
         "square_journal.py",
         "square_review.py",
         "square_review_state.py",

@@ -37,11 +37,13 @@ from square_files import Files, FilesError, _kind, _protected, _version, generat
 from square_git import Git, GitError
 from square_journal import Changed, Journal
 import square_git_view
+import square_latex
 
 
 VERBS = frozenset(('browse', 'read', 'raw', 'find', 'search', 'compare', 'differ', 'drafts', 'stamp', 'tex_names', 'quote'))
 VERBS |= square_git_view.VERBS  # the commits and branches: square_git_view.py
-ACTS = frozenset(('save', 'create', 'rename', 'trash'))
+VERBS |= square_latex.VERBS  # a LaTeX source and its PDF: square_latex.py
+ACTS = frozenset(('save', 'create', 'rename', 'trash', 'compile'))
 
 # Neither is a limit on what can be found: an answer that stops at one of them carries `next_cursor`.
 PAGE = 200  # results sent at once
@@ -225,6 +227,9 @@ class Folder:
                 result = self.history.answer(chat, scope, request, journal, shown(journal).allows)
             elif verb == 'quote':
                 result = self._quote(chat, scope, journal, request)
+            elif verb in square_latex.VERBS:
+                reader = self.tex_reader(journal, request) if verb == 'tex_mains' else None
+                result = square_latex.answer(verb, journal, changing, reader, request)
             else:
                 result = getattr(self, '_' + verb)(journal, request)
             self._note(scope['revision'], journal, request, result)
@@ -261,7 +266,8 @@ class Folder:
             if kind in ('image', 'pdf'):  # its bytes come with `raw`
                 with shown(journal)._open(path, directory=False) as fd:
                     info = os.fstat(fd)
-                    return dict(head, size=info.st_size, modified_at=_date(info.st_mtime_ns))
+                    found = dict(head, size=info.st_size, modified_at=_date(info.st_mtime_ns))
+                return dict(found, **square_latex.facts(journal, changing, path, found)) if kind == 'pdf' else found
             data, version = shown(journal).read_bytes(path, MAX_BYTES)
         except FilesError as error:
             if error.code not in OF_FILE:
@@ -273,8 +279,9 @@ class Folder:
             return dict(refusal(path, 'binary' if b'\0' in data else 'encoding'), repository=head['repository'])
         fixed = f'Square writes only UTF-8 files here, and this one is in {encoding}.' if encoding else \
             'Square does not change dependencies or build output.' if generated(path) else self._fixed(journal, path)
-        return dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), modified_at=_date(version[4]),
-                    text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data), fixed=fixed)
+        found = dict(head, kind='markdown' if kind == 'markdown' else 'text', size=len(data), modified_at=_date(version[4]),
+                     text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data), fixed=fixed)
+        return dict(found, **square_latex.facts(journal, changing, path, found))
 
     def _quote(self, chat, scope, journal, request):
         """Passages of the linked folder that the user quotes in the message being sent. `text`: a JSON list of their file,
@@ -335,6 +342,14 @@ class Folder:
         `text`: the unsaved texts of this folder, by path, as JSON. Each is read in place of a file that opens here. In a
         repository that is not linked, only the files of that repository are read, and from outside it none of them."""
         from mathagent import texproject
+        try:
+            return texproject.names(_text(request, 'path'), *self.tex_reader(journal, request))
+        except LookupError:
+            return refusal(_text(request, 'path'), 'missing')
+
+    @staticmethod
+    def tex_reader(journal, request):
+        """The (read, folder) of a texproject.Project, for the file and the unsaved texts of a request."""
         path = _text(request, 'path')
         try:
             drafts = json.loads(_text(request, 'text'))
@@ -356,7 +371,7 @@ class Folder:
         except FilesError as error:
             if error.code not in OF_FILE:
                 raise
-            return refusal(path, error.code)
+            raise ValueError(refusal(path, error.code)['note']) from None
 
         def spelled(path):
             """The name on the disk, when it differs by the case or the Unicode form and the disk takes both for one."""
@@ -403,10 +418,7 @@ class Folder:
                 return []
             return [entry.path for entry in entries if entry.kind == 'file' and Path(entry.path).suffix.lower() in READ_GROUPS['tex']]
 
-        try:
-            return texproject.names(path, read, folder)
-        except LookupError:
-            return refusal(path, 'missing')
+        return read, folder
 
     def _stamp(self, journal, request):
         files = shown(journal)
@@ -420,6 +432,7 @@ class Folder:
         """The user's own edit. `refused` when the file is no longer the one they were shown: nothing was written. Without
         a digest, the file they were shown is gone, and they put it back as it was: refused when there is one there."""
         path, typed, digest, breaks = (_text(request, key) for key in ('path', 'text', 'sha256', 'line_breaks'))
+        linked = journal
         try:
             journal, inside, _ = changing(journal, path)
             with self.lock:
@@ -429,11 +442,15 @@ class Folder:
             return {'path': path, 'refused': 'changed', 'note': str(error)}
         except OSError as error:
             raise ValueError(f'The file was not saved: {error.strerror or error}.') from None
+        square_latex.saved(linked, changing, path, digest, _sha(data))
         # Read back for its date only. It is written, whatever happens now.
         with suppress(ValueError, OSError):
             return {'path': path, 'sha256': _sha(data), 'size': len(data),
                     'modified_at': _date(journal.snapshot(inside)['modified'])}
         return {'path': path, 'sha256': _sha(data), 'size': len(data), 'modified_at': _date(time_ns())}
+
+    def compile(self, request, journal):
+        return square_latex.compile(journal, changing, self.tex_reader(journal, dict(request, text='{}')), request)
 
     def create(self, request, journal):
         path, kind = _text(request, 'path'), request.get('kind')

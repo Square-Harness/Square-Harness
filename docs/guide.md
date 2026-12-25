@@ -1045,6 +1045,15 @@ libraries are not covered. In LaTeX, ⌘-click `\input`, `\ref` or `\cite` to fo
 it; anywhere else it goes to the PDF. **←** and **→** beside the notebook's tabs go
 back and forward between the places you were at.
 
+**LaTeX in the linked folder (Square Desktop).** **Compile**, ⌘S, the way between source and
+PDF, and both side by side work as in the workspace. Only your own click
+or shortcut compiles. The PDF is written beside its `.tex`; the `.aux` and `.log` files stay out
+of your folder. A PDF that Square did not make is replaced only if you agree. A document that
+reads a file Square keeps closed (such as `.env`) or a file outside the linked folder is
+refused: to use shared files above it, link the folder that holds both. Your own LaTeX packages
+are read. You can save and undo while it compiles; if you unlink the folder meanwhile, no PDF
+is written. If LaTeX is not ready, the viewer offers **Open LaTeX Settings**.
+
 **Plans, progress and reviews.** In ordinary Desktop chats, the Assistant
 can show a plan, update a checklist or group review findings on any topic.
 You can ask for a card without linking a folder and refer to its steps
@@ -1689,7 +1698,7 @@ refused with a short message and the buttons redraw to the current state.
   the linked folder has the same list, read from that folder only. In a repository marked
   **Not linked**, it is read from that repository only, and a document outside it reads nothing there. Once the folder is no longer linked,
   nothing more is read there.
-  A LaTeX source that starts a document can be compiled from the viewer, with or
+  A LaTeX source can be compiled from the viewer, with or
   without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
   on a Mac) saves
   your changes, then builds the PDF of the same name in the same folder, creating
@@ -1698,13 +1707,19 @@ refused with a short message and the buttons redraw to the current state.
   the button after **Compile** shows both or the source alone, each compile updates
   the PDF, and a ⌘+click (Ctrl+click) in one goes to the same place in the other. In a
   notebook too narrow for two files, the PDF opens in its tab, and both come back once there is room.
+  From a chapter, Compile builds its main document. When several documents use the chapter, or Square finds none, it asks
+  which one, and keeps your choice: click **Main document** above the text to change it. A file with its own
+  `\documentclass` compiles by itself. Ctrl+S (⌘S) in a chapter whose main document is not known only saves.
   Compile first saves the unsaved files the document is made of: its `\input` and `\include`
   files and its `.bib`. If one cannot be saved, nothing is compiled, and the viewer names the file.
   It does not save other files: those beside the document with unsaved changes are
   named after the build. Save a `.sty`, a `.cls` or a file whose name a macro computes yourself. Saving again with the shortcut during a build saves
   your edits and queues one build of the latest saved version. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
-  that file opens), and the line is marked in red in the margin.
+  that file opens), and the line is marked in red in the margin. The common errors are explained in plain words, with
+  **What LaTeX said** under them. Square builds with pdfLaTeX: a document that needs LuaLaTeX or XeLaTeX is reported, not
+  compiled with them. A `latexmkrc` is ignored, and the viewer says so. A PDF older than its source says that your latest
+  changes are not in it.
   LaTeX reads every file of the source's folder, whatever its kind, and `../` files up to the folder the interface
   was started on. Hidden files and symbolic links are left out, there too: a document that reads one does not compile. TeX Live before 2026 refuses `../` paths.
   A changed file that LaTeX read outside that folder, such as a style in your own TeX folder, makes **Compile** build again.

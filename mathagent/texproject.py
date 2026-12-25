@@ -36,6 +36,17 @@ _LETTERS = {'ss': 'ß', 'SS': 'ẞ', 'ae': 'æ', 'AE': 'Æ', 'oe': 'œ', 'OE': '
 _EXCERPT = 160  # characters shown beside a label: a line of a list, cut with an ellipsis
 
 
+def same(one, other):
+    """Two paths that some disks take for one: they differ by the case or the Unicode form only."""
+    return one == other or unicodedata.normalize('NFC', one).casefold() == unicodedata.normalize('NFC', other).casefold()
+
+
+def subfile(text):
+    """Whether a source starts a `subfiles` document, which is also a part of another one."""
+    own = _DOCUMENTCLASS.search(text)
+    return bool(own) and own[2].strip() == 'subfiles'
+
+
 def _excerpt(text):
     return text if len(text) <= _EXCERPT else text[:_EXCERPT] + '…'
 
@@ -182,9 +193,19 @@ class Project:
         self._trees[main, top, head] = list(files), missing
         return self._trees[main, top, head]
 
-    def mains_of(self, path):
-        """The documents this file is a part of: the one it names (`% !TEX root`, `subfiles`), itself when it starts one,
-        or those that include it, in its folder or in the nearest folder around it that has any. Several are all given."""
+    def start(self, path):
+        """Read the file asked about, and give its path. Raises as `read` does."""
+        path, self._texts[path] = self._read(path)
+        self._paths[path] = path
+        return path
+
+    def kind(self, path):
+        """The class of the document this file starts, '' when it starts none."""
+        own = _DOCUMENTCLASS.search(self.active(path))
+        return own[2].strip() if own else ''
+
+    def named(self, path):
+        """(the document this file says it is a part of, or None; what it names that is not there)."""
         missing, directory = [], _directory(path)
         root, own = _ROOT.search(self._texts[path]), _DOCUMENTCLASS.search(self.active(path))
         kind = own[2].strip() if own else ''
@@ -193,8 +214,17 @@ class Project:
             tried = [place, place + '.tex'] if place else []
             main = next((self.open(p) for p in tried if PurePosixPath(p).suffix.lower() in TEX_SUFFIXES and self.open(p)), None)
             if main:
-                return [main], missing
+                return main, missing
             missing.append(self._missing(name, directory, path, tried))
+        return None, missing
+
+    def mains_of(self, path):
+        """The documents this file is a part of: the one it names (`% !TEX root`, `subfiles`), itself when it starts one,
+        or those that include it, in its folder or in the nearest folder around it that has any. Several are all given."""
+        main, missing = self.named(path)
+        if main:
+            return [main], missing
+        kind, directory = self.kind(path), _directory(path)
         if kind and kind not in ('subfiles', 'standalone'):
             return [path], missing
         while True:
@@ -240,8 +270,7 @@ class Project:
         """What \\ref and \\cite can name in the file `path`: the labels and the bibliography of its document (of each, when
         it is part of several), and what could not be read; `document`, the files read when this one is
         compiled. Raises as `read` does when `path` itself cannot be read."""
-        path, self._texts[path] = self._read(path)
-        self._paths[path] = path
+        path = self.start(path)
         mains, missing = self.mains_of(path)
         files, bibs, lost = {}, {}, []
         for main in (*mains, path):

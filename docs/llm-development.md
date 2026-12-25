@@ -1955,7 +1955,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     this PDF, the line at the click's fraction of the text (`approximate`).
     The viewer hands the line to the `<job>:tex` result in memory
     (`OutputsTab.showResultLine`), since a result's address has no line.
-    `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
+    `compile_any`, then `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
     Ctrl/⌘+Enter or Ctrl/⌘+S) builds any source that starts a document (`target_pdf`,
     reported as `compilable` by `/api/files/view`) into the PDF of its name,
     creating it when missing. It shares `_build` with the forward lookup, so
@@ -2908,7 +2908,7 @@ documented together when releasing these features.
 | | `memory.py` | The notes the Assistant keeps between conversations: the `/memories` tree, the `memory` tool, the standing context of a turn |
 | | `review_position.py` | The literature review started beside a review: its question, manuscript identification and the "Position in the literature" part of the reply |
 | | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes or document conversation (the file with the request where it was asked, or with the selected passages marked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
-| | `texproject.py` | The files a LaTeX document is made of, the document a chapter belongs to, its labels and bibliography. It opens nothing: the caller gives the reading function (`store.tex_names` for the workspace, `Folder._tex_names` for the linked folder), which alone decides what may be read |
+| | `texproject.py` | The files a LaTeX document is made of, the document a chapter belongs to, its labels and bibliography. It opens nothing: the caller gives the reading function (`store.tex_names` for the workspace, `Folder.tex_reader` for the linked folder), which alone decides what may be read |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
@@ -4903,6 +4903,23 @@ never a short history. `GitGraph.tsx`, under the lists of `GitPanel.tsx`, tells 
 `generated` folders are for the user's eyes only: `Files(output=True)`, never the
 Assistant's reader, opens them, and nothing is written there. `stamp` tells the tree
 what changed from metadata alone.
+
+LaTeX in the linked folder (`desktop/runtime/square_latex.py`) is the workspace's compiler with a
+`texsync.Place`: where the records of the builds go (`tex-*`, beside the private journals), what stays
+closed, and how the PDF is written (`Journal.publish`). `place=None` is the workspace, where nothing
+changes. Rules to keep:
+- A `Place` turns on `closed` in `writeup.compile_latex`: closed files are not given to TeX, then every
+  file that any pass of TeX, BibTeX or Biber opened is resolved (links and `..` followed) and must be in the
+  scratch folder, in a TeX tree or among the visible files of the linked folder. Otherwise neither the PDF
+  nor a line of the log leaves the function. The lists are copied after each pass, out of TeX's
+  reach, and a document that writes over them is refused. It is a check after reading, not a sandbox.
+- Compile runs without the lock of the changes; `publish` takes it, checks the permission again and
+  compares the PDF on disk with the one seen before.
+- Only a gesture compiles: `command_bridge.js` takes the source, the drafts and the chosen document from the
+  element's `data-square-compile`, and `squareFolderCompile()` gives them once.
+- `texsync.mains` never picks one document among several. The choice is in `main.json`, beside the
+  records of the builds; `compile_any` is the entry for a chapter as for a document.
+- `texcheck.explain` words LaTeX's own messages for the viewer only. Write-ups keep `plain_error`.
 
 A repository inside the linked folder (anything named `.git` in it: a folder, a file, a link)
 is not linked. The same option, `Files(output=True)`, shows it to the user; every other

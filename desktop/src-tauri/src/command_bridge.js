@@ -84,7 +84,7 @@
     const { verb, folder, directory, path, text, match_case, cursor, id, side } = question
     if (verb !== 'browse' && verb !== 'read' && verb !== 'raw' && verb !== 'find' && verb !== 'search' && verb !== 'compare' &&
         verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp' && verb !== 'review_list' && verb !== 'review_read' &&
-        verb !== 'tex_names' && verb !== 'quote' &&
+        verb !== 'tex_names' && verb !== 'quote' && verb !== 'tex_mains' && verb !== 'tex_forward' && verb !== 'tex_inverse' &&
         verb !== 'git_status' && verb !== 'git_diff' && verb !== 'graph' && verb !== 'commit' && verb !== 'branches' &&
         verb !== 'last_commit' && verb !== 'server' && verb !== 'discards' && verb !== 'discarded') {
       throw Error('The page can only read the linked folder.')
@@ -130,7 +130,7 @@
     const target = targetOf(event)
     return target instanceof Element ? closest(target, selector) : null
   }
-  const gestureButton = 'button[data-square-save],button[data-square-saves],button[data-square-act],button[data-square-review],button[data-square-git]', nameField = 'input[data-square-name]'
+  const gestureButton = 'button[data-square-save],button[data-square-saves],button[data-square-act],button[data-square-review],button[data-square-git],button[data-square-compile]', nameField = 'input[data-square-name]'
   let taken, naming, pressed, dragged, writing, keyHeld, keyFreed
   /** What the gesture under way allows, once, until the event ends. */
   const take = what => {
@@ -162,13 +162,37 @@
     } catch { return }
     if (files.length) take({ __proto__:null, saves:files })
   }
+  /** Compile (data-square-compile): the source, the document the reader chose for it, and the PDF they agreed to replace.
+   * Its unsaved text and those of the other LaTeX files of the folder are taken now. Which of them are part of the
+   * document is known later, from the runtime: the others are not written. */
+  const captureCompile = element => {
+    const asked = attribute(element, 'data-square-compile')
+    if (!asked) return
+    try {
+      const { file, main, chosen, replace } = parse(asked), place = placeOf(file), names = window.squareUnsavedPaths?.() ?? []
+      const word = value => value === undefined || typeof value === 'string'
+      if (!place?.path || !word(main) || !word(replace)) return
+      const files = { __proto__:null, length:0 }
+      for (let i = 0; i < names.length; i++) {
+        const other = placeOf(names[i])
+        if (other?.folder !== place.folder || !execute(/\.(?:tex|ltx|latex|bib|bbl|sty|cls|def)$/i, other.path)) continue
+        const text = textOf(names[i], window.squareFolderBase?.(names[i]))
+        if (text) files[files.length++] = text
+      }
+      const compile = { ...place, __proto__:null, main, chosen:chosen === true, replace, files }
+      if (taken) taken.compile = compile
+      else take({ __proto__:null, compile })
+    } catch { /* not a request: the click allows nothing */ }
+  }
   /** The item, under the same name, in the folder `into` ('' is the linked folder). */
   const moveOf = ({ chat, folder, path }, into) => ({ __proto__:null, chat, folder, path, verb:'rename',
     to:(into ? into + '/' : '') + execute(/[^/]*$/, path)[0] })
   // The trash takes what its button names: the native part then asks the user, with the real path. A new name is typed:
   // the button says what it is for, and only Enter in the field that follows gives it. Anything done elsewhere ends it.
   const captureAct = button => {
-    const act = attribute(button, 'data-square-act'), place = placeOf(attribute(button, 'data-square-at'))
+    const act = attribute(button, 'data-square-act')
+    if (act === 'latex') { take({ __proto__:null, act:{ __proto__:null, chat:currentChat(), verb:'latex' } }); return }
+    const place = placeOf(attribute(button, 'data-square-at'))
     if (!place) return
     if (act === 'trash') { if (place.path) take({ __proto__:null, act:{ ...place, __proto__:null, verb:'trash' } }) }
     else if (act === 'reveal') { if (place.path) take({ __proto__:null, act:{ ...place, __proto__:null, verb:'reveal' } }) }
@@ -388,6 +412,7 @@
     else if (attribute(button, 'data-square-act')) captureAct(button)
     else if (review || pressed?.review) captureReview(pressed ? pressed.review : review)
     else if (attribute(button, 'data-square-saves')) captureSaves(button)
+    else if (attribute(button, 'data-square-compile')) captureCompile(button)
     else captureSave(button)
   }, true)
   window.addEventListener('keydown', event => {
@@ -414,6 +439,8 @@
     if (name === 'Meta' || name === 'Control' || name === 'Shift' || name === 'Alt' || modifier(event, 'AltGraph') ||
         !meta(event) && !ctrl(event) && !execute(/^F\d+$/, name)) return
     captureSave(under(event, '.file-view[data-square-save]'))
+    const source = under(event, '.file-view[data-square-compile]')
+    if (source) captureCompile(source)
   }, true)
   /** Sign one request for the folder of a gesture, in the conversation where it was made. */
   const send = async (chat, request) => {
@@ -467,6 +494,44 @@
     for (let i = 0; i < files.length; i++) done[i] = write(files[i])
     return done
   }})
+  /** Save the unsaved texts of a document, then compile it. `files`: for each text taken, its key, and a promise of what
+   * its save gave, null when it is not part of the document. `compiled`: the answer of the runtime, or `stopped` when a
+   * text was not saved: the PDF would not be that of what the reader sees. */
+  Object.defineProperty(window, 'squareFolderCompile', {value:() => {
+    const active = taken?.compile
+    taken = undefined
+    if (!active) throw Error('Click Compile again.')
+    const { chat, folder, path, main, chosen, replace, files } = active, saves = { __proto__:null, length:files.length }
+    let own = null, others = 0, document
+    const drafts = { __proto__:null }
+    for (let i = 0; i < files.length; i++) {
+      if (files[i].path === path) own = write(files[i])
+      else { others++; drafts[files[i].path] = files[i].text }
+    }
+    const listed = (async () => {
+      if (!others) return main
+      if (own && 'refused' in await own) return
+      const { answer } = await send(chat, { __proto__:null, verb:'tex_mains', folder, path, main, text:stringify(drafts) })
+      document = { __proto__:null }
+      for (let i = 0; i < answer.document.length; i++) document[answer.document[i]] = true
+      return main ?? answer.main ?? undefined
+    })()
+    for (let i = 0; i < files.length; i++) {
+      saves[i] = { __proto__:null, key:'folder:' + folder + ':' + files[i].path, own:files[i].path === path,
+        done:files[i].path === path ? own : (async () => { await listed; return document?.[files[i].path] ? write(files[i]) : null })() }
+    }
+    const compiled = (async () => {
+      let stopped = false
+      for (let i = 0; i < saves.length; i++) {
+        try { if ('refused' in (await saves[i].done ?? {})) stopped = true } catch { stopped = true }
+      }
+      const chosenMain = await listed
+      if (stopped) return { __proto__:null, stopped }
+      const { answer } = await send(chat, { __proto__:null, verb:'compile', folder, path, main:chosenMain, chosen, replace })
+      return { ...answer, document }
+    })()
+    return { __proto__:null, files:saves, compiled }
+  }})
   // The user chose to save before leaving, in a dialog of the app (main.rs). `word` proves it to the native part, which
   // refuses any other. Then the page saves its files as for a click, and the app closes only once all of them are saved.
   let leaving
@@ -508,6 +573,7 @@
       if (currentChat() !== chat) throw Error('Return to the original conversation.')
       return invoke('command_reveal', { epoch:await linkedEpoch(request.folder), path:request.path })
     }
+    if (request.verb === 'latex') return invoke('command_latex', {})
     // Another repository, inside the linked folder: the card links it, as it links a folder of its own menu.
     if (request.verb === 'link') {
       if (currentChat() !== chat) throw Error('Return to the original conversation.')

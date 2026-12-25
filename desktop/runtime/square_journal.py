@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import sys
@@ -1053,6 +1054,87 @@ class Journal:
                     note.unlink(missing_ok=True)
             return data
 
+    def publish(self, path, data, digest):
+        """Write a file that Square made, a PDF: the whole of it takes the place of the one whose SHA-256 is `digest`, or of
+        nothing (None). FileExistsError when another one is there. Not an edit of a text: nothing to review, and the marks
+        that the system or another application put on the old one (opened, downloaded, tags) stop nothing."""
+        _validate([path])
+        with self._locked(write=True):
+            self._settle()
+            with self._parent(path) as (parent, leaf, _):
+                _require(parent is not None, 'The folder to put it in does not exist.')
+                _check_volume(parent)
+                changed = FileExistsError(errno.EEXIST, 'This file changed on disk')
+                before = self._held(parent, leaf)
+                if (before and before[0]) != digest:
+                    raise changed
+                stage = '.square-stage-' + uuid4().hex
+                fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+                note, done = self.directory / (stage[14:] + '.publishing'), False
+                try:
+                    with os.fdopen(fd, 'wb') as stream:
+                        _persist(note, _encode(dict(root=str(self.root), folder=self.folder, path=path, stage=stage,
+                                                    made=os.fstat(fd).st_ino, old=before and before[1].st_ino, digest=digest)))
+                        stream.write(data)
+                        stream.flush()
+                        if before:
+                            with suppress(ValueError, OSError):
+                                with open(os.open(leaf, _OPEN, dir_fd=parent), 'rb') as old:
+                                    _copy_attributes(old.fileno(), fd)
+                            with suppress(OSError):
+                                os.fchown(fd, -1, before[1].st_gid)
+                        os.fchmod(fd, stat.S_IMODE(before[1].st_mode) & 0o777 if before else 0o644)
+                        os.fsync(fd)
+                    self.authorize()
+                    _rename(parent, stage, parent, leaf, bool(before))
+                    if before and (self._held(parent, stage) or [None])[0] != digest:
+                        _rename(parent, stage, parent, leaf, True)  # another program wrote it meanwhile: theirs stays
+                        raise changed
+                    done = True
+                finally:
+                    try:
+                        if before or not done:
+                            os.unlink(stage, dir_fd=parent)
+                        os.fsync(parent)
+                        note.unlink(missing_ok=True)
+                    except OSError:
+                        pass  # the note is still there, for the next write (`_settle`)
+                # It is written: a command under way did not do it.
+                with suppress(ValueError, OSError):
+                    info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                    for photo in self.photos():
+                        self._tell(photo, [dict(path=path, stamp=file_stamp(info), when=info.st_ctime_ns)])
+
+    def _held(self, parent, name):
+        """(SHA-256, state) of a file of any kind, None when there is none."""
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        _require(_kind(info, self.identity[0]) == 'file' and info.st_uid == os.geteuid(),
+                 f'{name} is a link, or belongs to another user, so Square does not replace it.')
+        digest = sha256()
+        with open(os.open(name, _OPEN, dir_fd=parent), 'rb') as stream:
+            while piece := stream.read(shutil.COPY_BUFSIZE):
+                digest.update(piece)
+        return digest.hexdigest(), info
+
+    def _unpublish(self, note):
+        """What `publish` left beside a file, cut short. Its own copy goes, and so does the version it replaced; a file that
+        another program wrote is left there."""
+        record = json.loads(note.read_bytes())
+        if record['root'] != str(self.root) or record['folder'] != self.folder:
+            return
+        _require(re.fullmatch(r'\.square-stage-[a-f0-9]{32}', record['stage']))
+        with self._parent(record['path']) as (parent, _, _):
+            _require(parent is not None)
+            held = self._held(parent, record['stage'])
+            if held:
+                _require(held[1].st_ino == record['made'] or [held[1].st_ino, held[0]] == [record['old'], record['digest']])
+                os.unlink(record['stage'], dir_fd=parent)
+                os.fsync(parent)
+        note.unlink(missing_ok=True)
+
     @staticmethod
     def _free(parent, name, source=None):
         """Refuse a name that is taken, or that another disk would take for one that is. `source` is the item renamed."""
@@ -1174,6 +1256,9 @@ class Journal:
 
     def _settle(self):
         """Clean up after a save that was cut short: the file is whole, old or new, but a copy may lie beside it."""
+        for note in self.directory.glob('*.publishing'):
+            with suppress(ValueError, OSError, KeyError, TypeError):
+                self._unpublish(note)
         for note in self.directory.glob('*.saving'):
             try:
                 record = json.loads(note.read_bytes())

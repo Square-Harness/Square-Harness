@@ -453,6 +453,30 @@ pub fn saved(
     Ok(())
 }
 
+/// Settings of LaTeX, from the menu and from a file that could not be compiled.
+pub(crate) fn tex_settings(app: &AppHandle<Wry>) {
+    if matches!(*app.state::<Launcher>().phase.lock().unwrap(), Phase::Idle) {
+        stop_then_show(app, "setup");
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message("Opening setup pauses research and stops running desktop commands.")
+        .title("LaTeX Settings")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Open Setup".into(),
+            "Cancel".into(),
+        ))
+        .show(move |accepted| {
+            if accepted {
+                let main = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    leave(&main, "Leave", |app| stop_then_show(app, "setup"))
+                });
+            }
+        });
+}
+
 /// The page is about to go. Ask first when it holds unsaved changes. A page that cannot answer never keeps the app open:
 /// nothing is asked when it fails, and a second request goes ahead, or asks again when the page has not finished saving.
 /// `verb`: what the buttons call it.
@@ -1073,28 +1097,7 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
                     .show(|_| {});
             });
         }
-        "tex_settings" => {
-            if matches!(*app.state::<Launcher>().phase.lock().unwrap(), Phase::Idle) {
-                stop_then_show(app, "setup");
-                return;
-            }
-            let handle = app.clone();
-            app.dialog()
-                .message("Opening setup pauses research and stops running desktop commands.")
-                .title("LaTeX Settings")
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Open Setup".into(),
-                    "Cancel".into(),
-                ))
-                .show(move |accepted| {
-                    if accepted {
-                        let main = handle.clone();
-                        let _ = handle.run_on_main_thread(move || {
-                            leave(&main, "Leave", |app| stop_then_show(app, "setup"))
-                        });
-                    }
-                });
-        }
+        "tex_settings" => tex_settings(app),
         "tex_status" => {
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {

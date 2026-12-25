@@ -23,14 +23,14 @@ import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
 import { fileLines } from '../selections'
 import { useDraftQuotes } from '../quoteDrafts'
 import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
-import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, fileTabKey, filesDeleted, href, leaveFile, openingNotes, OPENING_NOTE, openResult, openViewer, parse, REVEAL_LINES, useRouteValue, type LineRange, type OpeningNote, type ViewerTarget } from '../router'
+import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, fileTabKey, filesDeleted, href, leaveFile, linkedKey, openingNotes, OPENING_NOTE, openResult, openViewer, parse, REVEAL_LINES, useRouteValue, type LineRange, type OpeningNote, type ViewerTarget } from '../router'
 import { useInFront, useOnScreen } from '../keptTabs'
 import { Beside } from '../components/SideBySide'
 import { folderOf } from '../links'
 import { useApp, useTick } from '../store'
 import { dataUrl, FolderBase, linkedChange, quotedKey, readLinkedFile, sameChange, unreadable, useUnlinked, type LinkedChange } from '../linkedFile'
-import { FOLDER_LINKED, FOLDER_SAVED, folderDiff, hasFolder, repositoryOf, saveFolderFile, type FolderDiff, type FolderRefusal, type FolderSaved } from '../folder'
-import { drafts, saveDocument, showLinked, texDrafts, useOpenFile, useUnsavedFiles, type NotSaved } from '../fileDrafts'
+import { compileFolderFile, FOLDER_BUILT, FOLDER_LINKED, FOLDER_SAVED, folderAct, folderDiff, folderForward, folderInverse, folderTexMains, hasFolder, repositoryOf, saveFolderFile, type FolderDiff, type FolderRefusal, type FolderSaved } from '../folder'
+import { drafts, followCompile, saveDocument, showLinked, linkedPath, texDrafts, useOpenFile, useUnsavedFiles, type NotSaved } from '../fileDrafts'
 import { DiffView } from '../components/Changes'
 import { LinkButton, NOT_LINKED } from '../components/FolderActions'
 import { FilesMenu } from '../components/FolderPanel'
@@ -87,6 +87,25 @@ export type ShownFile = {
 export const writeupPath = (job: string, name: string) => 'writeup:' + job + '/' + name
 
 const fileName = (path: string) => path.split('/').pop()!
+/** Which document to compile, for a file that is a part of several, or of none that Square found. The choice is kept.
+ * `gesture`: what makes the button compile in the linked folder. */
+function MainDialog({ file, mains, main, folder, gesture, onChoose, onClose }: { file: string; mains: string[]; main?: string; folder: string
+  gesture: (main: string) => { 'data-square-compile'?: string }; onChoose: (main: string) => void; onClose: () => void }) {
+  const [typed, setTyped] = useState(folder), named = typed.trim()
+  return <Modal title="Choose the main document" icon={<FileIcon />} onClose={onClose}>
+    <p>{mains.length > 1 ? <><strong>{file}</strong> is a part of several documents. Compile builds the one you choose.</>
+      : mains.length ? <>Compile builds this document for <strong>{file}</strong>.</>
+      : <>Square did not find the main document of <strong>{file}</strong>: the .tex file that starts with <code>\documentclass</code> and reads it.</>}</p>
+    {mains.length > 0 && <div className="main-choices">{mains.map((item) => <button key={item} type="button" className="btn" aria-current={item === main || undefined}
+      {...gesture(item)} onClick={() => onChoose(item)}>{displayPath(item)}{item === main ? ' (used now)' : ''}</button>)}</div>}
+    <label className="field main-other">Another file<input type="text" className="text-input" value={typed} spellCheck={false} autoComplete="off" placeholder="main.tex"
+      onChange={(event) => setTyped(event.target.value)} /></label>
+    <div className="modal-actions">
+      <button type="button" className="btn" onClick={onClose}>Cancel</button>
+      <button type="button" className="btn btn-primary" disabled={!/\.tex$/i.test(named)} {...gesture(named)} onClick={() => onChoose(named)}>Compile this file</button>
+    </div>
+  </Modal>
+}
 const LEFT_OUT = 'Not in this PDF: the unsaved changes in'
 /** The unsaved texts that a PDF just built does not have. One saved since then is no longer named. */
 function LeftOut({ files, onOpen }: { files: string[]; onOpen: (path: string) => void }) {
@@ -230,18 +249,23 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   // The block of rendered Markdown notes being edited in place (a double-click), its changes in the draft.
   const [cell, setCell] = useState<NotesCell | null>(null)
   const { status, snapshot: tasks } = useApp()
-  // A source of the workspace and its PDF, side by side in the notebook. Not with the changes made to a file, which have a
-  // tab of their own.
-  const notebook = useContext(Beside), halves = kind === 'file' && !writeup && !given ? notebook : null
+  // A source and its PDF, side by side in the notebook. Not with the changes made to a file of the workspace, which have a
+  // tab of their own; in the linked folder (`given.when`), its own tab shows them.
+  const notebook = useContext(Beside), halves = kind !== 'document' && !writeup && (!given || given.when) ? notebook : null
   const tabKey = fileTabKey({ viewer: target })!
   const pair = halves?.pairs.find(({ source, pdf }) => source === tabKey || pdf === tabKey)
   const split = halves?.room ? pair : undefined
   // A kept tab can still hold an older PDF when switching from a verified build. Beside its source, a PDF is always the
   // last one built: another build is shown as it comes, and `place` is only of the build it was found in.
   const otherBuild = !!target.pdfSha && original?.kind === 'pdf' && original.sha256 !== target.pdfSha
-  const changedPdf = otherBuild && !pair
+  const changedPdf = otherBuild && !pair && !linked
   const file = snapshot || changedPdf ? null : original
   const path = original?.path || requestedPath
+  // The LaTeX of a file: its path in its folder, the workspace or the linked one, and from such a path, the key of what is
+  // kept for that file and where it opens.
+  const own = linked?.path ?? path
+  const keyOf = (file: string) => linked ? linkedKey(linked.folder!, file) : file
+  const inPlace = (file: string): ViewerTarget => linked ? { kind: 'folder', path: file, folder: linked.folder } : { kind: 'file', path: file }
   const docId = kind === 'document' ? requestedPath : target.citation?.id
   const cited = kind === 'document' ? target.lines : target.citation?.lines
   const chat = useRouteValue(citationChat)
@@ -313,6 +337,10 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       setBefore(same ? undefined : from)
       show(disk, disk.text); put({ saved: same ? '' : 'Updated from disk' })
       setCell(null); setStale(null); setLines(undefined)  // the lines asked for may be others now
+      return
+    }
+    if (linked && disk?.kind === 'pdf' && known?.kind === 'pdf' && (disk.sha256 === known.sha256 || disk.pair)) {
+      show(disk, ''); setStale(null)  // a build made here takes the place of the last one
       return
     }
     const text = textNow.current()
@@ -490,7 +518,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     const dirty = original?.text !== undefined && draft !== original.text
     if (!original || original.path !== value.path || saving) return
     if (value.sha256 !== original.sha256 && dirty && draft !== value.text) { setError('The file changed since it was opened.'); return }
-    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.existing_pdf, item.editable].join('\n')
+    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.existing_pdf, item.editable, item.main, item.outdated].join('\n')
     if (facts(value) === facts(original)) return
     show(value, dirty ? draft : value.text ?? '')
     if (!dirty) setCell(null)  // a block open with nothing typed closes on new text
@@ -555,16 +583,28 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     const back = () => { void compare() }
     window.addEventListener('focus', back)
     window.addEventListener(FOLDER_LINKED, back)
+    window.addEventListener(FOLDER_BUILT, back)
     document.addEventListener('visibilitychange', back)
     view.current?.addEventListener('pointerenter', back)
     const box = view.current
     return () => {
       window.removeEventListener('focus', back)
       window.removeEventListener(FOLDER_LINKED, back)
+      window.removeEventListener(FOLDER_BUILT, back)
       document.removeEventListener('visibilitychange', back)
       box?.removeEventListener('pointerenter', back)
     }
   }, [requestedPath, inFront])
+
+  // A PDF beside its source, or behind it, follows what is built and saved here.
+  const linkedPdf = !!linked && original?.kind === 'pdf'
+  useEffect(() => {
+    if (!linkedPdf) return
+    const again = () => { void compare() }
+    window.addEventListener(FOLDER_BUILT, again)
+    window.addEventListener(FOLDER_SAVED, again)
+    return () => { window.removeEventListener(FOLDER_BUILT, again); window.removeEventListener(FOLDER_SAVED, again) }
+  }, [linkedPdf, requestedPath])
 
   useEffect(() => {
     if (!docId || !inFront) return
@@ -669,7 +709,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
 
   // Saves need not wait for a build. Only the latest requested build waits its turn,
   // and only its unchanged, still visible source may switch to the PDF.
-  const toPdfLatest = useRef<(line: number, tex?: string, autoOpen?: () => boolean, aside?: boolean, left?: string[]) => Promise<void>>(async () => {})
+  const toPdfLatest = useRef<(line: number, tex?: string, autoOpen?: () => boolean, aside?: boolean, left?: string[], hint?: string) => Promise<void>>(async () => {})
   const latest = useRef(0)
   const building = useRef<Promise<void> | null>(null)
   const editor = useRef({ draft, inFront, split })
@@ -681,9 +721,51 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const [stopped, setStopped] = useState<{ failed: NotSaved[]; why?: string } | null>(null)
   /** Files with unsaved texts when the PDF was built without them. */
   const [leftOut, setLeftOut] = useState<string[]>([])
-  useEffect(() => { setCompiled(null); setReplacing(false); setStopped(null); setLeftOut([]) }, [path])
-  const compile = useCallback(async (pdfSha?: string, makeCopy = false) => {
+  /** The documents this file can be compiled in, for the reader to choose; `path`, the one they type. */
+  const [choosingMain, setChoosingMain] = useState<{ mains: string[]; main?: string } | null>(null)
+  useEffect(() => { setCompiled(null); setReplacing(false); setStopped(null); setLeftOut([]); setChoosingMain(null) }, [path])
+  /** What a compile gave, whichever folder it was in. `current`: the reader is still where they asked for it. */
+  const settle = (result: FileCompile, line: number, current: () => boolean, left: string[]) => {
+    setCompiled(result.ok || result.mains ? null : result)
+    setLeftOut(left.map(keyOf))
+    if (result.mains) { if (current()) setChoosingMain({ mains: result.mains }) }
+    else if (result.needs_rebuild && current()) setReplacing(true)
+    else if (result.ok && current()) return toPdfLatest.current(line, result.tex, current, undefined, left, result.hint)
+    else if (result.compiled && result.note) setNote({ text: result.note, pdf: result.pdf })
+  }
+  /** In the linked folder, the bridge took the texts and the source from the reader's gesture, which is still under way:
+   * nothing may come before compileFolderFile(). */
+  const compileLinked = async () => {
+    const request = ++latest.current
+    setError('')
+    try {
+      const job = compileFolderFile()
+      // Told below, once the saves are.
+      job.compiled.catch(() => {})
+      setCompiling(true); setNote(undefined); setStopped(null); setLeftOut([]); setCompiled(null); setBefore(undefined)
+      const typed = textNow.current()
+      const failed = (await followCompile(job)).filter(({ key }) => key !== path)
+      if (request === latest.current && failed.length) setStopped({ failed })
+      const result = await job.compiled
+      if ('stopped' in result) return
+      if (result.compiled) window.dispatchEvent(new Event(FOLDER_BUILT))
+      if (request !== latest.current || !view.current) return
+      const here = own.slice(0, own.lastIndexOf('/') + 1)
+      const left = !result.ok ? [] : Object.keys(texDrafts((key) => key !== path && key.startsWith(keyOf(''))))
+        .filter((file) => result.document?.[file] || file.startsWith(here))
+      const current = () => request === latest.current && !!view.current && editor.current.inFront
+        && (!!editor.current.split || textNow.current() === typed)
+      void compare()  // its PDF, its main document
+      await settle(result, currentLine(), current, left)
+    } catch (reason) {
+      if (request === latest.current) setError((reason as Error).message)
+    } finally {
+      if (request === latest.current) setCompiling(false)
+    }
+  }
+  const compile = useCallback(async (pdfSha?: string, makeCopy = false, main?: string) => {
     if (!file?.compilable) return
+    if (linked) return compileLinked()
     if (writeup) {
       // Compiled where it can be edited: the copy in the folder is built as it is made, and its PDF opens at this line.
       const line = currentLine()
@@ -708,11 +790,14 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     const request = ++latest.current
     if ((dirty || open.writing) && !(await save())) return
     const others = () => Object.keys(texDrafts()).filter((file) => file !== path)
-    let document: string[] = []
-    if (others().length) {
+    const part = !!main || file.chapter || !!file.main
+    let document: string[] = [], chosen = main
+    if (others().length || part) {
       try {
-        const { files, failed } = await saveDocument(path)
+        const { files, failed, main: found, mains } = await saveDocument(path, part, main)
         if (request !== latest.current) return
+        if (mains) { setChoosingMain({ mains }); return }
+        chosen = found
         if (failed.length) { setStopped({ failed }); return }
         document = files
       } catch (reason) {
@@ -728,16 +813,14 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     const build = async () => {
       setCompiling(true); setError(''); setNote(undefined); setStopped(null); setLeftOut([])
       try {
-        const result = await api.compileFile(path, pdfSha, makeCopy)
+        const result = await api.compileFile(path, pdfSha, makeCopy, chosen, !!main)
         if (request !== latest.current) return
-        setCompiled(result.ok ? null : result)
         // The document's own (typed in since), and those beside it, which nothing says are part of it.
         const folder = path.slice(0, path.lastIndexOf('/') + 1)
         const left = result.ok ? others().filter((file) => document.includes(file) || file.startsWith(folder)) : []
-        setLeftOut(left)
-        if (result.needs_rebuild && current()) setReplacing(true)
-        else if (result.ok && current()) await toPdfLatest.current(currentLine(), result.tex, current, undefined, left)
-        else if (result.compiled && result.note) setNote({ text: result.note, pdf: result.pdf })
+        await settle(result, currentLine(), current, left)
+        // A chapter knows its main document from now on: when nothing was built, no event says so.
+        if (part && !result.compiled) refreshFile(await readFile(path))
       } catch (reason) {
         if (request === latest.current) {
           if (reason instanceof ApiError && reason.status === 409) {
@@ -753,12 +836,12 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     building.current = build()
     await building.current
   }, [file?.compilable, dirty, save, path, draft, writeup, toFolder])
-  const errorLines = useMemo(() => new Set((compiled?.errors || []).filter((e) => e.file === path && e.line).map((e) => e.line as number)), [compiled, path])
+  const errorLines = useMemo(() => new Set((compiled?.errors || []).filter((e) => e.file === own && e.line).map((e) => e.line as number)), [compiled, own])
   /** An error's line: in this source, selected in the editor; in an \input file, opened in its own tab. */
   const showError = (error: CompileError) => {
     if (!error.file || !error.line) return
     const range = { start: error.line, end: error.line }
-    if (error.file !== path) { openViewer({ kind: 'file', path: error.file, lines: range }, { keep: true }); return }
+    if (error.file !== own) { openViewer({ ...inPlace(error.file), lines: range }, { keep: true }); return }
     setLines(range)
     window.dispatchEvent(new Event(REVEAL_LINES))
   }
@@ -770,7 +853,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       if (event.defaultPrevented) return
       const command = event.ctrlKey || event.metaKey, saves = actionOf(event) === 'save'
       // A LaTeX source that compiles: Save, like Ctrl+Enter, saves and compiles; elsewhere it only saves.
-      if ((saves || command && event.key === 'Enter') && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
+      // A chapter saved before its main document is known is only saved: no question comes with each save.
+      if ((saves && (!file?.chapter || file.main) || command && event.key === 'Enter') && file?.compilable && !modalOpen()) { event.preventDefault(); void compile() }
       else if (saves && file?.editable) { event.preventDefault(); void save() }
       else if (saves && linked) event.preventDefault()  // nothing to save, and not the browser's "save the page"
     }
@@ -798,7 +882,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const currentLine = () => textEditor.current?.lineInView() ?? 1
   /** From the source to its PDF at `line`: the saved source is compiled first when needed, never with unsaved changes
    * (they stay as a draft for the switch back). Recheck automatic navigation after the lookup too. */
-  const toPdf = async (line: number, tex = path, autoOpen?: () => boolean, aside = !!split, left: string[] = []) => {
+  const toPdf = async (line: number, tex = path, autoOpen?: () => boolean, aside = !!split, left: string[] = [], hint = '') => {
     if (!(file?.pair || file?.compilable) || switching) return
     const location = window.location.href
     if (writeup) {
@@ -822,25 +906,27 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     setSwitching('Opening…'); setError(''); setNote(undefined)
     try {
       const typed = () => now.current.state.text !== now.current.state.file?.text
-      const found = await api.syncForward(tex, line, autoOpen ? !!split && typed() : dirty)
+      const unsaved = autoOpen ? !!split && typed() : dirty
+      const found = await (linked ? folderForward(own, linked.folder!, line, unsaved) : api.syncForward(tex, line, unsaved))
       if (window.location.href !== location || (autoOpen && !autoOpen())) return
       if (!found.ok || !found.pdf_sha) {
         if (!found.needs_rebuild) setNote({ text: found.note })
         setRecheck((value) => value + 1)
         return
       }
-      const pdf: ViewerTarget = { kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) }
-      const source: ViewerTarget = { kind: 'file', path: tex }
+      const pdf: ViewerTarget = { ...inPlace(found.pdf), pdfSha: found.pdf_sha, place: placeOf(found) }
+      const source = linked ? inPlace(own) : inPlace(tex), pdfKey = keyOf(found.pdf)
       if (halves?.room && (aside || autoOpen && !halves.closed(fileTabKey({ viewer: source })!))) {
-        openingNotes.set(found.pdf, found.note ? { text: found.note } : undefined)
+        const text = [found.note, hint].filter(Boolean).join(' ')
+        openingNotes.set(pdfKey, text ? { text } : undefined)
         halves.open(source, pdf)
         window.dispatchEvent(new Event(OPENING_NOTE))
         if (tex !== path) openViewer(source, { keep: true })  // a copy was compiled, under a new name
         return
       }
       // The source, which says it too, is no longer on screen.
-      const text = [found.note, left.length ? `${LEFT_OUT} ${left.map(fileName).join(', ')}.` : ''].filter(Boolean).join(' ')
-      if (text) openingNotes.set(found.pdf, { text })
+      const text = [found.note, left.length ? `${LEFT_OUT} ${left.map(fileName).join(', ')}.` : '', hint].filter(Boolean).join(' ')
+      if (text) openingNotes.set(pdfKey, { text })
       openViewer(pdf, { keep: true })
     } catch (reason) {
       if (!autoOpen || autoOpen()) setError((reason as Error).message)
@@ -871,11 +957,12 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     const location = window.location.href
     setSwitching('Opening…'); setError('')
     try {
-      const found = await api.syncInverse(path, point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0)
+      const at = [point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0] as const
+      const found = await (linked ? folderInverse(own, linked.folder!, ...at) : api.syncInverse(path, ...at))
       if (window.location.href !== location) return
-      if (found.approximate) openingNotes.set(found.tex, { text: found.generated ? `This source line is an estimate. LaTeX generated this part of the PDF (${found.generated}).`
+      if (found.approximate) openingNotes.set(keyOf(found.tex), { text: found.generated ? `This source line is an estimate. LaTeX generated this part of the PDF (${found.generated}).`
         : 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
-      const source: ViewerTarget = { kind: 'file', path: found.tex }
+      const source = inPlace(found.tex)
       if (aside && halves && split?.source !== fileTabKey({ viewer: source })) halves.open(source, target)
       openViewer({ ...source, lines: { start: found.line, end: found.line } }, { keep: true })
     } catch (reason) {
@@ -887,24 +974,44 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const saveKeys = keysShown(useShortcuts().save, '+'), orSave = saveKeys && ` or ${saveKeys}`
   const saveTitle = writeup ? 'Save your changes: the write-up is copied into your folder with them' + (saveKeys && ` (${saveKeys} also compiles it there)`)
     : file?.compilable ? 'Save without compiling' + (saveKeys && ` (${saveKeys} saves and compiles)`) : 'Save' + (saveKeys && ` (${saveKeys})`)
-  const compileButton = file?.compilable && <button type="button" className="btn btn-quiet btn-small" disabled={compiling || saving}
+  /** What makes a button, or the text, compile this file of the linked folder on a real gesture (command_bridge.js). */
+  const compiles = (more: { main?: string; chosen?: boolean; replace?: string } = {}) => linked && file?.compilable
+    ? { 'data-square-compile': JSON.stringify({ file: path, ...more }) } : {}
+  const builds = file?.main || own
+  const compileButton = file?.compilable && <button type="button" className="btn btn-quiet btn-small" disabled={compiling || saving} {...compiles()}
     onClick={() => void compile()} title={writeup ? `Copy this write-up into your folder and compile it there (${MOD_KEY}+Enter${orSave})`
-      : `Compile into ${file.name.replace(/\.tex$/i, '.pdf')} (${MOD_KEY}+Enter${orSave})${dirty ? '; your changes are saved first' : ''}`}>
+      : `Compile ${file.chapter && !file.main ? 'the document this file is a part of' : 'into ' + fileName(builds).replace(/\.tex$/i, '.pdf')} (${MOD_KEY}+Enter${orSave})${dirty ? '; your changes are saved first' : ''}`}>
     {compiling ? 'Compiling…' : 'Compile'}</button>
   const pdfName = compiled?.pdf.split('/').pop() || ''
-  const compileNote = compiled && !compiled.needs_rebuild && !compiled.ok && (
+  const askMain = async () => {
+    try {
+      const found = await (linked ? folderTexMains(own, linked.folder!) : api.texMains(path, texDrafts()))
+      setChoosingMain({ mains: found.mains, main: found.main ?? undefined })
+    } catch (reason) {
+      setError((reason as Error).message)
+    }
+  }
+  const mainButton = file?.main && <><button type="button" className="link-btn file-main" onClick={() => void askMain()}
+    title={`Main document: ${displayPath(file.main)}. Compile builds it. Click to choose another one`}>Main document {fileName(file.main)}</button> · </>
+  const noLatex = compiled?.no_latex && <div className="warning-note file-view-compile" role="alert">
+    <p><strong>LaTeX is not ready on this computer.</strong> {dirty ? 'Your text is still here.' : 'Your text is saved.'} {compiled.note}{' '}
+      {hasFolder() && <button type="button" className="btn btn-small" data-square-act="latex"
+        onClick={() => { folderAct().catch((reason: Error) => setError(reason.message)) }}>Open LaTeX Settings</button>}{' '}
+      <button type="button" className="link-btn" onClick={() => setCompiled(null)}>Dismiss</button></p></div>
+  const compileNote = noLatex || compiled && !compiled.needs_rebuild && !compiled.ok && (
     <div className="error-note file-view-compile" role="alert">
         <p>{[compiled.errors.length > 0 && 'The document did not compile.', compiled.note].filter(Boolean).join(' ')}{' '}
           <button type="button" className="link-btn" onClick={() => setCompiled(null)}>Dismiss</button></p>
         {compiled.errors.length > 0 && <ul>{compiled.errors.map((error, index) => <li key={index}>
           {error.file && error.line
             ? <button type="button" className="link-btn" onClick={() => showError(error)}>
-                {error.file === path ? '' : error.file.split('/').pop() + ', '}line {error.line}</button>
-            : null}{error.file && error.line ? ': ' : ''}{error.message}</li>)}</ul>}
+                {error.file === own ? '' : error.file.split('/').pop() + ', '}line {error.line}</button>
+            : null}{error.file && error.line ? ': ' : ''}{error.message}
+          {error.detail && <details><summary>What LaTeX said</summary><code>{error.detail}</code></details>}</li>)}</ul>}
       </div>)
   const switchButton = file?.pair && (file.kind === 'text'
     ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toPdf(currentLine())}
-        title={`Show the PDF at this place (or ${MOD_KEY}+click a line)${dirty ? '. Unsaved changes are not compiled' : writeup ? '' : '; the source is compiled first if needed'}`}>
+        title={`Show the PDF at this place (or ${MOD_KEY}+click a line)${dirty ? '. Unsaved changes are not compiled' : writeup || linked ? '' : '; the source is compiled first if needed'}`}>
         {switching || 'View the PDF'}</button>
     : file.kind === 'pdf'
       ? <button type="button" className="btn btn-quiet btn-small" disabled={!!switching} onClick={() => void toSource(pdfHandle.current?.current())}
@@ -921,6 +1028,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   // Beside its source, a PDF leaves the button to it.
   const splitButton = halves?.room && (split ? split.source === tabKey : file?.compilable || file?.kind === 'pdf' && file.pair)
     && <button type="button" className="icon-btn file-split-toggle" aria-pressed={!!split} disabled={!split && (compiling || saving || !!switching)}
+      {...(!split && file?.kind === 'text' && !file.pair ? compiles() : {})}
       aria-label="Source and PDF side by side" title={split ? 'Show the source alone' : 'Source and PDF side by side' + (file?.pair ? '' : '; the source is compiled first')}
       onClick={sideBySide}><SideBySideIcon size={17} /></button>
 
@@ -1181,7 +1289,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const folder = linked ? [(unlinked ? '' : 'Linked folder ') + (original?.folderName || ''), folderOf(linked.path)].filter(Boolean).join(' · ') : !snapshot && !writeup && path.includes('/') ? displayPath(path.slice(0, path.lastIndexOf('/'))) : ''
   const lineLabel = lines && (lines.start === lines.end ? 'Line ' + lines.start : `Lines ${lines.start}–${lines.end}`)
   // The source's draft parked by the switch to this PDF: said here, since nothing else on screen shows it.
-  const parked = file?.kind === 'pdf' && file.pair && drafts.has(file.pair) ? file.pair.split('/').pop() : ''
+  const parked = file?.kind === 'pdf' && file.pair && drafts.has(keyOf(file.pair)) ? file.pair.split('/').pop() : ''
   // A write-up kept with its job: said, with what brings it into the folder.
   const kept = writeup && (file?.kind === 'pdf' ? 'Write-up · not in your folder'
     : outdated ? 'Write-up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
@@ -1191,6 +1299,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + (linked && !file?.updated_at ? '' : ' · ') : '')
     + (kept ? `${kept} · written ${ago(writeup.updated)}` : file && file.updated_at ? `${bytes(file.size)} · modified ${ago(file.updated_at)}` : '')
     + (lineLabel ? ' · ' + lineLabel : '')
+    + (file?.kind === 'pdf' && file.outdated ? ' · Last version that compiled: your latest changes are not in it' : '')
     + (parked ? ` · Unsaved changes in ${parked}` : '')
     + (file?.encoding && file.encoding !== 'utf-8' ? ` · ${file.encoding}` : '')
   const state = saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved
@@ -1239,19 +1348,19 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
         : `Not compiled: ${stopped.failed.length > 1 ? 'files of this document were' : 'a file of this document was'} not saved. Your text is still there.`}{' '}
         <button type="button" className="link-btn" onClick={() => setStopped(null)}>Dismiss</button></p>
       {stopped.failed.length > 0 && <ul>{stopped.failed.map(({ key, why }) => <li key={key}><button type="button" className="link-btn" title={displayPath(key)}
-        onClick={() => openViewer({ kind: 'file', path: key }, { keep: true })}>Open {fileName(key)}</button>: {why}</li>)}</ul>}
+        onClick={() => openViewer(inPlace(linked ? linkedPath(key) : key), { keep: true })}>Open {fileName(key)}</button>: {why}</li>)}</ul>}
     </div>}
-    <LeftOut files={leftOut} onOpen={(file) => openViewer({ kind: 'file', path: file }, { keep: true })} />
+    <LeftOut files={leftOut} onOpen={(file) => openViewer(inPlace(linked ? linkedPath(file) : file), { keep: true })} />
     {file?.existing_pdf && <p className="warning-note file-view-switch-note" role="status">
       <strong>{file.existing_pdf.split('/').pop()}</strong> may belong to another document.{' '}
-      <button type="button" className="btn btn-small" onClick={() => openViewer({ kind: 'file', path: file.existing_pdf! }, { keep: true })}>Open existing PDF</button>{' '}
-      <button type="button" className="btn btn-small" onClick={() => void compile(undefined, true)} disabled={compiling || saving || dirty}
-        title={dirty ? 'Save your changes first' : 'Create a numbered source and PDF without replacing either file'}>Compile a copy</button>
+      <button type="button" className="btn btn-small" onClick={() => openViewer(inPlace(file.existing_pdf!), { keep: true })}>Open existing PDF</button>{' '}
+      {!linked && <button type="button" className="btn btn-small" onClick={() => void compile(undefined, true)} disabled={compiling || saving || dirty}
+        title={dirty ? 'Save your changes first' : 'Create a numbered source and PDF without replacing either file'}>Compile a copy</button>}
     </p>}
     {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
       {note.pdf && <><button type="button" className="link-btn" onClick={() => {
-        openingNotes.set(note.pdf!, { text: note.text })
-        openViewer({ kind: 'file', path: note.pdf! }, { keep: true })
+        openingNotes.set(keyOf(note.pdf!), { text: note.text })
+        openViewer(inPlace(note.pdf!), { keep: true })
       }}>Open this PDF</button>{' '}</>}
       <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
     {conflicting ? <div className="warning-note file-view-conflict" role="alert">
@@ -1273,24 +1382,31 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const changed = linked && stale && !conflicting && <p className="warning-note" role="alert">{stale.text}{' '}
     {stale.apart ? elsewhere : <button type="button" className="btn btn-small" onClick={reload}>Reload</button>}</p>
   const replaceDialog = replacing && file && compiled && <Modal title="Replace this PDF?" icon={<FileIcon />} tone="caution" onClose={() => setReplacing(false)}>
-    <p><strong>{pdfName}</strong> may belong to another document. Compile a copy to save the source and PDF under a new name, or replace this PDF if the build succeeds.</p>
-    <p><a href={fileDownloadUrl(compiled.pdf, compiled.pdf_sha)} download={pdfName}>Download it first</a> if you want to keep this version.</p>
+    <p><strong>{pdfName}</strong> may belong to another document. {linked ? 'Square did not make it. Replace it if the build succeeds?'
+      : 'Compile a copy to save the source and PDF under a new name, or replace this PDF if the build succeeds.'}</p>
+    {linked ? <p><button type="button" className="link-btn" onClick={() => { setReplacing(false); openViewer(inPlace(compiled.pdf), { keep: true }) }}>Open it first</button> to see what it holds.</p>
+      : <p><a href={fileDownloadUrl(compiled.pdf, compiled.pdf_sha)} download={pdfName}>Download it first</a> if you want to keep this version.</p>}
     <div className="modal-actions">
       <button type="button" className="btn" onClick={() => setReplacing(false)}>Cancel</button>
-      <button type="button" className="btn btn-delete" onClick={() => { setReplacing(false); void compile(compiled.pdf_sha) }}>Replace PDF</button>
-      <button type="button" className="btn btn-primary" onClick={() => { setReplacing(false); void compile(undefined, true) }}>Compile a copy</button>
+      <button type="button" className="btn btn-delete" {...compiles({ replace: compiled.pdf_sha })}
+        onClick={() => { void compile(compiled.pdf_sha); setReplacing(false) }}>Replace PDF</button>
+      {!linked && <button type="button" className="btn btn-primary" onClick={() => { setReplacing(false); void compile(undefined, true) }}>Compile a copy</button>}
     </div>
   </Modal>
+  const mainDialog = choosingMain && file && <MainDialog file={file.name} {...choosingMain} folder={own.slice(0, own.lastIndexOf('/') + 1)}
+    gesture={(main) => compiles({ main, chosen: true })} onClose={() => setChoosingMain(null)}
+    onChoose={(main) => { void compile(undefined, false, main); setChoosingMain(null) }} />
   if (changes) return <>
     {!!linked && <Fragment key="reply">{quoting}</Fragment>}
-    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: saves(), notices: <>{notices}{changed}</>, state, saveButton, reply: !linked && quoting, comment: commentLine, quotes: ownTab && quoteMargin })}
+    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: { ...saves(), ...compiles() }, notices: <>{notices}{changed}</>, state, saveButton, reply: !linked && quoting, comment: commentLine, quotes: ownTab && quoteMargin })}
     {replaceDialog}
+    {mainDialog}
   </>
   return (
     <>
       {!!linked && <Fragment key="reply">{quoting}</Fragment> /* the bubble stays open when the changes to review are drawn, or no longer */}
       {panel && <ViewerHead name={name} title={snapshot?.title || (linked ? `${linked.path} · ${unlinked ? '' : 'linked folder '}${original?.folderName || ''}` : displayPath(path))} onClose={onClose!} files={linked && filesMenu}
-        meta={<>{hasFolder() || split ? <>{state && <><span className="file-view-state-inline">{state}</span> · </>}{meta}</>  // a long path is cut, never the state
+        meta={<>{mainButton}{hasFolder() || split ? <>{state && <><span className="file-view-state-inline">{state}</span> · </>}{meta}</>  // a long path is cut, never the state
           : <>{meta}{state && <> · <span className="file-view-state-inline">{state}</span></>}</>}<span className="sr-only" role="status">{state}</span></>}
         tools={<>
           {readOnly}
@@ -1309,11 +1425,11 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
         download={download} downloadName={file?.name}
         downloadTitle={dirty ? (writeup ? 'Download the write-up as it was written, without your changes' : 'Download the file as last saved; save first to include your changes') : 'Download this file'} />}
       {unlinked && <p className="file-unlinked" role="status">{NOT_LINKED}{repository && <LinkButton folder={linked!.folder!} path={repository} onFail={(reason) => setError(typeof reason === 'string' ? reason : (reason as Error).message)} />}</p>}
-      <div ref={view} {...saves()} className={'file-view' + (compared ? ' file-view-comparing' : '') + (file?.kind === 'pdf' ? ' file-view-pdf' : file?.kind === 'markdown' ? ' file-view-notes' : '')}>
+      <div ref={view} {...saves()} {...compiles()} className={'file-view' + (compared ? ' file-view-comparing' : '') + (file?.kind === 'pdf' ? ' file-view-pdf' : file?.kind === 'markdown' ? ' file-view-notes' : '')}>
         {!panel && (
           <header className="file-view-head">
             <FileIcon size={18} />
-            <div className="file-view-title"><h1>{name}</h1><p className="muted small">{meta}</p></div>
+            <div className="file-view-title"><h1>{name}</h1><p className="muted small">{mainButton}{meta}</p></div>
             {actions}
           </header>
         )}
@@ -1364,6 +1480,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       </Modal>}
       {placing && <FilePlacementDialog choice={placing.choice} onChoose={(value) => placing.resolve(value)} onCancel={() => placing.resolve(null)} />}
       {replaceDialog}
+      {mainDialog}
     </>
   )
 }

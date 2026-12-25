@@ -1424,15 +1424,7 @@ def files_view(h, body):
     result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0],
                              offset=_offset(h), column_offset=_offset(h, 'column_offset'),
                              publication=hub.uploads.publication)
-    pair = (texsync.pair_of(hub.base, path, digest=result.get('sha256'))
-            if result.get('kind') in ('text', 'pdf') else None)
-    compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
-    if compilable and not pair:
-        existing = texsync.sibling(hub.base, path)
-        if existing:
-            result['existing_pdf'] = existing
-    result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
-    return result
+    return {**result, **texsync.facts(hub.base, path, result)}
 
 
 @route('POST', '/api/files/sync/forward')
@@ -1450,14 +1442,25 @@ def files_sync_forward(h, body):
 
 @route('POST', '/api/files/compile')
 def files_compile(h, body):
-    """Compile a saved LaTeX source into the PDF of the same name beside it (created when there is none); a PDF not
-    built here is replaced only with `rebuild`."""
+    """Compile a saved LaTeX source, or the document it is a chapter of (`main`), into the PDF of the same name beside it
+    (created when there is none); a PDF not built here is replaced only with `rebuild`."""
     hub = h.server.hub
-    result = texsync.compile_source(hub.base, body.get('path'), rebuild=body.get('rebuild') is True,
-                                    confirmed_sha=body.get('pdf_sha'), copy=body.get('copy') is True)
+    result = texsync.compile_any(hub.base, body.get('path'), *store.tex_reader(hub.base, {}, publication=hub.uploads.publication),
+                                 main=body.get('main'), chosen=body.get('chosen') is True, rebuild=body.get('rebuild') is True,
+                                 confirmed_sha=body.get('pdf_sha'), copy=body.get('copy') is True)
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
     return result
+
+
+@route('POST', '/api/files/tex-mains', body_limit=VIEW_SAVE_BODY)
+def files_tex_mains(h, body):
+    """The documents a LaTeX file can be compiled in, read with the unsaved texts of the page (`drafts`); writes nothing."""
+    hub, drafts = h.server.hub, body.get('drafts')
+    if not isinstance(drafts, dict) or any(not isinstance(text, str) for text in drafts.values()):
+        raise ValueError('drafts gives the unsaved text of each file by its path')
+    return texsync.mains(hub.base, body.get('path'), *store.tex_reader(hub.base, drafts, publication=hub.uploads.publication),
+                         main=body.get('main'))
 
 
 @route('POST', '/api/files/sync/inverse')
