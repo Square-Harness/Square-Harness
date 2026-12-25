@@ -18,6 +18,7 @@ from mathagent.tools import schema
 from square_files import FilesError, generated, same_name
 from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal, shown, stamp, within
 from square_git import Git, GitError
+import square_commit
 import square_git_status
 import square_git_write
 from square_journal import Journal, MALFORMED, owner, private_folder
@@ -275,6 +276,7 @@ class Changes:
         self.lock = threading.RLock()
         self.pending = {}
         self.origins = {}
+        self.commits = {}  # the last commit that the Assistant suggested, by conversation (square_commit.py)
         self.folder = Folder()
         # What the window last told of its unsaved changes, and the folder of each revision it may name in them.
         self.drafts, self.told = [], ('', 0)
@@ -286,6 +288,7 @@ class Changes:
     def clear(self, chat=None):
         self.folder.clear(chat)
         with self.lock:
+            self.commits = {key: made for key, made in self.commits.items() if chat is not None and key != chat}
             self.pending = {key: draft for key, draft in self.pending.items()
                             if chat is not None and draft.chat != chat}
             self.origins = {key: origin for key, origin in self.origins.items()
@@ -662,9 +665,21 @@ class Changes:
         except FilesError:
             return False  # its row says what is wrong with it
 
-    def _git(self, chat, scope, request):
-        """Git as the user sees and changes it. Unsaved texts stop nothing here: only the disk counts, and the page says so."""
-        journal, drafts = self._journal(chat, scope), request.get('drafts')
+    def suggest_commit(self, command, args, key):
+        """Keep what the Assistant suggests for the page to show. Only the user's click commits."""
+        command.inspection.authorize()
+        chat, scope = command.chat, self._request(command.chat, 'change_scope')
+        if scope['binding'] != command.scope['binding']:
+            raise ValueError('The linked folder changed. Send a new message.')
+        status = self._status(chat, scope, self._journal(chat, scope, live=command.inspection), None)
+        made = square_commit.suggest(command, args, key, scope, status)
+        command.inspection.authorize()
+        self.commits[chat] = made
+        self._notify_outcome(chat)
+        return {'status': 'suggested', 'id': key, 'folder': scope['revision'],
+                'message': 'The user can see this suggestion. Nothing is staged or committed until they decide.'}
+
+    def _status(self, chat, scope, journal, drafts):
         journal.authorize()
         here, unsaved = _location(scope['root'], '') + '/', {}
         for draft in drafts if isinstance(drafts, list) else self.drafts:
@@ -673,10 +688,14 @@ class Changes:
                 path = draft.split(':', 2)[-1]
                 # Opened from a folder around this one, or inside it, it had another path.
                 unsaved[place] = path if place == _location(scope['root'], path) else place[len(here):]
-        status = square_git_status.Status(self.client, chat, scope, journal, unsaved)
-        verb = request['verb']
+        return square_git_status.Status(self.client, chat, scope, journal, unsaved)
+
+    def _git(self, chat, scope, request):
+        """Git as the user sees and changes it. Unsaved texts stop nothing here: only the disk counts, and the page says so."""
+        status = self._status(chat, scope, self._journal(chat, scope), request.get('drafts'))
+        verb, told = request['verb'], lambda found: dict(found, proposal=square_commit.shown(self.commits.get(chat), found))
         if verb == 'git_status':
-            return status.read()
+            return told(status.read())
         if verb == 'git_diff':
             return status.diff(request.get('path'), request.get('side'))
         if verb == 'discarded':
@@ -684,7 +703,10 @@ class Changes:
         if verb in square_git_status.VERBS:
             return getattr(status, verb)()
         try:
-            return square_git_write.act(self.client, chat, scope, request, status)
+            answer = square_git_write.act(self.client, chat, scope, request, status)
+            if answer['commit']:
+                self.commits.pop(chat, None)
+            return dict(answer, status=told(answer['status']))
         finally:
             self._notify_outcome(chat)
 

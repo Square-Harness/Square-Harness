@@ -27,7 +27,7 @@ from square_git import Git, GitError
 
 
 # `discards` and `discarded`: the user's own texts that a discard replaced, and one of them. They come from the journal.
-VERBS = frozenset(('git_status', 'git_diff', 'branches', 'last_commit', 'discards', 'discarded'))
+VERBS = frozenset(('git_status', 'git_diff', 'branches', 'last_commit', 'server', 'discards', 'discarded'))
 SNIFF = 8000  # Git looks for a NUL in as many bytes to tell a binary file
 
 _ELSEWHERE = {'submodule': 'This is a submodule. Use Git in a terminal to change it here.',
@@ -128,7 +128,8 @@ def _rows(raw):
                             'working': working, 'oid': new, 'was': _name(next(fields)) if moved else None})
         elif field.startswith(b'u '):
             parts = field.split(b' ', 10)
-            records.append({'xy': 'UU', 'path': _name(parts[-1]), 'ours': _entry(parts[4].decode(), parts[8].decode())})
+            records.append({'xy': 'UU', 'path': _name(parts[-1]), 'ours': _entry(parts[4].decode(), parts[8].decode()),
+                            'theirs': _entry(parts[5].decode(), parts[9].decode())})
     return head, records
 
 
@@ -205,7 +206,7 @@ class Status:
 
     def _row(self, path, status, kind, digest, *, was=None, stage=False, unstage=False, discard=False, marks=False, reason=None):
         return {'path': path, 'was': was, 'status': status, 'kind': kind, 'digest': digest, 'can_stage': stage,
-                'can_unstage': unstage, 'can_discard': discard, 'marks': marks, 'reason': reason, 'draft': self.unsaved(path),
+                'can_unstage': unstage, 'can_discard': discard, 'marks': marks, 'reason': reason, 'draft': self.unsaved(path), 'sides': None,
                 # A file that had such a name still holds what it held.
                 'secret': self._hidden(path) or was is not None and self._hidden(was)}
 
@@ -240,16 +241,20 @@ class Status:
                 continue
             if record['xy'] == 'UU':
                 info = _seen(self.top, path)
-                digest = _digest('conflict', path, record['ours'], _version(info))
+                ours, theirs = record['ours'], record['theirs']
+                digest = _digest('conflict', path, ours, theirs, _version(info))
                 kind, marks = self._kind(path, info, record['ours']), False
                 # Staging the file, or its absence, is what resolves it.
-                self.facts['changes', shown] = {'path': path, 'index': record['ours'], 'info': info, 'entries': [
-                    {'path': path, 'index': record['ours'], 'head': None, 'file': _version(info)}]}
+                self.facts['changes', shown] = {'path': path, 'index': ours, 'info': info, 'theirs': theirs, 'entries': [
+                    {'path': path, 'index': ours, 'head': None, 'file': _version(info)}]}
                 if kind == 'text' and info is not None:
                     with suppress(OSError, ValueError):
                         marks = _marked(_bytes(self.top, path, MAX_BYTES)[0])
-                result['conflicts'].append(self._row(shown, 'C', kind, digest, stage=kind not in _ELSEWHERE, marks=marks,
-                                                     reason=_ELSEWHERE.get(kind)))
+                row = self._row(shown, 'C', kind, digest, stage=kind not in _ELSEWHERE, marks=marks, reason=_ELSEWHERE.get(kind))
+                # The sides that have this file, when one can be taken whole. In a rebase they are not what they seem.
+                plain = kind not in _ELSEWHERE and all(one is None or one[0] != '160000' for one in (ours, theirs))
+                row['sides'] = {'ours': bool(ours), 'theirs': bool(theirs)} if plain and found['operation'] != 'rebase' else None
+                result['conflicts'].append(row)
                 continue
             if record['xy'][0] not in '.?':
                 result['staged'].append(self._staged(record, shown, path in binary))
@@ -419,6 +424,10 @@ class Status:
     def last_commit(self):
         return self._native({'what': 'last_commit'})
 
+    def server(self):
+        """Where a push of this branch goes, for its question. The native part leaves out of an address what identifies the user."""
+        return self._native({'what': 'server'})
+
     def _blob(self, entry, path=None, exact=False):
         if entry is None:
             return None
@@ -430,6 +439,12 @@ class Status:
 
     def unsaved(self, path):
         return same_name(self.scope['root'] + '/' + path) in self.drafts
+
+    def take(self, path, side):
+        """What the native part needs to put one side of a file in conflict in its place, which `replaced` then gives."""
+        fact = self.facts['changes', path]
+        entries = [dict(fact['entries'][0], head=fact['theirs'])]
+        self.facts['changes', path] = dict(fact, index=fact[{'ours': 'index', 'theirs': 'theirs'}[side]], entries=entries)
 
     def replaced(self, path):
         """The text on the disk and the one of the index as Git would write it, each with its permissions, when a discard

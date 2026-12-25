@@ -977,8 +977,27 @@ The arrow beside **Commit** holds **Amend last commit**, which replaces its mess
 what is staged, and **Undo last commit**, which takes it off the branch and leaves all it held
 staged. Square warns you when a server already has that commit.
 
-When a merge stops on a conflict, edit the file marked **!**, then **+** marks it as
-resolved. Finish a rebase in a terminal. Fetch, pull and push are not there yet.
+When a merge stops on a conflict, open the file marked **!**. Above each conflict, **Keep
+mine**, **Keep theirs** or **Keep both** edits the text, and ⌘Z brings it back. Save, then
+click **Mark as resolved**. For a file that Square cannot show as text, or that one side
+deleted, **Use one version of the file**, on its row, takes a whole side. Then commit to finish the merge.
+**Abandon the merge…**, above the lists, puts the files back as they were before it. It
+first keeps your version of them in Git's stash: `git stash list` shows it, and `git stash
+apply` brings it back in a terminal. Finish or abandon a rebase in a terminal.
+
+**More Git actions** (**⋯**) holds **Fetch**, **Pull** and **Push**. Square contacts the
+server only when you click one of them. Fetch brings the commits of the server and changes
+none of your files. Pull moves your branch forward to them. If you both have new commits, or if
+it would write over a text that you did not commit or save, it changes nothing and says why:
+merge or rebase in a terminal. Push first asks, with the server, the branch and the number of
+commits, and **Publish branch** says that the branch is new there. Square never forces a push.
+Git uses the sign-in that it already keeps on this computer. Square asks for no password: when
+one is missing, the action stops and says so. Sign in once from a terminal, then try again.
+
+Ask the Assistant for a commit message, and it goes to the message field; one that you typed
+stays. It can also suggest a commit, on a card with the branch, the files and the message.
+Nothing is committed until you click **Commit** on the card, even in Auto. You can change
+the message first. The card goes out when the staged files or its own files change.
 
 **Commits and branches.** Under the lists of **Changes**, **Graph** shows the commits of every
 branch and tag, newest first, and where you are. Remote branches are as last fetched:

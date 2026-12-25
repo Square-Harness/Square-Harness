@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+/* A commit suggested by the Assistant (CommitCard.tsx), in the desktop app. */
+.commit-card { max-width: 620px; margin: 8px 0; padding: 10px 14px; box-sizing: border-box; border: 1px solid var(--line-strong); border-radius: var(--r-card); background: var(--sheet); font: var(--ui); overflow-wrap: anywhere; }
+.commit-card strong { display: block; font-weight: 700; }
+.commit-card p { margin: 6px 0; font: var(--small); color: var(--text-2); }
+.commit-card pre { max-height: 200px; margin: 6px 0; overflow: auto; }
+.commit-card ul { max-height: 180px; margin: 6px 0; padding: 0; overflow: auto; list-style: none; font: var(--small); }
+.commit-card li { display: flex; justify-content: space-between; gap: 12px; }
+.commit-card li span { min-width: 0; unicode-bidi: isolate; }
+.commit-card li em { flex: none; font-style: normal; font-weight: 700; color: var(--text-3); }
+.commit-card textarea { display: block; field-sizing: content; width: 100%; max-height: 240px; padding: 7px 10px; box-sizing: border-box; resize: none; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--field); color: var(--text); font: var(--ui); }
+.commit-card-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }

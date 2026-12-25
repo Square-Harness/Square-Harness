@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 """What one real click does with Git in the linked folder: turn it on, stage, unstage, discard, commit, stop, change or
-create a branch, replace or undo the last commit.
+create a branch, replace or undo the last commit, take one side of a file in conflict, give up a merge, fetch, pull, push.
 
 The bridge takes the request at the click and signs it. The native part keeps it with the ticket that this module gives
 back once, chooses the command itself and checks again what is written here (commands/git.rs). No tool of the Assistant
@@ -13,7 +13,8 @@ something was done, a state that cannot be read is told beside it, and never as 
 
 A discard loses nothing. A text goes back to its staged version, whole or one change of it, through the journal of the
 edits, which keeps what it replaces (`git_undo`, and `Status.discards` for as long as the journal lasts). Anything else
-goes to the trash of the system first, by the native part.
+goes to the trash of the system first, by the native part. So does what one side of a conflict replaces. A merge that is given
+up leaves its files in Git's stash.
 """
 from base64 import b64encode
 from contextlib import suppress
@@ -24,7 +25,8 @@ from square_git_status import _PART, native
 
 
 ACTS = frozenset(('git_trust', 'git_stage', 'git_unstage', 'git_discard', 'git_undo', 'git_commit', 'git_stop',
-                  'git_switch', 'git_branch', 'git_amend', 'git_uncommit'))
+                  'git_switch', 'git_branch', 'git_amend', 'git_uncommit', 'git_take', 'git_abort', 'git_fetch',
+                  'git_pull', 'git_push'))
 
 _OFF = 'Turn on Git for this folder first.'
 _CHANGED = 'This changed since it was shown. Nothing was done to it.'
@@ -49,7 +51,7 @@ def _entries(status, state, side, items, can):
             refused.append(_refused('changed', _CHANGED, path))
         elif not row[can]:
             refused.append(_refused('denied', row['reason'] or 'This cannot be done to this file here.', path))
-        elif can == 'can_discard' and row['draft']:
+        elif row['draft'] and (can == 'can_discard' or row['status'] == 'C'):
             refused.append(_refused('draft', _DRAFT, path))
         elif can == 'can_stage' and row['status'] == 'U' and row['secret'] and len(items) > 1:
             refused.append(_refused('denied', _ALONE, path))
@@ -132,7 +134,7 @@ def _undo(journal, status, operations, answer):
 def act(client, chat, scope, request, status):
     """`status`: a reader of this folder (square_git_status.Status)."""
     answer, sent = {'done': [], 'trashed': [], 'operations': [], 'refused': [], 'output': None, 'commit': None,
-                    'branch': None, 'undone': None}, []
+                    'branch': None, 'undone': None, 'abandoned': None, 'server': None}, []
     try:
         answer = _act(client, chat, scope, request, status, answer, sent)
     finally:
@@ -143,7 +145,7 @@ def act(client, chat, scope, request, status):
         answer['status'] = status.read()
     except (OSError, ValueError) as error:
         note = f'This was done, but the state of the folder could not be read again: {error}'
-        if not any(answer[what] for what in ('done', 'commit', 'branch', 'undone')):
+        if not any(answer[what] for what in ('done', 'commit', 'branch', 'undone', 'abandoned', 'server')):
             note = f'The state of the folder could not be read: {error}'
         answer['status'] = {'folder': scope['revision'], 'state': 'unavailable', 'note': note, 'repo': None, 'index': '',
                             'staged': [], 'changes': [], 'conflicts': [], 'outside': [], 'problems': [], 'running': None,
@@ -153,7 +155,7 @@ def act(client, chat, scope, request, status):
 
 def _act(client, chat, scope, request, status, answer, sent):
     verb, entries, refused, texts, journal = request['verb'], [], [], {}, status.journal
-    if verb in ('git_stage', 'git_unstage', 'git_discard', 'git_commit'):
+    if verb in ('git_stage', 'git_unstage', 'git_discard', 'git_take', 'git_commit'):
         items = request['all'] if verb == 'git_commit' else request['items']
         state = status.read()
         if state['state'] != 'ready':
@@ -167,6 +169,15 @@ def _act(client, chat, scope, request, status, answer, sent):
                     texts = _part(status, journal, verb, entries, part)
                 except (OSError, ValueError) as error:
                     entries, refused = [], [_refused('denied', str(error), part['path'])]
+            elif verb == 'git_take' and not refused:
+                path = items[0]['path']
+                row = next((row for row in state['conflicts'] if row['path'] == path), None)
+                if row is None or row['sides'] is None:
+                    entries, refused = [], [_refused('denied', 'Use Git in a terminal to choose a version of this file.', path)]
+                else:
+                    status.take(path, request['side'])
+                    entries = [dict(entry, item=path) for entry in status.facts['changes', path]['entries']]
+                    texts = _kept(status, journal, entries)
             elif verb == 'git_discard':
                 texts = _kept(status, journal, entries)
         # A commit takes all that was shown, or is not made.
@@ -175,7 +186,7 @@ def _act(client, chat, scope, request, status, answer, sent):
         stop = False
     if not stop:
         sent.append(True)
-        drafts = sorted(status.drafts.values()) if verb == 'git_switch' else []
+        drafts = sorted(status.drafts.values()) if verb in ('git_switch', 'git_abort', 'git_pull') else []
         answer = native(client, chat, 'git_act', {'entries': entries, 'limit': MAX_BYTES, 'drafts': drafts}, scope['id'])
         # Its answer says that the click was real and that nothing holds the repository.
         answer.update(operations=[], refused=refused + answer['refused'])

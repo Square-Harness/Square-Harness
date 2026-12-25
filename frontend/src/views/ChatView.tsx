@@ -8,6 +8,7 @@ import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
 import { CodeCard, presentation } from '../components/CodeEvents'
+import { CommitCard } from '../components/CommitCard'
 import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
@@ -1488,6 +1489,10 @@ function DesktopCommand({ chat, turn, call, result }: {
     return createElement('square-command-trace', { chat, turn, change: typeof job.id === 'string' ? job.id : '' },
       <p className="tool-step tool-line">{note}</p>)
   }
+  if (call.function.name === 'propose_commit') {
+    const text = (value: unknown) => typeof value === 'string' ? value : ''
+    return <CommitCard id={text(job.id)} folder={text(job.folder)} message={text(args.message)} error={text(job.error)} />
+  }
   const github = call.function.name === 'github_read'
   const text = github ? toolLine(call) : typeof args.command === 'string' ? args.command : 'Desktop command'
   const filter = typeof job.state_filter === 'string' && job.state_filter !== 'all' ? job.state_filter : ''
@@ -1657,7 +1662,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
             }
             return hidden(call) ? null :
             desktop && (call.function?.name === 'run_shell' || call.function?.name === 'github_read'
-              || call.function?.name === 'propose_changes' || call.function?.name === 'inspect_repository')
+              || call.function?.name === 'propose_changes' || call.function?.name === 'propose_commit' || call.function?.name === 'inspect_repository')
               ? <DesktopCommand key={n} chat={chatId} turn={item.chain} call={call} result={results[n]} />
             : QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{results[n]
               ? toolLine(call, results[n]?.content) : (call.function.name + ' · No matching result')}</p> : (

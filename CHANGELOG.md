@@ -25,7 +25,9 @@
   folder: compare, stage, unstage or discard files, and commit with a message. A
   discarded text can be undone, even after a restart, and anything else goes to the Trash.
   Stage, unstage or discard one change alone, change or create a branch, and amend or undo
-  the last commit. Under the lists,
+  the last commit. Fetch, pull (fast-forward only), push and publish a branch, never by
+  force. Settle a merge conflict by conflict in the editor, then finish or abandon the merge.
+  The Assistant can suggest a commit; only your click makes it. Under the lists,
   **Graph** shows the commits of every branch, and what each one changed. The button for
   the Assistant's edits, beside the message box, is now called **Edits**.
 - In Square Desktop, go to a definition in Python and Julia files, follow

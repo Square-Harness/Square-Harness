@@ -261,7 +261,7 @@ Respect later instructions when the original result arrives.
     @classmethod
     def handles(cls, name):
         return name in cls.submissions or name in square_events.NAMES or name in (
-            'shell_status', 'inspect_repository', 'propose_changes')
+            'shell_status', 'inspect_repository', 'propose_changes', 'propose_commit')
 
     fixed_review = staticmethod(square_events.fixed_review)
     visible_history = staticmethod(square_events.visible_history)
@@ -645,6 +645,9 @@ Respect later instructions when the original result arrives.
         if self.offers_changes():
             from square_changes import POLICY as changes_policy
             self.assistant_policy += changes_policy
+            if not self.read_only:
+                from square_commit import POLICY as commit_policy
+                self.assistant_policy += commit_policy
         self.routing_policy += ('\nLocal repository inspection belongs to the Assistant. When it is needed, use '
                                 'desktop_source=computer. Inspection alone has desktop_action=none.\n')
 
@@ -787,7 +790,7 @@ Respect later instructions when the original result arrives.
     def open_folder(self, name, waiting):
         """In Ask, let the user open the linked folder before the first tool that reads it. Returns
         what to tell the model if they refuse."""
-        if self.reader is None or name not in ('inspect_repository', 'propose_changes'):
+        if self.reader is None or name not in ('inspect_repository', 'propose_changes', 'propose_commit'):
             return
 
         def ask(action):
@@ -839,6 +842,9 @@ Respect later instructions when the original result arrives.
             if self.offers_changes():
                 from square_changes import tool as changes_tool
                 tools.append(changes_tool())
+                if not self.read_only:
+                    from square_commit import tool as commit_tool
+                    tools.append(commit_tool())
         if self.read_only or self.edit_only:
             return tools
         return tools + [
@@ -930,6 +936,14 @@ Respect later instructions when the original result arrives.
             except (OSError, ValueError) as exc:
                 return {'status': 'failed', 'code': getattr(exc, 'code', 'invalid'),
                         'error': str(exc) if isinstance(exc, ValueError) else 'The selected files are unavailable.'}
+        if name == 'propose_commit':
+            self.private_changes = True
+            if not self.offers_changes() or self.read_only or self.inspection is None or self.inspection.workspace is not workspace or resume:
+                raise ValueError('Send a new message with the folder linked to suggest a commit.')
+            try:
+                return self.client.changes.suggest_commit(self, args, uuid.uuid4().hex)
+            except (OSError, ValueError) as exc:
+                return {'status': 'failed', 'error': str(exc) if isinstance(exc, ValueError) else 'The folder is unavailable.'}
         if name == 'inspect_repository':
             if self.inspection is None or self.inspection.workspace is not workspace:
                 raise ValueError('No live linked-folder permission for this turn.')

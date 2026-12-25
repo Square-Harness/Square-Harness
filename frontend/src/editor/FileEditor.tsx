@@ -7,13 +7,15 @@ import { hasFolder } from '../folder'
 
 let Editor: typeof import('./CodeMirrorEditor').default | undefined
 let Follow: typeof import('./Follow').default | undefined  // in the desktop app only
+let Conflicts: typeof import('./Conflicts').default | undefined  // the same
 
 /** Loads the editor's code, with the first text file opened and not with the page. The viewer waits for it before it shows
  * the file: a <Suspense> would hold the editor back for the 300 ms React keeps a placeholder on screen. */
 export async function loadEditor() {
   if (Editor) return
   const follow = hasFolder() ? import('./Follow').then((module) => { Follow = module.default }, () => { /* the editor does without */ }) : null
-  try { Editor = (await import('./CodeMirrorEditor')).default; await follow } catch { /* FileEditor says so; the next file tries again */ }
+  const conflicts = hasFolder() ? import('./Conflicts').then((module) => { Conflicts = module.default }, () => { /* the same */ }) : null
+  try { Editor = (await import('./CodeMirrorEditor')).default; await follow; await conflicts } catch { /* FileEditor says so; the next file tries again */ }
 }
 
 let Diff: typeof import('./DiffEditor').default | undefined
@@ -32,7 +34,8 @@ export const texPathOf = (file: string) => /\.tex$/i.test(file) && !file.startsW
 /** The editor of a text file (`file` tells one file from another of the same name; `id`, when
  * given, does it for a file whose path can change), once `loadEditor` is done. */
 export function FileEditor({ file, id = file, ...props }: EditorProps & { file: string; id?: string | number }) {
-  if (Editor) return <><Editor key={id} {...props} texPath={texPathOf(file)} />{Follow && props.handle && <Follow key={id + ' '} file={file} name={props.name} handle={props.handle} />}</>
+  if (Editor) return <><Editor key={id} {...props} texPath={texPathOf(file)} />{Follow && props.handle && <Follow key={id + ' '} file={file} name={props.name} handle={props.handle} />}
+    {Conflicts && props.handle && <Conflicts key={id + '  '} file={file} handle={props.handle} readOnly={!!props.readOnly} />}</>
   // The page is older than the server (Square was updated) or the server is stopped.
   return <>
     <ErrorNote>The editor could not be loaded, so this file is shown read-only. Reload the page to edit it.</ErrorNote>

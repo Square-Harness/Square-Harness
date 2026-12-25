@@ -87,6 +87,35 @@ enum Act {
         index: String,
         pushed: bool,
     },
+    /// One file in conflict, whole, as one side has it.
+    GitTake {
+        side: Side,
+        items: Vec<Item>,
+    },
+    /// Give up a merge. What the files hold goes to Git's stash first.
+    GitAbort {
+        index: String,
+    },
+    /// Only what is known of the server changes.
+    GitFetch {},
+    /// Fetch, then move the branch forward if it has nothing of its own. `head`: the commit that was shown.
+    GitPull {
+        head: String,
+    },
+    /// This commit, to this name, at these addresses, as the question showed them. Never by force.
+    GitPush {
+        remote: String,
+        to: String,
+        addresses: Vec<String>,
+        head: String,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Side {
+    Ours,
+    Theirs,
 }
 
 #[derive(Deserialize)]
@@ -118,10 +147,12 @@ struct Ticket {
 #[derive(Default)]
 struct Progress {
     repository: Option<PathBuf>,
-    /// `Some(true)` for what can last as long as a hook: a commit, another branch. Another write waits for `Some(false)`.
+    /// `Some(true)` for what can last as long as a hook: a commit, another branch, a server. Another write waits for `Some(false)`.
     writing: Option<bool>,
     since: u128,
     output: Tail,
+    /// What `output` must not show (`Work::secrets`).
+    secrets: Vec<String>,
     answer: Option<Result<Value, String>>,
 }
 
@@ -232,9 +263,10 @@ struct Entry {
     item: String,
     path: String,
     index: Option<(String, String)>,
+    /// In the last commit. For a file in conflict, the other side.
     head: Option<(String, String)>,
     file: Option<Version>,
-    /// To discard: the runtime writes this one, a text that it can give back (square_git_write.py).
+    /// To discard or to take one side: the runtime writes this one, a text that it can give back (square_git_write.py).
     #[serde(default)]
     text: bool,
     /// One change to stage or unstage: the whole text it gives (base64). What it leaves alone is compared here.
@@ -251,6 +283,8 @@ enum Reading {
     },
     Branches {},
     LastCommit {},
+    /// Where a push of this branch would go, and with what.
+    Server {},
     /// An object of Git as it is kept, or as Git would write it at `path` in the folder.
     Blob {
         oid: String,
@@ -268,7 +302,7 @@ struct Seen {
     entries: Vec<Entry>,
     /// How much of what a hook prints is kept, from its end.
     limit: usize,
-    /// To change branch: the files with text that is not saved, from the linked folder.
+    /// To change branch, abandon a merge or pull: the files with text that is not saved, from the linked folder.
     #[serde(default)]
     drafts: Vec<String>,
 }
@@ -467,8 +501,9 @@ impl Place {
 
 /// The scope, the name and the value of each, then its bytes as they are.
 type Settings = Vec<(String, String, String, Vec<u8>)>;
-/// A path in conflict: the entry of the user's side, if it has one, and how long the names of objects are here.
-type Conflicts = HashMap<Vec<u8>, (Option<(String, String)>, usize)>;
+/// A path in conflict: the entry of the user's side, if it has one, how long the names of objects are here, and the entry
+/// of the other side.
+type Conflicts = HashMap<Vec<u8>, (Option<(String, String)>, usize, Option<(String, String)>)>;
 type Index = BTreeMap<Vec<u8>, (String, String)>;
 
 struct Output {
@@ -755,9 +790,11 @@ impl<'a> Work<'a> {
             if stage == "0" {
                 entries.insert(path, (mode.into(), oid.into()));
             } else {
-                let kept = conflicts.entry(path).or_insert((None, oid.len()));
-                if stage == "2" {
-                    kept.0 = Some((mode.into(), oid.into()));
+                let kept = conflicts.entry(path).or_insert((None, oid.len(), None));
+                match stage {
+                    "2" => kept.0 = Some((mode.into(), oid.into())),
+                    "3" => kept.2 = Some((mode.into(), oid.into())),
+                    _ => (),
                 }
             }
         }
@@ -971,7 +1008,7 @@ impl<'a> Work<'a> {
         for entry in entries {
             let name = entry.path.as_bytes();
             let conflict = conflicts.get(name);
-            let now = conflict.map_or(before.get(name), |(ours, _)| ours.as_ref());
+            let now = conflict.map_or(before.get(name), |(ours, ..)| ours.as_ref());
             let (code, note) = if conflict.is_some() && shown.is_some() {
                 ("conflict", "Resolve this conflict first.")
             } else if now != entry.index.as_ref() || self.version(&entry.path) != entry.file {
@@ -1028,7 +1065,7 @@ impl<'a> Work<'a> {
         let mut text = lines(kept.clone().map(|e| (e, after.get(e.path.as_bytes()))));
         // A conflict resolved by leaving the file out, when the user's side had none.
         for entry in kept.clone().filter(|e| e.index.is_none() && e.file.is_none()) {
-            if let Some((_, width)) = conflicts.get(entry.path.as_bytes()) {
+            if let Some((_, width, _)) = conflicts.get(entry.path.as_bytes()) {
                 text.extend(format!("0 {}\t{}\0", "0".repeat(*width), entry.path).bytes());
             }
         }
@@ -1163,8 +1200,10 @@ impl<'a> Work<'a> {
         });
         // From here the repository alone says what happened. A stop must not stop these readings.
         let stopped = self.job.cancel.swap(false, Ordering::AcqRel);
-        answer.output.join(&self.job.progress.lock().unwrap().output);
-        Ok(Ended { well: matches!(result, Ok(0)), stopped, failed: last_failure(&trace) })
+        // Taken: another Git can follow in the same operation.
+        let printed = std::mem::replace(&mut self.job.progress.lock().unwrap().output, Tail::new(self.limit));
+        answer.output.join(&printed);
+        Ok(Ended { well: matches!(result, Ok(0)), code: result.ok(), stopped, failed: last_failure(&trace) })
     }
 
     /// `amend`: replace the last commit. Then whether the user was told that a server has it.
@@ -1174,7 +1213,7 @@ impl<'a> Work<'a> {
         }
         let operation = self.place.operation();
         if operation == Some("rebase") {
-            return Err(refusal("failed", "A rebase is under way. Continue it in a terminal."));
+            return Err(refusal("failed", REBASE));
         }
         if amend.is_some() && operation.is_some() {
             return Err(refusal("failed", UNDER_WAY));
@@ -1234,7 +1273,7 @@ impl<'a> Work<'a> {
             .write_all(message.as_bytes())
             .and_then(|_| input.rewind())
             .map_err(|e| format!("Cannot prepare Git: {e}"))?;
-        let Ended { well: succeeded, stopped, failed: last } = self.long(command, input.into(), answer)?;
+        let Ended { well: succeeded, stopped, failed: last, .. } = self.long(command, input.into(), answer)?;
         let made = self.since(before.as_deref());
         let ours = made.as_ref().ok().and_then(|made| {
             made.iter().find_map(|oid| {
@@ -1266,7 +1305,7 @@ impl<'a> Work<'a> {
         let signs = || {
             let settings = self.settings().unwrap_or_default();
             let sign = settings.iter().rev().find(|(_, key, ..)| key == "commit.gpgsign");
-            sign.is_some_and(|(_, _, v, _)| !matches!(v.to_lowercase().as_str(), "false" | "no" | "off" | "0" | ""))
+            sign.is_some_and(|(_, _, v, _)| !is_off(v))
         };
         let (code, note) = if stopped {
             ("stopped", format!("The commit was stopped. Nothing was committed.{moved}"))
@@ -1349,6 +1388,31 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
+    /// Which of these paths, or of all, are not the same in two commits.
+    fn differ(&self, from: &str, to: &str, paths: &[&str]) -> Result<Vec<u8>, String> {
+        self.read(&[&["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to, "--"][..], paths].concat())?.ok()
+    }
+
+    /// Refuse to change on the disk a file whose text is being typed.
+    fn unsaved(&self, from: &str, to: &str, drafts: &[String], why: &str) -> Result<(), Refusal> {
+        for item in drafts {
+            let path = self.at(item).ok_or_else(|| refusal("denied", OUTSIDE))?;
+            if !self.differ(from, to, &[path.as_str()])?.is_empty() {
+                let note = format!("This file has text that is not saved, and {why}. Save it, or undo it, first.");
+                return Err(Refusal { path: Some(item.clone()), ..refusal("draft", note) });
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether another commit brings hooks of its own. The user was not asked about those.
+    fn foreign_hooks(&self, from: &str, to: &str) -> Result<bool, String> {
+        let set = self.settings()?.iter().any(|(_, key, ..)| key == "core.hookspath");
+        let hooks = self.hooks(set)?;
+        let inside = hooks.strip_prefix(&self.place.top.path).ok().and_then(Path::to_str).filter(|path| !path.is_empty());
+        Ok(inside.map(|path| self.differ(from, to, &[path])).transpose()?.is_some_and(|found| !found.is_empty()))
+    }
+
     /// Go to another branch as `git switch` does, never by force: Git refuses when a change that is not committed would be
     /// lost, or an ignored file written over.
     fn switch(&self, branch: &str, drafts: &[String], answer: &mut Answer) -> Result<(), Refusal> {
@@ -1370,23 +1434,8 @@ impl<'a> Work<'a> {
             if from.is_none() && line(&self.read(&["for-each-ref", "--count=1", &contains])?.ok()?).is_empty() {
                 return Err(refusal("alone", "The commit you are on belongs to no branch, and it would be hard to find again. Create a branch here first."));
             }
-            let differ = |paths: &[&str]| -> Result<Vec<u8>, String> {
-                self.read(&[&["diff-tree", "-r", "-z", "--name-only", "--no-renames", head, &there, "--"][..], paths].concat())?.ok()
-            };
-            for item in drafts {
-                let path = self.at(item).ok_or_else(|| refusal("denied", OUTSIDE))?;
-                if !differ(&[path.as_str()])?.is_empty() {
-                    let note = "This file has text that is not saved, and it is not the same on the other branch. Save it, or undo it, first.";
-                    return Err(Refusal { path: Some(item.clone()), ..refusal("draft", note) });
-                }
-            }
-            // The other branch can bring hooks of its own. The user was not asked about those.
-            let set = self.settings()?.iter().any(|(_, key, ..)| key == "core.hookspath");
-            if let Some(inside) = self.hooks(set)?.strip_prefix(&self.place.top.path).ok().and_then(Path::to_str) {
-                if !inside.is_empty() && !differ(&[inside])?.is_empty() {
-                    settings.push("core.hooksPath=/dev/null");
-                }
-            }
+            self.unsaved(head, &there, drafts, "it is not the same on the other branch")?;
+            settings.extend(self.foreign_hooks(head, &there)?.then_some("core.hooksPath=/dev/null"));
         }
         let quiet = ["-q", "--no-progress", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules"];
         let args = [&["switch"][..], &quiet, &[branch]].concat();
@@ -1482,7 +1531,498 @@ impl<'a> Work<'a> {
         answer.undone = json!({"oid":oid, "subject":last["subject"], "message":last["message"]});
         Ok(())
     }
+
+    /// Resolve one file in conflict with a whole side of it. What the file holds goes to the trash first, unless that side
+    /// is what it holds, or the runtime writes the file itself (`text`).
+    fn take(&self, side: Side, entry: Option<&Entry>, answer: &mut Answer) -> Result<(), Refusal> {
+        let entry = entry.ok_or_else(|| refusal("changed", CHANGED))?;
+        if self.place.locked().is_some() {
+            return Err(refusal("locked", LOCKED));
+        }
+        if self.place.operation() == Some("rebase") {
+            return Err(refusal("denied", REBASE));
+        }
+        if self.at(&entry.item).as_ref() != Some(&entry.path) || entry.item.starts_with("../") {
+            return Err(refusal("denied", OUTSIDE));
+        }
+        let (_, _, conflicts) = self.index(None)?;
+        let known = conflicts.get(entry.path.as_bytes()).filter(|(ours, _, theirs)| *ours == entry.index && *theirs == entry.head);
+        let Some((ours, width, theirs)) = known.filter(|_| self.version(&entry.path) == entry.file) else {
+            return Err(refusal("changed", CHANGED));
+        };
+        let chosen = if side == Side::Ours { ours } else { theirs };
+        if chosen.as_ref().is_some_and(|(mode, _)| mode == "160000") {
+            return Err(refusal("denied", "This is a submodule. Use Git in a terminal to choose its version."));
+        }
+        let stage = if side == Side::Ours { "--stage=2" } else { "--stage=3" };
+        let restore = |options: &[&str]| -> Result<(), String> {
+            let args = [&["checkout-index", stage][..], options, &["--", entry.path.as_str()][..]].concat();
+            self.run(self.command(&[], &args), None, None)?.ok().map(drop)
+        };
+        let on_disk = self.place.top.path.join(&entry.path);
+        let mut same = chosen.is_none() && entry.file.is_none();
+        if chosen.is_some() && !entry.text {
+            // Written elsewhere first: a filter that fails, or a full disk, leaves everything as it is.
+            let trial = private_folder()?;
+            restore(&[&format!("--prefix={}/", trial.path().display())])?;
+            let made = trial.path().join(&entry.path);
+            if made.symlink_metadata().is_err() {
+                return Err(refusal("failed", "Git could not give this version. Nothing was done to the file."));
+            }
+            same = entry.file.is_some() && holds_the_same(&made, &on_disk);
+        }
+        if !entry.text && !same {
+            let folder = self.folder.open()?;
+            if let Some(Version { identity, modified, size, .. }) = &entry.file {
+                if self.version(&entry.path) != entry.file {
+                    return Err(refusal("changed", CHANGED));
+                }
+                let facts = trash::Facts::file(*identity, *modified, *size);
+                trash::carry(&self.folder.path, &folder, &entry.item, &facts, trash::system)?;
+                answer.trashed.push(entry.item.clone());
+            }
+            if chosen.is_some() {
+                restore(&[]).map_err(|e| match entry.file {
+                    Some(_) => format!("Your version is in the Trash, but Git could not write the other one: {e}"),
+                    None => e,
+                })?;
+            }
+        }
+        self.write(match chosen {
+            Some((mode, oid)) => format!("{mode} {oid}\t{}\0", entry.path),
+            None => format!("0 {}\t{}\0", "0".repeat(*width), entry.path),
+        }.as_bytes())?;
+        if !entry.text {
+            let _ = self.run(self.command(&[], &["update-index", "-q", "--refresh"]), None, None);
+            answer.done.push(entry.item.clone());
+        }
+        Ok(())
+    }
+
+    /// Names that Git lists, each ended by a NUL.
+    fn names(&self, args: &[&str]) -> Result<HashSet<Vec<u8>>, String> {
+        let found = self.read(args)?.ok()?;
+        Ok(found.split(|b| *b == 0).filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect())
+    }
+
+    /// Give up a merge, as `git merge --abort` does. That takes away all that was resolved: a copy of every file it can
+    /// change goes to Git's own stash before, or nothing is done.
+    fn abort(&self, shown: &str, drafts: &[String], answer: &mut Answer) -> Result<(), Refusal> {
+        if self.place.operation() != Some("merge") {
+            return Err(refusal("failed", "No merge is under way."));
+        }
+        if self.place.locked().is_some() {
+            return Err(refusal("locked", LOCKED));
+        }
+        let (raw, index, conflicts) = self.index(None)?;
+        if self.digest(&raw)? != shown {
+            return Err(refusal("changed", "The merge changed since it was shown. Nothing was done."));
+        }
+        let head = self.head()?.ok_or_else(|| refusal("failed", NO_COMMIT))?;
+        let mut touched = self.names(&["diff-index", "--cached", "--name-only", "--no-renames", "-z", &head, "--"])?;
+        touched.extend(conflicts.keys().cloned());
+        for item in drafts {
+            let path = self.at(item).ok_or_else(|| refusal("denied", OUTSIDE))?;
+            if touched.contains(path.as_bytes()) {
+                let note = "This file has text that is not saved, and the merge changed it. Save it, or undo it, first.";
+                return Err(Refusal { path: Some(item.clone()), ..refusal("draft", note) });
+            }
+        }
+        let dirty = self.names(&["diff-files", "--name-only", "--ignore-submodules=dirty", "-z", "--"])?;
+        let there = |name: &[u8]| self.place.top.path.join(OsStr::from_bytes(name)).symlink_metadata().is_ok_and(|i| !i.is_dir());
+        // A file the merge took away, and that is there again, is not in the index.
+        let work: Vec<_> = touched.iter().filter(|name| dirty.contains(*name) || !index.contains_key(*name) && there(name)).collect();
+        let versions = || work.iter().map(|name| std::str::from_utf8(name).ok().and_then(|path| self.version(path))).collect::<Vec<_>>();
+        let before = versions();
+        let private = private_folder()?;
+        let copy = private.path().join("index");
+        fs::copy(self.place.git.join("index"), &copy).map_err(|e| format!("The index could not be read: {e}"))?;
+        let add = |index: Option<&Path>, names: &[&Vec<u8>]| -> Result<(), String> {
+            let args = ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"];
+            let mut command = self.command(&["core.hooksPath=/dev/null", "core.splitIndex=false"], &args);
+            if let Some(index) = index {
+                command.env("GIT_INDEX_FILE", index);
+            }
+            let input: Vec<u8> = names.iter().flat_map(|name| [name.as_slice(), b"\0"].concat()).collect();
+            self.run(command, Some(&input), None)?.ok().map(drop)
+        };
+        let unkept = |why: String| refusal(if why == STOPPED { "stopped" } else { "failed" }, format!("Square could not keep a copy of your files, so the merge was not abandoned. {why}"));
+        add(Some(&copy), &work).map_err(unkept)?;
+        let mut command = self.command(&[], &["write-tree"]);
+        command.env("GIT_INDEX_FILE", &copy);
+        let tree = line(&self.run(command, None, None)?.ok().map_err(unkept)?);
+        if versions() != before {
+            return Err(refusal("changed", "A file changed at the same time. Nothing was done."));
+        }
+        let mut kept = None;
+        if self.commit_at(&head)?.0 != tree {
+            let merged = self.message()?.unwrap_or_default();
+            let name = format!("Merge abandoned: {}", subject(merged.as_bytes()));
+            // As `git stash` makes its own, with the name it signs them with when it knows no other.
+            let make = |parents: &[&str]| -> Result<String, String> {
+                let mut args = vec!["commit-tree", tree.as_str(), "--no-gpg-sign"];
+                parents.iter().for_each(|parent| args.extend(["-p", parent]));
+                let made = self.run(self.command(&["user.name=git", "user.email=git@stash"], &args), Some(name.as_bytes()), None)?;
+                Ok(line(&made.ok()?))
+            };
+            let staged = make(&[&head]).map_err(unkept)?;
+            let whole = make(&[&head, &staged]).map_err(unkept)?;
+            self.run(self.command(&["user.name=git", "user.email=git@stash"], &["stash", "store", "-q", "-m", &name, &whole]), None, None)?.ok().map_err(unkept)?;
+            kept = Some(name);
+        }
+        let copied = || if kept.is_some() { " A copy of your files is in Git’s stash." } else { "" };
+        // Git refuses to take away what is neither staged nor committed. All of it is kept now.
+        let loose: Vec<_> = work.iter().filter(|name| !conflicts.contains_key(**name)).copied().collect();
+        add(None, &loose).map_err(|e| refusal("failed", format!("The merge was not abandoned.{} {e}", copied())))?;
+        let ended = self.long(self.command(&["submodule.recurse=false"], &["merge", "--abort"]), Stdio::null(), answer)?;
+        if self.place.operation().is_some() {
+            return Err(if ended.stopped {
+                refusal("stopped", format!("This was stopped, and the merge is still under way.{}", copied()))
+            } else {
+                refusal("kept", format!("Git did not abandon this merge.{}", copied()))
+            });
+        }
+        answer.abandoned = json!({"kept":kept});
+        Ok(())
+    }
+
+    /// Parts of the addresses in the settings that identify the user to a server: a password, a token.
+    fn secrets(&self) -> Result<Vec<String>, String> {
+        let mut found = Vec::new();
+        for (_, key, value, _) in self.settings()? {
+            let named = key.strip_prefix("url.").and_then(|key| key.rsplit_once('.')).map(|(address, _)| address);
+            let given = (key.ends_with("url") || key.ends_with(".insteadof") || key.ends_with(".pushinsteadof")).then_some(value.as_str());
+            for address in named.into_iter().chain(given) {
+                let Some((scheme, rest)) = address.split_once("://") else {
+                    continue;
+                };
+                let (user, place) = split_user(rest);
+                let password = user.and_then(|user| user.split_once(':')).map(|(_, password)| password);
+                found.extend(password.map(str::to_owned));
+                found.extend(user.filter(|_| scheme.starts_with("http")).map(str::to_owned));
+                found.extend(place.split_once('?').map(|(_, asked)| asked.to_owned()));
+            }
+        }
+        found.retain(|secret| !secret.is_empty());
+        found.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        found.dedup();
+        Ok(found)
+    }
+
+    /// The server a branch works with: the one its settings name, or the only one, or `origin`, as Git chooses it.
+    fn remote(&self, named: Option<&str>) -> Result<String, Refusal> {
+        let raw = self.read(&["remote"])?.ok()?;
+        let known = String::from_utf8_lossy(&raw).lines().map(str::to_owned).collect::<Vec<_>>();
+        let has = |name: &str| known.iter().any(|one| one == name);
+        match named {
+            Some(name) if has(name) => Ok(name.to_owned()),
+            Some(".") => Err(refusal("server", "This branch follows another branch of this repository, not one of a server.")),
+            Some(_) => Err(refusal("server", "This branch names its server in a way that Square does not follow. Use Git in a terminal here.")),
+            None if known.is_empty() => Err(refusal("server", "This repository has no server yet. Add one in a terminal, with git remote add.")),
+            None if known.len() == 1 => Ok(known[0].clone()),
+            None if has("origin") => Ok("origin".into()),
+            None => Err(refusal("server", "This repository has several servers, and this branch names none. Choose one in a terminal, with git push -u.")),
+        }
+    }
+
+    /// Where a server's branch is kept here, by the settings of that server.
+    fn seen_at(settings: &Settings, remote: &str, branch: &str) -> Option<String> {
+        let key = format!("remote.{remote}.fetch");
+        settings.iter().filter(|(_, name, ..)| *name == key).find_map(|(_, _, value, _)| {
+            let (from, to) = value.trim_start_matches('+').split_once(':')?;
+            match (from.split_once('*'), to.split_once('*')) {
+                (Some((start, end)), Some((first, last))) => {
+                    let middle = branch.strip_prefix(start)?.strip_suffix(end)?;
+                    Some(format!("{first}{middle}{last}"))
+                }
+                (None, None) => (from == branch).then(|| to.to_owned()),
+                _ => None,
+            }
+        })
+    }
+
+    fn addresses(&self, remote: &str, push: bool) -> Result<Vec<String>, Refusal> {
+        let args = [&["remote", "get-url", "--all"][..], if push { &["--push"] } else { &[] }, &["--", remote]].concat();
+        let found = self.read(&args)?.ok()?;
+        String::from_utf8_lossy(&found).lines().map(|address| {
+            // `name::address`: a program of that name would speak to the server.
+            let own = address.split_once("::").is_some_and(|(name, _)| name.chars().all(|c| c.is_alphanumeric() || "-+._".contains(c)));
+            if own {
+                return Err(refusal("server", "This server needs a program of its own. Use Git in a terminal here."));
+            }
+            Ok(shown_address(address))
+        }).collect()
+    }
+
+    fn count(&self, args: &[&str]) -> Result<u64, String> {
+        let found = self.read(&[&["rev-list", "--count"][..], args, &["--"][..]].concat())?.ok()?;
+        line(&found).parse().map_err(|_| "Git gave an unknown count.".into())
+    }
+
+    fn at_ref(&self, name: &str) -> Result<Option<String>, String> {
+        let found = line(&self.read(&["show-ref", "--verify", "--hash", "--", name])?.stdout);
+        Ok(hexadecimal(&found).then_some(found))
+    }
+
+    /// Where a push of this branch goes, as last seen here. No server is asked.
+    fn server(&self) -> Result<Server, Refusal> {
+        let full = self.branch()?.ok_or_else(|| refusal("failed", "You are not on a branch. Create one here first."))?;
+        let head = self.head()?.ok_or_else(|| refusal("failed", NO_COMMIT))?;
+        let branch = full.strip_prefix("refs/heads/").unwrap_or(&full).to_owned();
+        let settings = self.settings()?;
+        let last = |name: &str| settings.iter().rev().find(|(_, key, ..)| key == name).map(|(_, _, value, _)| value.as_str());
+        let own = |what: &str| last(&format!("branch.{branch}.{what}"));
+        let (from, follows) = (own("remote"), own("merge"));
+        let remote = self.remote(own("pushremote").or(last("remote.pushdefault")).or(from))?;
+        let ruled = |what: &str| last(&format!("remote.{remote}.{what}"));
+        if ruled("push").is_some() || ruled("mirror").is_some_and(|value| !is_off(value)) {
+            return Err(refusal("server", "This server has its own rule for what is pushed to it. Push from a terminal here."));
+        }
+        let near = from == Some(remote.as_str());
+        let to = match follows {
+            Some(name) if near && matches!(last("push.default"), Some("upstream" | "tracking")) => name.to_owned(),
+            _ => full.clone(),
+        };
+        let kept = Self::seen_at(&settings, &remote, &to).map(|name| self.at_ref(&name)).transpose()?.flatten();
+        let (commits, behind) = match &kept {
+            Some(oid) => (self.count(&[&head, &format!("^{oid}")])?, self.count(&[oid, &format!("^{head}")])?),
+            None => (self.count(&[&head, "--not", &format!("--remotes={remote}")])?, 0),
+        };
+        Ok(Server {
+            addresses: self.addresses(&remote, true)?,
+            // Not when the user pulls from one server and pushes to another.
+            follow: from.is_none() || follows.is_none() || near && follows != Some(to.as_str()),
+            first: kept.is_none(),
+            remote, to, branch, head, commits, behind,
+        })
+    }
+
+    /// Why a server gave nothing. Git ends with 1 when the server answered and refused.
+    fn unanswered(ended: &Ended, refused: &str) -> Refusal {
+        match &ended.failed {
+            Some(Some(hook)) => refusal("hook", format!("The {hook} hook stopped this.")),
+            _ if ended.code == Some(1) => refusal("refused", refused),
+            _ => refusal("unreached", "Git could not reach this server, or the server did not let you in. Square never asks for a password: sign in once from a terminal, then try again."),
+        }
+    }
+
+    /// Ask a server what it has. No file changes, and no branch of the user's.
+    fn bring(&self, remote: &str, answer: &mut Answer) -> Result<(), Refusal> {
+        self.addresses(remote, false)?;
+        let settings = self.settings()?;
+        let key = format!("remote.{remote}.fetch");
+        // Anything but a full name outside refs/heads can name a branch of the user's.
+        let into_branches = |value: &str| {
+            let to = value.split_once(':').map_or("", |(_, to)| to.split('*').next().unwrap_or(to));
+            !to.is_empty() && (!to.starts_with("refs/") || to.starts_with("refs/heads") || "refs/heads/".starts_with(to))
+        };
+        if settings.iter().any(|(_, name, value, _)| *name == key && into_branches(value)) {
+            return Err(refusal("server", "This server is set to write over your own branches. Use Git in a terminal here."));
+        }
+        let args = ["fetch", "-q", "--no-progress", "--no-recurse-submodules", "--no-auto-gc", "--", remote];
+        let ended = self.long(self.command(&[], &args), Stdio::null(), answer)?;
+        if ended.stopped {
+            return Err(refusal("stopped", "This was stopped. Your files and your branch are as they were."));
+        }
+        if !ended.well {
+            return Err(Self::unanswered(&ended, "Git did not take all that this server has. Your files and your branch are as they were."));
+        }
+        Ok(())
+    }
+
+    fn followed(&self) -> Result<(String, Option<String>), Refusal> {
+        let full = self.branch()?;
+        let settings = self.settings()?;
+        let own = |what: &str| {
+            let name = full.as_deref()?.strip_prefix("refs/heads/")?;
+            let key = format!("branch.{name}.{what}");
+            settings.iter().rev().find(|(_, one, ..)| *one == key).map(|(_, _, value, _)| value.as_str())
+        };
+        let remote = self.remote(own("remote"))?;
+        let kept = own("remote").and(own("merge")).and_then(|name| Self::seen_at(&settings, &remote, name));
+        Ok((remote, kept))
+    }
+
+    fn fetch(&self, answer: &mut Answer) -> Result<(), Refusal> {
+        let (remote, _) = self.followed()?;
+        self.bring(&remote, answer)?;
+        answer.server = json!({"did":"fetch", "remote":remote});
+        Ok(())
+    }
+
+    /// Fetch, then move this branch forward to what its server has, only when it has no commit of its own beside it.
+    /// Git refuses when a file that is not committed is in the way, and nothing here forces it.
+    fn pull(&self, shown: &str, drafts: &[String], answer: &mut Answer) -> Result<(), Refusal> {
+        self.still()?;
+        let branch = self.branch()?.ok_or_else(|| refusal("failed", "You are not on a branch. Create one here first."))?;
+        let moved = || refusal("changed", "Your branch is no longer where it was shown. Your files were not changed.");
+        if self.head()?.as_deref() != Some(shown) {
+            return Err(moved());
+        }
+        let (remote, kept) = self.followed()?;
+        let kept = kept.ok_or_else(|| refusal("server", "This branch follows no branch of a server, so there is nothing to pull."))?;
+        self.bring(&remote, answer)?;
+        // The server took time.
+        self.still()?;
+        if self.head()?.as_deref() != Some(shown) || self.branch()?.as_ref() != Some(&branch) {
+            return Err(moved());
+        }
+        if self.trusted()? != Some(true) {
+            return Err(refusal("denied", TURN_ON));
+        }
+        let there = self.at_ref(&kept)?.ok_or_else(|| refusal("server", "The server no longer has the branch that yours follows."))?;
+        let name = kept.strip_prefix("refs/remotes/").unwrap_or(&kept).to_owned();
+        let (new, own) = (self.count(&[&there, &format!("^{shown}")])?, self.count(&[shown, &format!("^{there}")])?);
+        if new > 0 && own > 0 {
+            return Err(refusal("diverged", format!("Your branch and {name} each have commits that the other does not: {own} here, {new} there. Square only moves a branch forward, so nothing of yours was changed. Join them in a terminal, with git merge or git rebase.")));
+        }
+        let mut settings = vec!["submodule.recurse=false"];
+        if new > 0 {
+            self.unsaved(shown, &there, drafts, "the server has another version of it")?;
+            settings.extend(self.foreign_hooks(shown, &there)?.then_some("core.hooksPath=/dev/null"));
+            let args = ["merge", "-q", "--ff-only", "--commit", "--no-squash", "--no-autostash", "--no-overwrite-ignore", "--no-progress", &there];
+            let ended = self.long(self.command(&settings, &args), Stdio::null(), answer)?;
+            if self.head()?.as_deref() != Some(&there) {
+                return Err(if ended.stopped {
+                    refusal("stopped", "This was stopped, and your branch is the same. Some files may already be new: look at the list.")
+                } else if self.place.locked().is_some() {
+                    refusal("locked", LOCKED)
+                } else {
+                    refusal("kept", "Git did not move your branch: a file that is not committed is in the way. Your files are as they were.")
+                });
+            }
+        }
+        let note = (settings.len() > 1).then_some("This brought other hooks, which did not run.");
+        answer.server = json!({"did":"pull", "remote":remote, "name":name, "commits":new, "note":note});
+        Ok(())
+    }
+
+    /// Send the commit that was shown where the question said. Without a force a server refuses to lose anything.
+    fn push(&self, remote: &str, to: &str, addresses: &[String], head: &str, answer: &mut Answer) -> Result<(), Refusal> {
+        let now = self.server()?;
+        if now.remote != remote || now.to != to || now.addresses != addresses || now.head != head {
+            return Err(refusal("changed", "What would be sent, or where, is no longer what was shown. Nothing was sent."));
+        }
+        if now.behind > 0 {
+            return Err(refusal("behind", format!("{remote} has {} that your branch does not have. Pull first. Square never pushes by force.", if now.behind == 1 { "a commit".into() } else { format!("{} commits", now.behind) })));
+        }
+        if !now.first && now.commits == 0 {
+            return Err(refusal("failed", "The server already has all of this branch."));
+        }
+        let what = format!("{head}:{to}");
+        let args = ["push", "-q", "--no-progress", "--no-follow-tags", "--no-recurse-submodules", "--", remote, &what];
+        let ended = self.long(self.command(&[], &args), Stdio::null(), answer)?;
+        if !ended.well {
+            if ended.stopped {
+                return Err(refusal("stopped", "This was stopped. The server may have received it all the same: fetch to know."));
+            }
+            return Err(Self::unanswered(&ended, "The server refused this push. It may have commits that you do not have, or not allow this. Nothing was forced. Fetch, then look again."));
+        }
+        let mut note = None;
+        if now.follow {
+            for (key, value) in [("remote", remote), ("merge", to)] {
+                let key = format!("branch.{}.{key}", now.branch);
+                if self.run(self.command(&[], &["config", "--local", &key, value]), None, None).map_or(true, |done| done.code != 0) {
+                    note = Some("It was sent, but Git could not note that your branch follows it.");
+                }
+            }
+        }
+        let name = to.strip_prefix("refs/heads/").unwrap_or(to);
+        answer.server = json!({"did":"push", "remote":remote, "name":name, "commits":now.commits, "first":now.first, "note":note});
+        Ok(())
+    }
 }
+
+/// What the question of a push shows.
+struct Server {
+    remote: String,
+    /// The full name of the branch there.
+    to: String,
+    addresses: Vec<String>,
+    branch: String,
+    head: String,
+    commits: u64,
+    behind: u64,
+    /// This branch was never seen on that server.
+    first: bool,
+    /// The user's branch follows it afterwards.
+    follow: bool,
+}
+
+impl Server {
+    fn view(self) -> Value {
+        let name = self.to.strip_prefix("refs/heads/").unwrap_or(&self.to);
+        json!({"remote":self.remote, "to":self.to, "name":name, "addresses":self.addresses, "branch":self.branch, "head":self.head,
+            "commits":self.commits, "behind":self.behind, "first":self.first, "follow":self.follow})
+    }
+}
+
+/// How Git writes a setting that is off.
+fn is_off(value: &str) -> bool {
+    matches!(value.to_lowercase().as_str(), "false" | "no" | "off" | "0" | "")
+}
+
+/// What comes before the host in an address, after its `://`, and the rest. A password can hold a `/` that was not escaped:
+/// then what looks like the host has a port that is no number.
+fn split_user(rest: &str) -> (Option<&str>, &str) {
+    let end = rest.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(rest.len());
+    let odd = !rest[..end].contains('@') && rest[..end].rsplit_once(':').is_some_and(|(_, port)| !port.bytes().all(|b| b.is_ascii_digit()) && !port.ends_with(']'));
+    match if odd { rest.rfind('@') } else { rest[..end].rfind('@') } {
+        Some(at) => (Some(&rest[..at]), &rest[at + 1..]),
+        None => (None, rest),
+    }
+}
+
+/// An address without the name, the password or the token that it can hold.
+fn shown_address(address: &str) -> String {
+    let Some((scheme, rest)) = address.split_once("://") else {
+        // `user@host:path`, or a folder of this computer.
+        let colon = address.find(':').filter(|colon| !address[..*colon].contains('/'));
+        return match colon.and_then(|colon| address[..colon].rfind('@')) {
+            Some(at) => address[at + 1..].to_owned(),
+            None => address.to_owned(),
+        };
+    };
+    let place = split_user(rest).1;
+    format!("{scheme}://{}", place.split(['?', '#']).next().unwrap_or_default())
+}
+
+/// What programs print, without what identifies the user in an address.
+fn hide(text: &str, secrets: &[String]) -> String {
+    let mut text = text.to_owned();
+    for secret in secrets {
+        text = text.replace(secret.as_str(), "•••");
+    }
+    let mut parts = text.split("://");
+    let mut shown = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end = part.find(|c: char| matches!(c, '/' | '\'' | '"') || c.is_whitespace()).unwrap_or(part.len());
+        shown.push_str("://");
+        shown.push_str(&part[part[..end].rfind('@').map_or(0, |at| at + 1)..]);
+    }
+    shown
+}
+
+fn private_folder() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new().prefix("square-git-").tempdir().map_err(|e| format!("Cannot prepare Git: {e}"))
+}
+
+/// Two links to the same place, or two files with the same bytes and the same right to run.
+fn holds_the_same(one: &Path, other: &Path) -> bool {
+    let read = |path: &Path| -> std::io::Result<(bool, u32, Vec<u8>)> {
+        let info = path.symlink_metadata()?;
+        if info.is_symlink() {
+            return Ok((true, 0, fs::read_link(path)?.as_os_str().as_bytes().to_vec()));
+        }
+        if !info.is_file() {
+            return Err(ErrorKind::Unsupported.into());
+        }
+        Ok((false, info.mode() & 0o100, fs::read(path)?))
+    };
+    matches!((read(one), read(other)), (Ok(one), Ok(other)) if one == other)
+}
+
+const REBASE: &str = "A rebase is under way. Continue it in a terminal.";
 
 const NO_COMMIT: &str = "There is no commit yet.";
 const UNDER_WAY: &str = "A merge or another operation is under way. Finish it first.";
@@ -1490,6 +2030,7 @@ const UNDER_WAY: &str = "A merge or another operation is under way. Finish it fi
 /// How a long Git ended.
 struct Ended {
     well: bool,
+    code: Option<i32>,
     stopped: bool,
     /// The last program that it started and that failed, with the name of the hook if it was one.
     failed: Option<Option<String>>,
@@ -1540,6 +2081,12 @@ struct Answer {
     branch: Value,
     /// The commit that was taken off the branch.
     undone: Value,
+    /// A merge that was given up, and the name in Git's stash of what the files held.
+    abandoned: Value,
+    /// What a fetch, a pull or a push did with a server.
+    server: Value,
+    /// Parts of the addresses in the settings that nothing may show.
+    secrets: Vec<String>,
 }
 
 impl Answer {
@@ -1548,9 +2095,10 @@ impl Answer {
     }
 
     fn view(self) -> Value {
-        let refused: Vec<_> = self.refused.iter().map(|r| json!({"path":r.path, "code":r.code, "note":r.note})).collect();
-        let output = self.output.text();
+        let refused: Vec<_> = self.refused.iter().map(|r| json!({"path":r.path, "code":r.code, "note":hide(&r.note, &self.secrets)})).collect();
+        let output = hide(&self.output.text(), &self.secrets);
         json!({"done":self.done, "trashed":self.trashed, "refused":refused, "commit":self.commit, "branch":self.branch, "undone":self.undone,
+            "abandoned":self.abandoned, "server":self.server,
             "output":(!output.trim().is_empty()).then_some(output), "cut":self.output.cut})
     }
 }
@@ -1653,7 +2201,7 @@ impl Commands {
             }
             let seen: Seen = serde_json::from_value(submission).map_err(|_| "Invalid Git request.")?;
             let items = match &ticket.act {
-                Act::GitStage { items } | Act::GitUnstage { items } | Act::GitDiscard { items } | Act::GitCommit { all: Some(items), .. } => &items[..],
+                Act::GitStage { items } | Act::GitUnstage { items } | Act::GitDiscard { items } | Act::GitTake { items, .. } | Act::GitCommit { all: Some(items), .. } => &items[..],
                 _ => &[],
             };
             // One change goes alone, and with its text or for the runtime to write.
@@ -1663,6 +2211,9 @@ impl Commands {
             if part && (whole || discards && seen.entries.iter().any(|e| !e.text))
                 || seen.entries.iter().any(|e| e.content.is_some() && (!part || discards))
             {
+                return Err("Invalid Git request.".into());
+            }
+            if matches!(ticket.act, Act::GitTake { .. }) && (part || items.len() != 1 || seen.entries.len() > 1) {
                 return Err("Invalid Git request.".into());
             }
             // The runtime tells what it saw of the files that were clicked, and of no other.
@@ -1783,7 +2334,7 @@ impl Commands {
         let running = others.iter().find_map(|other| {
             let other = other.progress.lock().unwrap();
             (other.writing == Some(true))
-                .then(|| json!({"since":other.since as u64, "output":other.output.text()}))
+                .then(|| json!({"since":other.since as u64, "output":hide(&other.output.text(), &other.secrets)}))
         });
         let rebased = ["rebase-merge", "rebase-apply"]
             .iter()
@@ -1855,6 +2406,10 @@ impl Commands {
             Task::Read(what) => {
                 return match (trusted, what) {
                     (Some(true), Reading::Branches {}) => work.branches(),
+                    (Some(true), Reading::Server {}) => match work.server() {
+                        Ok(server) => Ok(server.view()),
+                        Err(why) => Err(why.note),
+                    },
                     (Some(true), _) => work.last_commit(),
                     _ => Err(TURN_ON.into()),
                 }
@@ -1864,7 +2419,10 @@ impl Commands {
         let result = if trusted != Some(true) {
             Err(refusal("denied", TURN_ON))
         } else {
-            let long = matches!(act, Act::GitCommit { .. } | Act::GitAmend { .. } | Act::GitSwitch { .. } | Act::GitBranch { .. });
+            let long = matches!(act, Act::GitCommit { .. } | Act::GitAmend { .. } | Act::GitSwitch { .. } | Act::GitBranch { .. }
+                | Act::GitAbort { .. } | Act::GitFetch {} | Act::GitPull { .. } | Act::GitPush { .. });
+            answer.secrets = work.secrets()?;
+            job.progress.lock().unwrap().secrets.clone_from(&answer.secrets);
             let turn = self.git_turn(job, &repository, long).and_then(|_| match work.trusted()? {
                 // The wait took time: the programs that would run now may be others.
                 Some(true) => Ok(()),
@@ -1904,6 +2462,11 @@ impl Commands {
                 Act::GitUncommit { index, pushed } => work.uncommit(index, *pushed, &mut answer),
                 Act::GitSwitch { branch } => work.switch(branch, &seen.drafts, &mut answer),
                 Act::GitBranch { branch, head } => work.create(branch, head.as_deref(), &mut answer),
+                Act::GitTake { side, .. } => work.take(*side, seen.entries.first(), &mut answer),
+                Act::GitAbort { index } => work.abort(index, &seen.drafts, &mut answer),
+                Act::GitFetch {} => work.fetch(&mut answer),
+                Act::GitPull { head } => work.pull(head, &seen.drafts, &mut answer),
+                Act::GitPush { remote, to, addresses, head } => work.push(remote, to, addresses, head, &mut answer),
                 Act::GitTrust { .. } | Act::GitStop {} | Act::GitUndo { .. } => unreachable!("answered above"),
             })
         };

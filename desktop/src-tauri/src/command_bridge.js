@@ -86,7 +86,7 @@
         verb !== 'differ' && verb !== 'drafts' && verb !== 'stamp' && verb !== 'review_list' && verb !== 'review_read' &&
         verb !== 'tex_names' &&
         verb !== 'git_status' && verb !== 'git_diff' && verb !== 'graph' && verb !== 'commit' && verb !== 'branches' &&
-        verb !== 'last_commit' && verb !== 'discards' && verb !== 'discarded') {
+        verb !== 'last_commit' && verb !== 'server' && verb !== 'discards' && verb !== 'discarded') {
       throw Error('The page can only read the linked folder.')
     }
     const plain = value => value === undefined || typeof value === 'string'
@@ -250,10 +250,30 @@
   }
   const gitOf = (button, asked) => {
     try {
-      const { verb, folder, items, operations, index, all, programs, branch, head, pushed } = parse(asked)
+      const { verb, folder, items, operations, index, all, programs, branch, head, pushed, side, remote, to, addresses } = parse(asked)
       if (typeof folder !== 'string') return null
       const request = { __proto__:null, verb, folder }
-      if (verb === 'git_stop') return request
+      if (verb === 'git_stop' || verb === 'git_fetch') return request
+      if (verb === 'git_abort' || verb === 'git_pull') {
+        const shown = verb === 'git_abort' ? index : head
+        if (typeof shown !== 'string') return null
+        request[verb === 'git_abort' ? 'index' : 'head'] = shown
+        return request
+      }
+      if (verb === 'git_push') {  // what the question shows, all of it
+        if (typeof remote !== 'string' || typeof to !== 'string' || typeof head !== 'string') return null
+        request.remote = remote
+        request.to = to
+        request.head = head
+        request.addresses = gitNames(addresses)
+        return request.addresses?.length ? request : null
+      }
+      if (verb === 'git_take') {
+        if (side !== 'ours' && side !== 'theirs') return null
+        request.side = side
+        request.items = gitItems(items)
+        return request.items?.length === 1 && !request.items[0].change ? request : null
+      }
       if (verb === 'git_trust' || verb === 'git_switch') {
         const named = verb === 'git_trust' ? programs : branch
         if (typeof named !== 'string') return null

@@ -24,6 +24,10 @@ export interface GitRow {
   marks: boolean
   /** Its name is one that files with passwords and keys have. */
   secret: boolean
+  /** Its text on screen is not saved. */
+  draft?: boolean
+  /** In conflict: the sides that have this file. Null when neither can be taken whole here. */
+  sides?: { ours: boolean; theirs: boolean } | null
 }
 export interface GitRepo {
   branch: string | null; head: string | null; detached: boolean; upstream: string | null; ahead: number; behind: number
@@ -40,6 +44,8 @@ export interface GitStatus {
   repo: GitRepo | null; index: string
   /** `outside`: staged, but outside the linked folder. A commit takes them too. */
   staged: GitRow[]; changes: GitRow[]; conflicts: GitRow[]; outside: GitRow[]
+  /** The commit that the Assistant suggested last. `files`: null for a message alone. `stale`: why it can no longer be made. */
+  proposal?: null | { id: string; message: string; files: Pick<GitRow, 'path' | 'digest' | 'status'>[] | null; index: string; stale: string | null }
   problems: (string | { path?: string | null; note?: string | null })[]
 }
 export interface GitDiff { folder: string; path: string; side: GitSide; digest: string; before: string | null; after: string | null; note: string | null }
@@ -57,6 +63,11 @@ export type GitRequest = { verb: 'git_stop'; folder: string }
   | { verb: 'git_amend' | 'git_uncommit'; folder: string; index: string; pushed: boolean }
   | { verb: 'git_stage' | 'git_unstage' | 'git_discard'; folder: string; items: GitItem[] }
   | { verb: 'git_undo'; folder: string; operations: string[] }
+  | { verb: 'git_take'; folder: string; side: 'ours' | 'theirs'; items: GitItem[] }
+  | { verb: 'git_abort'; folder: string; index: string }
+  | { verb: 'git_fetch'; folder: string }
+  | { verb: 'git_pull'; folder: string; head: string }
+  | { verb: 'git_push'; folder: string; remote: string; to: string; addresses: string[]; head: string }
   | { verb: 'git_commit'; folder: string; index: string; all: GitItem[] | null }
 export type GitRefusal = { path: string | null; code: string; note: string }
 export interface GitReply {
@@ -69,14 +80,19 @@ export interface GitReply {
   /** The branch of now, once changed or created. */
   branch?: null | { name: string; created: boolean; note: string | null }
   undone?: null | { oid: string; subject: string; message: string }
+  /** A merge given up. `kept`: the name in Git's stash of the files as they were; null when nothing was to be kept. */
+  abandoned?: null | { kept: string | null }
+  server?: null | { did: 'fetch' | 'pull' | 'push'; remote: string; name?: string; commits?: number; first?: boolean; note?: string | null }
 }
+/** Where a push goes, as last seen here. `first`: never seen there. `follow`: the branch follows it afterwards. */
+export interface GitServer { remote: string; to: string; name: string; addresses: string[]; branch: string; head: string; commits: number; behind: number; first: boolean; follow: boolean }
 export interface GitBranch { name: string; oid: string; /** The other folder where it is open. */ elsewhere: string | null }
 /** `pushed`: the branches of a server that hold it, as last seen here. */
 export interface GitLast { oid: string; subject: string; message: string; parents: number; pushed: string[] }
 /** Texts of the reader that a discard replaced. `ready`: the file is still as the discard left it. */
 export interface GitDiscards { discards: { operation: string; path: string; created: number; ready: boolean }[]; unreadable: number }
 /** What the last action has to say. `lost`: no answer came, so only the repository can tell. */
-export type GitOutcome = { verb: GitRequest['verb']; lost?: string } & Partial<Pick<GitReply, 'done' | 'operations' | 'trashed' | 'refused' | 'output' | 'cut' | 'commit' | 'undone'>> & {
+export type GitOutcome = { verb: GitRequest['verb']; lost?: string } & Partial<Pick<GitReply, 'done' | 'operations' | 'trashed' | 'refused' | 'output' | 'cut' | 'commit' | 'undone' | 'abandoned' | 'server'>> & {
   on?: string | null; branch?: GitReply['branch']; /** The message of an undone commit is back in its field. */ restored?: boolean }
 
 export const itemsOf = (rows: GitRow[]): GitItem[] => rows.map(({ path, digest }) => ({ path, digest }))
@@ -87,6 +103,7 @@ const readStatus = (folder: string): Promise<GitStatus> => ask({ verb: 'git_stat
 export const readGitDiff = (folder: string, path: string, side: GitSide): Promise<GitDiff> => ask({ verb: 'git_diff', folder, path, side })
 export const readBranches = (folder: string): Promise<{ branches: GitBranch[] }> => ask({ verb: 'branches', folder })
 export const readLastCommit = (folder: string): Promise<GitLast> => ask({ verb: 'last_commit', folder })
+export const readServer = (folder: string): Promise<GitServer> => ask({ verb: 'server', folder })
 const readDiscards = (folder: string): Promise<GitDiscards> => ask({ verb: 'discards', folder })
 export const readDiscarded = (folder: string, id: string): Promise<{ path: string; text: string }> => ask({ verb: 'discarded', folder, id })
 /** The answer to the gesture under way. Call it at once, in the event. */
@@ -108,7 +125,7 @@ type Shown = {
   /** The message as typed; null while nothing was typed. */
   typed: string | null
 }
-const LONG: GitRequest['verb'][] = ['git_commit', 'git_amend', 'git_uncommit', 'git_switch', 'git_branch']
+const LONG: GitRequest['verb'][] = ['git_commit', 'git_amend', 'git_uncommit', 'git_switch', 'git_branch', 'git_abort', 'git_fetch', 'git_pull', 'git_push']
 class Repository {
   /** The message typed to replace this commit, until it is replaced. */
   amending: { oid: string; text: string } | null = null
@@ -166,8 +183,9 @@ class Repository {
     saveDraftCommit(this.folder, typed)
     this.#put({ typed })
   }
-  /** Follow the action of the gesture under way. Nothing may come before it in the event. Gives its answer, or null. */
-  async act(request: GitRequest): Promise<GitReply | null> {
+  /** Follow the action of the gesture under way. Nothing may come before it in the event. Gives its answer, or null.
+   * `apart`: the message was typed in another field than that of Changes. */
+  async act(request: GitRequest, apart = false): Promise<GitReply | null> {
     const doing = answered(), { verb } = request, sent = this.message, commit = LONG.includes(verb)
     const paths = 'items' in request ? request.items.map(({ path }) => busyKey(verb === 'git_unstage' ? 'staged' : 'changes', path)) : []
     const alone = !this.#acting++
@@ -175,11 +193,11 @@ class Repository {
     let reply: GitReply | null = null, outcome: GitOutcome | null = null
     try {
       reply = await doing
-      const { done, operations, trashed, refused, output, cut, commit: made, branch, undone, status } = reply
-      if (made || branch || undone || refused.length || verb === 'git_discard' && done.length) outcome = { verb, done, operations, trashed, refused, output, cut, commit: made, branch, undone, on: status.repo?.branch }
+      const { done, operations, trashed, refused, output, cut, commit: made, branch, undone, abandoned, server, status } = reply
+      if (made || branch || undone || abandoned || server || refused.length || (verb === 'git_discard' || verb === 'git_take') && done.length) outcome = { verb, done, operations, trashed, refused, output, cut, commit: made, branch, undone, abandoned, server, on: status.repo?.branch }
       this.#take(status, ++this.#turn)
       // Only the message that was committed goes: another one may have been typed since.
-      if (made && verb === 'git_commit' && this.message === sent) this.write(null)
+      if (made && verb === 'git_commit' && !apart && this.message === sent) this.write(null)
       if (made && verb === 'git_amend') this.amending = null
       if (undone && !this.message.trim()) { this.write(undone.message.trimEnd()); outcome!.restored = true }
     } catch (reason) { outcome = { verb, lost: failure(reason) } }
@@ -188,10 +206,10 @@ class Repository {
     paths.forEach((path) => busy.delete(path))
     // What a commit said stays while the reader puts it right, and a discard can still be undone. The commit itself says
     // that it was stopped.
-    const last = this.shown.outcome?.verb, keep = !outcome && verb !== 'git_undo' && (stopped || last === 'git_commit' || last === 'git_amend' || last === 'git_uncommit' || last === 'git_discard')
+    const last = this.shown.outcome?.verb, keep = !outcome && verb !== 'git_undo' && (stopped || last === 'git_commit' || last === 'git_amend' || last === 'git_uncommit' || last === 'git_discard' || last === 'git_take' || last === 'git_abort')
     this.#put({ busy, ...(commit && { committing: false, doing: null, stopping: false }), ...(stopped && outcome && { stopping: false }), ...(!keep && { outcome }) })
     if (!reply || !alone || this.#acting) void this.load()
-    if (commit || verb === 'git_discard' || verb === 'git_undo') window.dispatchEvent(new Event(FOLDER_SAVED))  // files, or their marks, changed
+    if (commit || verb === 'git_discard' || verb === 'git_take' || verb === 'git_undo') window.dispatchEvent(new Event(FOLDER_SAVED))  // files, or their marks, changed
     this.#leave()
     return reply
   }

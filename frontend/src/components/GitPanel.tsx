@@ -9,12 +9,12 @@
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { folderStamp } from '../folder'
 import { ago, plural } from '../format'
-import { busyKey, carried, gitDiffId, isGitDiff, itemsOf, openAlone, parseGitDiff, useGit, readBranches, readDiscarded, readLastCommit, type GitBranch, type GitDiscards, type GitItem, type GitLast, type GitOutcome, type GitReply, type GitRequest, type GitRow, type GitSide, type GitStatus, type Repository } from '../git'
+import { busyKey, carried, gitDiffId, isGitDiff, itemsOf, openAlone, parseGitDiff, useGit, readBranches, readDiscarded, readLastCommit, readServer, type GitBranch, type GitDiscards, type GitItem, type GitLast, type GitOutcome, type GitReply, type GitRequest, type GitRow, type GitServer, type GitSide, type GitStatus, type Repository } from '../git'
 import { openViewer, parse, useRouteValue } from '../router'
 import { MAC } from '../shortcuts'
 import { CopyButton, Modal } from './common'
 import { Menu } from './FolderActions'
-import { BranchIcon, ChevronIcon, ExternalIcon, MinusIcon, MoreIcon, PlusIcon, UndoIcon } from './Icons'
+import { BranchIcon, ChevronIcon, ExternalIcon, MinusIcon, MoreIcon, PlusIcon, SideBySideIcon, UndoIcon } from './Icons'
 import './GitPanel.css'
 
 /** A repository inside the folder ends with '/'. */
@@ -40,13 +40,13 @@ export function followGitDiff(reply: GitReply | null) {
   if (folder === reply.folder && reply.done.includes(path) && !on(side) && on(other)) openGitDiff(other, folder, path)
 }
 
-type Control = 'open' | 'file' | 'discard' | 'move'
+type Control = 'open' | 'file' | 'discard' | 'side' | 'move'
 type Group = 'conflicts' | GitSide | 'outside'
 const GROUPS: [Group, string][] = [['conflicts', 'Merge Changes'], ['staged', 'Staged Changes'], ['outside', 'Outside this folder'], ['changes', 'Changes']]
 type Line = { key: string; group: Group; name: string; rows: GitRow[]; row?: GitRow }
 /** What a click on a line asks. `request` is what the bridge took from the button. Discarding, and staging a file where
  * the marks of a conflict are left, are asked about first. */
-type Do = { marked: (row: GitRow) => void; open: (group: Group, row: GitRow) => void; file: (row: GitRow) => void; discard: (rows: GitRow[]) => void; act: (request: GitRequest) => void }
+type Do = { marked: (row: GitRow) => void; open: (group: Group, row: GitRow) => void; file: (row: GitRow) => void; discard: (rows: GitRow[]) => void; side: (row: GitRow) => void; act: (request: GitRequest) => void }
 
 const Tool = ({ control, label, on, request, onClick, tab, busy, children }: {
   control: Control; label: string; on?: string; request?: GitRequest; onClick: () => void; tab: number; busy?: boolean; children: ReactNode
@@ -69,6 +69,7 @@ const RowLine = memo(function RowLine({ line: { key, group, row }, top, folder, 
     <span className="git-tools">
       {readable && <Tool control="file" label="Open File" on={path} tab={tab} onClick={() => does.file(row!)}><ExternalIcon size={15} /></Tool>}
       {write && row!.can_discard && !back && <Tool control="discard" label="Discard Changes" on={path} tab={tab} busy={busy} onClick={() => does.discard([row!])}><UndoIcon size={16} /></Tool>}
+      {write && row!.sides && <Tool control="side" label="Use one version of the file" on={path} tab={tab} busy={busy} onClick={() => does.side(row!)}><SideBySideIcon size={15} /></Tool>}
       {can && <Tool control="move" label={label} on={path} tab={tab} busy={busy} request={row!.marks ? undefined : request} onClick={() => row!.marks ? does.marked(row!) : does.act(request)}>{back ? <MinusIcon size={16} /> : <PlusIcon size={16} />}</Tool>}
     </span>
     <em className={'git-letter git-letter-' + status} title={WORDS[status]} aria-hidden="true">{status === 'C' ? '!' : status}</em>
@@ -212,14 +213,17 @@ const REFUSED: Record<string, string> = {
   filter: 'A filter of this repository failed.', locked: 'Another program is using this repository.', conflict: 'Conflicts are left to resolve.',
   changed: 'Something changed since it was shown.', draft: 'This file has unsaved text.', denied: 'This was not allowed.',
   pushed: 'A server already has this commit.', exists: 'This name is taken.', name: 'This name cannot be used.', alone: 'This commit is on no branch.', elsewhere: 'This branch is open in another folder.',
+  unreached: 'The server could not be reached.', refused: 'The server refused.', behind: 'The server has commits that you do not have.', diverged: 'Your branch and the server’s went apart.',
 }
 const DOING: Record<GitRequest['verb'], string> = { git_trust: 'Git was not turned on.', git_stage: 'Not everything was staged.', git_unstage: 'Not everything was unstaged.',
   git_discard: 'Not everything was discarded.', git_undo: 'Not everything was given back.', git_commit: 'The commit failed.', git_stop: 'This could not be stopped.',
-  git_switch: 'The branch was not changed.', git_branch: 'The branch was not created.', git_amend: 'The last commit was not replaced.', git_uncommit: 'The last commit was not undone.' }
-const RUNNING: Partial<Record<GitRequest['verb'], string>> = { git_switch: 'Changing branch…', git_branch: 'Creating the branch…', git_uncommit: 'Undoing…' }
+  git_switch: 'The branch was not changed.', git_branch: 'The branch was not created.', git_amend: 'The last commit was not replaced.', git_uncommit: 'The last commit was not undone.',
+  git_take: 'This version was not used.', git_abort: 'The merge was not abandoned.', git_fetch: 'Nothing was fetched.', git_pull: 'Nothing was pulled.', git_push: 'Nothing was pushed.' }
+const RUNNING: Partial<Record<GitRequest['verb'], string>> = { git_switch: 'Changing branch…', git_branch: 'Creating the branch…', git_uncommit: 'Undoing…', git_abort: 'Abandoning…', git_fetch: 'Fetching…', git_pull: 'Pulling…', git_push: 'Pushing…' }
+const ON_LINE: GitRequest['verb'][] = ['git_fetch', 'git_pull', 'git_push']
 
 function Outcome({ outcome, folder, busy, act, onClose }: { outcome: GitOutcome; folder: string; busy: boolean; act: (request: GitRequest) => void; onClose: () => void }) {
-  const { verb, lost, done = [], operations = [], trashed = [], refused = [], output, cut, commit, branch, on, undone, restored } = outcome
+  const { verb, lost, done = [], operations = [], trashed = [], refused = [], output, cut, commit, branch, on, undone, restored, abandoned, server } = outcome
   const close = <button type="button" className="git-link" onClick={onClose}>Close</button>
   const notes = <>{refused.map(({ path, note }, i) => <p key={i}>{path !== null && <><b>{path}</b>: </>}{note}</p>)}
     {output && cut && <p>The beginning of what was printed is left out.</p>}
@@ -234,11 +238,19 @@ function Outcome({ outcome, folder, busy, act, onClose }: { outcome: GitOutcome;
     <strong>Commit undone: {undone.subject}</strong>
     <p>All it held is staged.{restored ? ' Its message is back above.' : ' Its message was:'}</p>
     {!restored && <pre tabIndex={0} aria-label="The message of the undone commit">{undone.message}</pre>}{notes}{close}</div>
+  if (abandoned) return <div className="git-note git-note-done" role="status">
+    <strong>The merge was abandoned. Your branch is as before it.</strong>
+    {abandoned.kept && <p>The files as they were are kept in Git’s stash, as “{abandoned.kept}”. To have them back, run <code>git stash apply</code> in a terminal.</p>}{notes}{close}</div>
+  if (server) { const { did, remote, name, commits = 0, first, note } = server; return <div className="git-note git-note-done" role="status">
+    <strong>{did === 'fetch' ? `Fetched from ${remote}. Your files are the same.` : did === 'pull' ? commits ? `${plural(commits, 'commit')} pulled from ${name}.` : `${name} has nothing new.`
+      : first ? `Branch ${name} published on ${remote}.` : `${plural(commits, 'commit')} pushed to ${name} on ${remote}.`}</strong>{note && <p>{note}</p>}{notes}{close}</div> }
   const back: GitRequest = { verb: 'git_undo', folder, operations }
   const undo = operations.length > 0 && <button type="button" className="git-link git-undo" disabled={busy} data-square-git={busy ? undefined : carried(back)} onClick={() => act(back)}>Undo</button>
   const trash = trashed.length > 0 && <p>{trashed.length === 1 ? `Your version of ${nameOf(trashed[0])} is in the Trash.` : `Your version of ${trashed.length} files is in the Trash.`}</p>
   if (verb === 'git_discard' && !lost && !refused.length) return <div className="git-note git-note-done" role="status">
     <strong>{done.length === 1 ? `${nameOf(done[0])}: changes discarded.` : `Changes discarded in ${done.length} files.`}</strong>{trash}{undo}{close}</div>
+  if (verb === 'git_take' && !lost && !refused.length) return <div className="git-note git-note-done" role="status">
+    <strong>{nameOf(done[0])}: conflict resolved with one version.</strong>{trash}{undo}{close}</div>
   const codes = new Set(refused.map(({ code }) => code))
   return <div className="git-note git-note-bad" role="alert">
     <strong>{!lost && codes.size === 1 && (refused[0].code === 'stopped' && verb === 'git_commit' ? 'The commit was stopped.' : REFUSED[refused[0].code]) || DOING[verb]}</strong>
@@ -252,13 +264,14 @@ function Outcome({ outcome, folder, busy, act, onClose }: { outcome: GitOutcome;
 const sinceWhen = (since: string | number) => { const said = ago(since); return said && !said.includes('NaN') ? ` (since ${said})` : '' }
 
 /** What the state of the repository means for the next commit. */
-function Situation({ status: { repo, conflicts }, committing, onBranch }: { status: GitStatus; committing: boolean; onBranch?: () => void }) {
+function Situation({ status: { repo, conflicts }, committing, onBranch, onAbandon }: { status: GitStatus; committing: boolean; onBranch?: () => void; onAbandon?: () => void }) {
   if (!repo) return null
   const { operation, detached, locked } = repo, left = conflicts.length
   return <>
     {locked && !committing && <div className="git-note" role="status"><strong>Another program is using this repository{sinceWhen(locked.since)}.</strong>
       <p>Finish or close it, then try again. If no other program is running, Git left its file index.lock behind.</p></div>}
-    {operation === 'merge' && <div className="git-note" role="status"><p>Merge in progress. {left ? `Resolve the ${left === 1 ? 'file' : `${left} files`} marked “!”, then commit.` : 'All conflicts are resolved. Commit to finish.'}</p></div>}
+    {operation === 'merge' && <div className="git-note" role="status"><p>Merge in progress. {left ? `Resolve the ${left === 1 ? 'file' : `${left} files`} marked “!”, then commit.` : 'All conflicts are resolved. Commit to finish.'}</p>
+      {onAbandon && <button type="button" className="git-link" disabled={committing} onClick={onAbandon}>Abandon the merge…</button>}</div>}
     {operation === 'rebase' && <div className="git-note" role="status"><p><b>Rebase in progress.</b> Continue or abort it in a terminal: you cannot commit here meanwhile.</p></div>}
     {(operation === 'cherry-pick' || operation === 'revert') && <div className="git-note" role="status"><p>{operation === 'revert' ? 'Revert' : 'Cherry-pick'} in progress. {left ? 'Resolve the files marked “!”, then commit.' : 'Commit to finish.'}</p></div>}
     {detached && operation !== 'rebase' && <div className="git-note" role="status"><p>You are on a commit, not on a branch. New commits would belong to no branch.</p>
@@ -284,7 +297,7 @@ function Discarded({ found: { discards, unreadable }, folder, busy, act, show }:
 }
 
 /** A question about a branch or the last commit, or a discarded text to read. */
-type Dialog = { kind: 'branch' } | { kind: 'amend' | 'uncommit'; last: GitLast } | { kind: 'text'; path: string; text: string }
+type Dialog = { kind: 'branch' } | { kind: 'amend' | 'uncommit'; last: GitLast } | { kind: 'abandon' } | { kind: 'side'; path: string } | { kind: 'push'; server: GitServer } | { kind: 'text'; path: string; text: string }
 
 /** `review`: the files the Assistant changed, still to read. `graph`: the history, under the list. `marked`: the paths
  * still to read. `menu`: the panel closes once a file is chosen. */
@@ -316,6 +329,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
   const does = useMemo<Do>(() => ({
     act: (request) => void act(request),
     discard: (rows) => setAsking(rows),
+    side: ({ path }) => setDialog({ kind: 'side', path }),
     marked: (row) => { setUnresolved(row); setAsking('marks') },
     file: (row) => { openViewer({ kind: 'folder', path: row.path, folder }); onLeave?.() },
     open: (group, row) => {
@@ -329,7 +343,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
   useEffect(() => { setAsking((asked) => Array.isArray(asked) && status ? asked.flatMap((old) => status.changes.find((row) => row.path === old.path) ?? []) : asked) }, [status])
   useEffect(() => { if (message.trim()) setEmpty(false) }, [message])
   // The last commit is another one now: the question was about the one before.
-  useEffect(() => { setDialog((asked) => asked && 'last' in asked && status && asked.last.oid !== status.repo?.head ? null : asked) }, [status])
+  useEffect(() => { setDialog((asked) => asked && 'last' in asked && status && asked.last.oid !== status.repo?.head || asked && status && (asked.kind === 'push' && asked.server.head !== status.repo?.head || asked.kind === 'abandon' && status.repo?.operation !== 'merge' || asked.kind === 'side' && !status.conflicts.some((row) => row.path === asked.path && row.sides)) ? null : asked) }, [status])
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   /** Read first, then ask. */
@@ -375,7 +389,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
   const trust: GitRequest | null = status.programs ? { verb: 'git_trust', folder, programs: status.programs } : null, stop: GitRequest = { verb: 'git_stop', folder }
   const { ahead = 0, behind = 0, upstream } = repo ?? {}
   const far = !repo?.branch || !repo.head || status.state !== 'ready' ? '' : !upstream ? 'not published' : ahead || behind ? [ahead && '↑' + ahead, behind && '↓' + behind].filter(Boolean).join(' ') : 'up to date'
-  const distance = upstream ? `${plural(ahead, 'commit')} ahead and ${behind} behind ${upstream}, as last seen: Square does not contact the server` : 'This branch follows no branch of a server'
+  const distance = upstream ? `${plural(ahead, 'commit')} ahead and ${behind} behind ${upstream}, as last fetched: Square contacts the server only when you ask` : 'This branch follows no branch of a server'
   const movable = staged.filter((row) => row.can_unstage)
   const menuItem = (what: string, request: GitRequest | null, onClick: () => void, off = false, hint = '') => <button type="button" role="menuitem" tabIndex={-1} aria-disabled={off || undefined}
     data-square-git={request && !off ? carried(request) : undefined} onClick={() => { if (!off) onClick() }}>{what}{hint && <small>{hint}</small>}</button>
@@ -419,6 +433,15 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
   const warned = last && <>
     {held && <p className="git-warned"><b>This commit is already on {last.pushed.join(', ')}.</b> Others may have it. Your branch and the server’s will then differ, and Git will refuse a plain push.</p>}
     {last.parents > 1 && dialog?.kind === 'uncommit' && <p className="git-warned">It is a merge: what it brought stays staged, but no longer as a merge.</p>}</>
+  const touched = [...new Set([...conflicts, ...staged, ...outside].map(({ path }) => path))].sort()
+  const sided = dialog?.kind === 'side' ? conflicts.find((row) => row.path === dialog.path) : undefined
+  const takes = (side: 'ours' | 'theirs', row: GitRow): GitRequest => ({ verb: 'git_take', folder, side, items: itemsOf([row]) })
+  const fetch: GitRequest = { verb: 'git_fetch', folder }, pull: GitRequest = { verb: 'git_pull', folder, head: repo?.head ?? '' }
+  const askPush = () => void askAfter('git_push', readServer(folder), (server) => {
+    if (!server.first && !server.commits) repository.failed('git_push', server.behind ? `${server.remote} has ${plural(server.behind, 'commit')} that you do not have, and you have none to send.` : `${server.name} on ${server.remote} already has all of this branch, as last fetched.`)
+    else if (server.behind) repository.failed('git_push', `${server.remote} has ${plural(server.behind, 'commit')} that your branch does not have. Pull first. Square never pushes by force.`)
+    else setDialog({ kind: 'push', server })
+  })
   const asked = dialog?.kind === 'branch' ? <Modal title="Create a branch" icon={<BranchIcon size={18} />} onClose={closeDialog}>
       <p>It starts at the {repo?.head ? 'current' : 'first'} commit. Your changes stay as they are.</p>
       <input className="git-name" data-square-git-branch value={typed} aria-label="Name of the branch" placeholder="Name" autoComplete="off" autoCapitalize="off" spellCheck={false}
@@ -438,6 +461,26 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
       <p>“<b>{last!.subject}</b>” leaves the branch. All it held stays staged, and your files do not change.</p>
       {warned}
       <div className="modal-actions"><button type="button" className="btn" onClick={closeDialog}>Cancel</button>{answer('Undo commit', undoLast)}</div>
+    </Modal>
+    : dialog?.kind === 'abandon' ? <Modal title="Abandon the merge?" icon={<UndoIcon size={18} />} onClose={closeDialog}>
+      <p>{touched.length === 1 ? 'This file goes' : `These ${touched.length} files go`} back to your last commit, without what the merge brought or what you changed in {touched.length === 1 ? 'it' : 'them'} since:</p>
+      <ul className="git-names">{touched.map((path) => <li key={path}>{path}</li>)}</ul>
+      <p>Square first keeps a copy of them in Git’s stash. <code>git stash apply</code>, in a terminal, brings it back.</p>
+      <div className="modal-actions"><button type="button" className="btn" onClick={closeDialog}>Cancel</button>{answer('Abandon the merge', { verb: 'git_abort', folder, index: status.index })}</div>
+    </Modal>
+    : dialog?.kind === 'side' && sided?.sides ? <Modal title={`Which version of ${nameOf(sided.path)}?`} icon={<SideBySideIcon size={18} />} onClose={closeDialog}>
+      <p>It replaces the whole file, and the conflict is resolved. {sided.kind === 'text' ? 'What the file holds now is given back by Undo, or goes to the Trash if Undo cannot.' : 'What the file holds now goes to the Trash if it is another version.'}</p>
+      <div className="modal-actions"><button type="button" className="btn" onClick={closeDialog}>Cancel</button>
+        {(['theirs', 'ours'] as const).map((side) => <button key={side} type="button" className="btn" disabled={off} data-square-git={off ? undefined : carried(takes(side, sided))} onClick={() => void act(takes(side, sided))}>
+          {side === 'ours' ? 'Mine' : 'Theirs'}{sided.sides![side] ? '' : ' (delete the file)'}</button>)}</div>
+    </Modal>
+    : dialog?.kind === 'push' ? <Modal title={dialog.server.first ? `Publish the branch ${dialog.server.branch}?` : `Push ${plural(dialog.server.commits, 'commit')}?`} icon={<BranchIcon size={18} />} onClose={closeDialog}>
+      <p>{dialog.server.first ? <>This creates the branch <b>{dialog.server.name}</b> on <b>{dialog.server.remote}</b>, where Square has not seen it yet, with {plural(dialog.server.commits, 'commit')} that {dialog.server.commits === 1 ? 'is' : 'are'} on none of its branches.{dialog.server.follow && ' Your branch then follows it.'}</>
+        : <>From your branch <b>{dialog.server.branch}</b> to the branch <b>{dialog.server.name}</b> on <b>{dialog.server.remote}</b>.</>} Whoever can read this server will see {dialog.server.commits === 1 ? 'it' : 'them'}.</p>
+      <ul className="git-names">{dialog.server.addresses.map((address, i) => <li key={i}>{address}</li>)}</ul>
+      <p>Nothing is ever pushed by force: if the server has commits that you do not have, it refuses.</p>
+      <div className="modal-actions"><button type="button" className="btn" onClick={closeDialog}>Cancel</button>
+        {answer(dialog.server.first ? 'Publish' : 'Push', { verb: 'git_push', folder, remote: dialog.server.remote, to: dialog.server.to, addresses: dialog.server.addresses, head: dialog.server.head })}</div>
     </Modal> : null
   const branchName = <strong title={repo?.detached ? 'Detached HEAD' : 'Branch ' + (repo?.branch ?? '')}>{repo?.branch ?? (repo?.head ? 'Detached at ' + repo.head.slice(0, 7) : 'No branch')}</strong>
   return <div ref={root} className="git-panel" data-square-git-panel>
@@ -459,7 +502,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
       <p>Until then, this list can only be read.</p>
       {trust ? <button type="button" className="btn btn-small btn-primary" disabled={!!now.error} data-square-git={carried(trust)} onClick={() => void act(trust)}>Turn on Git</button>
         : <p><b>Git cannot be turned on here.</b> {status.note}</p>}</div>}
-    <Situation status={status} committing={committing} onBranch={write ? newBranch : undefined} />
+    <Situation status={status} committing={committing} onBranch={write ? newBranch : undefined} onAbandon={write ? () => setDialog({ kind: 'abandon' }) : undefined} />
     {status.problems.length > 0 && <details className="git-note"><summary>{plural(status.problems.length, 'item')} could not be read</summary>
       {status.problems.map((problem, i) => <p key={i}>{typeof problem === 'string' ? problem : <>{problem.path && <b>{problem.path}: </b>}{problem.note}</>}</p>)}</details>}
     {now.outcome && <Outcome outcome={now.outcome} folder={folder} busy={!write || committing} act={(request) => void act(request)} onClose={repository.dismiss} />}
@@ -479,7 +522,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
           : <button type="button" className="git-commit-more" disabled={off} aria-label="More commit actions" title="More commit actions" aria-haspopup="menu" aria-expanded={menu?.kind === 'commit'}
             onClick={(event) => { const from = event.currentTarget; setMenu(menu ? null : { kind: 'commit', from }) }}><ChevronIcon size={14} /></button>}
       </div>
-      {committing && <p className="git-running" role="status">A check of this repository may be running. What it prints is shown when it ends.</p>}
+      {committing && <p className="git-running" role="status">{now.doing && ON_LINE.includes(now.doing) ? 'Waiting for the server.' : 'A check of this repository may be running.'} What it prints is shown when it ends.</p>}
     </>}
     {lines.length > 0 ? <Lines lines={lines} folder={folder} write={write} busy={now.busy} frozen={committing} marked={marked} does={does} onEmpty={() => field.current?.focus()}
       front={diff?.folder === folder ? busyKey(diff.side, diff.path) : ''} />
@@ -493,6 +536,9 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
       {menu.kind === 'more' ? <>
         {doing('Stage all changes', { verb: 'git_stage', folder, items: itemsOf(stageable) }, stageable)}
         {doing('Unstage all changes', { verb: 'git_unstage', folder, items: itemsOf(movable) }, movable)}
+        {menuItem('Fetch', fetch, () => void act(fetch), off)}
+        {menuItem('Pull', pull, () => void act(pull), off || !upstream || !repo?.head || !!repo.operation)}
+        {menuItem(upstream || !repo?.branch ? 'Push…' : 'Publish branch…', null, askPush, off || !repo?.branch || !repo.head)}
       </> : menu.kind === 'branches' ? <>
         {menu.error && <p className="git-menu-note" role="alert">{menu.error}</p>}
         <div className="git-branches">{menu.branches?.map(({ name, elsewhere }) => {

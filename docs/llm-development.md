@@ -4920,8 +4920,10 @@ that very folder, and `FOLDER_RELINKED` moves drafts, tabs, addresses and the pl
 **The user's Git** (desktop only) is apart from `square_git.py`, the isolated reader that
 the Assistant keeps. `square_git_status.py` lists what is staged and what is not and gives
 both texts of a difference. `square_git_write.py` turns Git on, stages, unstages, discards,
-commits, changes or creates a branch, replaces or undoes the last commit, and stops. Both ask `commands/git.rs`, which alone writes command lines and runs the Git of
-the user's terminal, with their name, signature, hooks and filters. No tool leads there.
+commits, changes or creates a branch, replaces or undoes the last commit, settles or abandons
+a merge, fetches, pulls, pushes, and stops. Both ask `commands/git.rs`, which alone writes command lines and runs the Git of
+the user's terminal, with their name, signature, hooks and filters. No tool leads there: `propose_commit`
+(`square_commit.py`) only reads and suggests.
 
 - A click carries its request in `data-square-git`. The bridge rebuilds it at the click or at
   Cmd+Enter (the message is the text of the one `data-square-git-message` field around the
@@ -4955,6 +4957,20 @@ the user's terminal, with their name, signature, hooks and filters. No tool lead
   commit that no branch holds. Hooks that the other branch brings do not run. `git_amend` and
   `git_uncommit` carry `pushed`, what the user was told, and are refused if a server's branch
   has the commit otherwise. `git_uncommit` moves only the branch, from the commit shown.
+- A conflict's `digest` covers both sides. `Conflicts.tsx` reads Git's marks and only edits
+  the text in the editor; it offers nothing for marks that it cannot pair with certainty.
+  `git_take` puts one whole side in the file, and the replaced text goes to the journal or the
+  trash. `git_abort` first makes a stash commit of the files (`commit-tree`, `stash store`);
+  if that fails, nothing is abandoned. In a rebase "ours" is the other branch, so `sides` is null.
+- `git_fetch`, `git_pull` and `git_push` run on a click only. Children have no terminal and
+  `GIT_TERMINAL_PROMPT=0`: a missing password is an answer, never a wait. A push names the
+  exact commit and branch that the question showed, never forces, and refuses a remote whose
+  settings would push something else. A pull is `--ff-only` without autostash, refused first for
+  an unsaved text. A fetch refuses a refspec that could write over a local branch. `hide` takes
+  passwords and tokens of addresses out of all that is shown: pass every new output through it.
+- `propose_commit` keeps the last suggestion of a conversation in memory, and `git_status`
+  gives it with `stale`. The model gets no ticket and no digest. `CommitCard.tsx` commits by the
+  same signed click as **Changes**, which knows nothing of who wrote the message.
 - After `git commit`, only the repository says what happened: `differs` when a hook or another
   program changed the commit. A failure that follows is told beside it. Codes come from Git's
   own trace, never from its messages, which are translated.
