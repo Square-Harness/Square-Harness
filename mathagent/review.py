@@ -36,7 +36,7 @@ from .call_policy import allocate_call, CallContextError, prefer_different_upstr
 from .proof import count_input
 from .worker_errors import WorkerInputError
 from .jsonutil import loads as json_loads
-from .tools import decode_text
+from .tools import decode_text, zip_origin
 from .reporting import usage_footer
 from .repetition import generated_cycle
 from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged, check_time_change
@@ -1067,6 +1067,12 @@ class ReviewBase(ResearchRunner):
     def _named_source(self, path):
         return bool(re.search(r'(?<![\w./-])' + re.escape(path) + r'(?![\w/-]|\.[\w-])', self._source_request()))
 
+    def _zip_origin(self, archive):
+        try:
+            return zip_origin(self.agent.workspace.path(archive))
+        except (OSError, ValueError):
+            return ''
+
     def _select_pinned_source(self):
         # Keep auxiliary labels pinned for _packages, even if the request names
         # them explicitly. They can never be the manuscript under review.
@@ -1113,7 +1119,8 @@ class ReviewBase(ResearchRunner):
             matches = [source for source in selectable if named(Path(source['path']).name)]
         if not matches:
             archives = documents([source for source in selectable if source.get('source_archive')
-                                  and (named(source['source_archive']) or named(Path(source['source_archive']).name))])
+                                  and (named(source['source_archive']) or named(Path(source['source_archive']).name)
+                                       or (origin := self._zip_origin(source['source_archive'])) and named(origin))])
             matches = archives if len(archives) == 1 else []
         if not matches and self.VARIANT == 'quick':
             # A .bib, a .sty or an .aux pinned with the paper is not where a result is stated.
@@ -2526,7 +2533,7 @@ class PaperReviewRunner(ReviewBase):
             read = {p['path'] for p in self.state.get('packages') or []}
             others = [s['path'] for s in self.state['sources'][1:]
                       if Path(s['path']).suffix.lower() not in ('.bib', '.bbl', '.aux') and s['path'] not in read
-                      and not (s.get('source_archive') and Path(s['path']).suffix.lower() in ('.sty', '.cls', '.bst', '.def'))]
+                      and not (s.get('source_archive') and Path(s['path']).suffix.lower() in ('.sty', '.cls', '.bst', '.def', '.clo', '.fd', '.ldf'))]
             if others:  # a bibliography file is read into the references, a package into the theorem numbering
                 self._warn(f'Only {self.state["sources"][0]["path"]} is reviewed as the manuscript; '
                            f'{", ".join(others)} {"was" if len(others) == 1 else "were"} not read.')

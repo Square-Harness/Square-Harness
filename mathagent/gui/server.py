@@ -1357,19 +1357,20 @@ def _upload_zip(h, name, body):
     """Attach the files of a ZIP together, or none of them: they are drafts first, then saved in one publication when
     no message waits for them."""
     hub, project_id = h.server.hub, (h.query.get('project_id') or [''])[0]
-    root, drafts, left_out = hub.root, [], []
+    root, drafts, origins, left_out = hub.root, [], {}, []
     try:
-        for base, data in zips.files(name, body, left_out):
+        for base, data, paths in zips.files(name, body, left_out):
             try:
                 drafts.append(hub.uploads.stage(root, project_id, base, data))
+                origins[drafts[-1]['upload_id']] = zips.listed(paths)
             except FileNotFoundError:
                 raise store.NotFound('Unknown project') from None
             except (ValueError, AgentError) as exc:
-                left_out.append((base, str(exc)))
+                left_out += [(path, str(exc)) for path in paths]
         if not drafts:
             raise ValueError('Nothing in this ZIP can be attached: ' + (zips.summary(left_out) or 'it holds no files') + '.')
         ids, missing = [draft['upload_id'] for draft in drafts], zips.summary(left_out)
-        hub.uploads.from_zip(ids, store.name_problem(name)[1], missing)
+        hub.uploads.from_zip(store.name_problem(name)[1], origins, missing)
         if (h.query.get('pending') or [''])[0] != '1':
             with hub.uploads.publish(root, [draft['path'] for draft in drafts], ids, lambda *_: None):
                 for draft in drafts:

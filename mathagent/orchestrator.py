@@ -2956,13 +2956,16 @@ class Orchestrator:
             apply_source_plan(self.agent, self.state, {**route, 'web_restriction': scope})
 
     def _folder_to_read(self):
-        """The files a request may name without attaching them, as the routing step sees them. None without any."""
+        """The files a request may name without attaching them, as the routing step sees them, with the message as the models
+        read it: it says which attached file has the name the user knows. None without any."""
         from .source_tasks import source_context
         prior = [name for group in source_context(self.agent, self.state).get('prior_attachments', ()) for name in group]
         if not self.state.get('workspace_paths') and not prior:
             return None
+        shown = next((m.get('card_context') for m in reversed(self.state['messages'])
+                      if m.get('role') == 'user' and not m.get('foreign')), None)
         return {'workspace_files': self.state.get('workspace_overview', ''), 'earlier_attachments': prior,
-                'attached_files': list(self.state['files'])}
+                'attached_files': list(self.state['files']), **({'message_as_shown': shown} if shown else {})}
 
     def _take_named_files(self, names):
         """The files a request without a planner is about join the ones attached to it, for its worker and its source

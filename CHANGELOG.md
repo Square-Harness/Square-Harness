@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- Attach a ZIP: SH opens it and attaches each file it can read. An Overleaf
-  download stays one TeX bundle, without its figures. A message says what was
-  left out, and why.
+- Attach a ZIP: SH opens it and attaches each file it can read, with its folder
+  in its name. An Overleaf download stays one TeX bundle, without its figures.
+  A message says what was left out, and why. SH reads the paper of a bundle but
+  cannot change it, nor use its class for a new document: for either, unzip it
+  and attach the files separately.
+- When an older file of the folder has the same name as the one you attach, Typo
+  Check and Proof Check are told which one you attached. They read it more often
+  than before, but not always: check which file the answer names.
 - A malformed `\documentclass` in a TeX file can no longer stall a review.
 - A project's page draws its title, notes and lists on their own layers:
   they were seen blank in Safari.

@@ -224,6 +224,19 @@ def is_source_archive(path):
     return str(path).lower().endswith(SOURCE_ARCHIVE_SUFFIXES)
 
 
+def zip_origin(path):
+    """The name of the ZIP whose TeX sources the interface packed in this .tar.gz (gui/zips.py), or ''. The gzip header
+    holds it, so that the file tells it in any project and any conversation. Quote it for a model: it is data."""
+    try:
+        with open(path, 'rb') as stream:
+            header = stream.read(256)
+    except OSError:
+        return ''
+    name, end, _ = header[10:].partition(b'\0')
+    name = name.decode(errors='replace')
+    return name if header[:4] == b'\x1f\x8b\x08\x08' and end and name.lower().endswith('.zip') else ''
+
+
 def source_suffix(path):
     """Source archives belong to the existing TeX read permission; a build file named without an extension
     (`Makefile`) reads under the suffix of its kind."""
@@ -700,9 +713,12 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
         if kind == 'PDF' and facts.get('pages'):
             # The pages, not the bytes, tell how much there is to read: a scanned book is large for its text.
             amount = f'{facts["pages"]} pages · {amount}'
+        origin = zip_origin(path) if is_source_archive(path) else ''
         # The time too: of two versions of a document saved the same day, the newer is the one meant.
         line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))}'
-                + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))
+                + (f' · {label}: {title}' if title else '')
+                + (f' · from the ZIP {json.dumps(origin, ensure_ascii=False)}: read-only and never a template. To have a file changed or a document in its class, the user unzips it and attaches the files'
+                   if origin else '') + (' · attached to this message' if path in workspace.pinned else ''))
         if size + len(line) + 1 > max_chars:
             break
         lines.append(line)

@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-"""The files a dropped ZIP brings. Each one is attached under its own name, by the rules of any other upload; TeX
-sources stay together, as the .tar.gz bundle every reader already knows. Members are only read, never extracted to a
-path, and whatever is not attached is reported with its reason."""
-from collections import Counter
+"""The files a dropped ZIP brings. Each one is attached by the rules of any other upload, under a name that keeps its
+folder; TeX sources stay together, as the .tar.gz bundle every reader already knows. Members are only read, never
+extracted to a path. Each file comes with its path in the ZIP, and whatever is not attached with its reason."""
 from pathlib import PurePosixPath
 import errno
 import gzip
 import io
+import os
+import posixpath
 import re
 import stat
 import tarfile
@@ -17,10 +18,10 @@ import unicodedata
 import zipfile
 import zlib
 
-from ..arxiv_source import (MAX_MEMBERS, MAX_SOURCE_FILE_BYTES, MAX_UNCOMPRESSED_BYTES, SOURCE_SUFFIXES, TEX_SUFFIXES,
-                            SourceArchiveError, extract_source)
-from ..tools import LOCAL_PDF_BYTES
-from .store import UPLOAD_BYTES, name_problem, uploadable
+from ..arxiv_source import (_DOCUMENTCLASS, _INCLUDE, MAX_MEMBERS, MAX_PATH_BYTES, MAX_SOURCE_FILE_BYTES, MAX_UNCOMPRESSED_BYTES,
+                            SOURCE_SUFFIXES, TEX_SUFFIXES, SourceArchiveError, extract_source)
+from ..tools import LOCAL_PDF_BYTES, numbered_names
+from .store import NAME_BYTES, UPLOAD_BYTES, name_problem, uploadable
 
 # Each draft keeps a file open until its message is sent, and macOS gives a process 256.
 MAX_FILES = 100
@@ -29,9 +30,15 @@ LIST_BYTES = 4 * 1024 * 1024
 PICTURES = {'.pdf', '.png', '.jpg', '.jpeg', '.webp', '.eps', '.svg'}
 BUILT = ('.aux', '.bcf', '.blg', '.dvi', '.fdb_latexmk', '.fls', '.lof', '.log', '.lot', '.nav', '.out', '.run.xml',
          '.snm', '.synctex.gz', '.toc', '.vrb', '.xdv')
-# Neither pattern can scan a stretch of text again from its next occurrence: a hostile file costs linear time.
+# None of these can scan a stretch of text again from its next occurrence: a hostile file costs linear time.
 _COMMENT = re.compile(r'(?<!\\)%.*')
-_FIGURE = re.compile(r'\\include(?:graphics|svg)\*?\s*(?:\[[^\[\]]*\]\s*)?\{([^{}]*)\}')
+_COMMAND = re.compile(r'\\([A-Za-z@]+)\*?(?:\[[^\[\]{}]*\])*\{([^{}]*)\}')
+_ARGUMENT = re.compile(r'\{([^{}]*)\}')
+_LOAD = re.compile(r'\\(?:input|include|subfile|(?:sub)?import|(?:sub)?(?:input|include)from)(?![A-Za-z@])')
+_FIGURE = re.compile(r'\\(?:include(?:graphics|svg)\*?|begin\s*\{overpic\})\s*(?:\[[^\[\]]*\]\s*)?\{([^{}]{0,500})\}')
+_FOLDERS = re.compile(r'\\(?:graphics|svg)path\s*\{((?:\s*\{[^{}]{0,500}\}){1,99})')
+# Places looked up for the pictures of one ZIP. A book of 500 figures in 10 folders takes some 10,000.
+MAX_LOOKUPS = 100_000
 
 
 def is_zip(name):
@@ -67,19 +74,88 @@ def _pour(package, item, target):
     return target
 
 
-def _bundle(sources):
+def _bundle(name, sources):
     packed = io.BytesIO()
-    with tarfile.open(fileobj=packed, mode='w', format=tarfile.GNU_FORMAT) as bundle:
+    # The gzip header keeps the ZIP's name, for tools.zip_origin.
+    with gzip.GzipFile(name.encode(errors='replace'), 'wb', fileobj=packed, mtime=0) as target, \
+            tarfile.open(fileobj=target, mode='w', format=tarfile.GNU_FORMAT) as bundle:
         for path, data in sources.items():
             member = tarfile.TarInfo(str(path))
             member.size = len(data)
             bundle.addfile(member, io.BytesIO(data))
-    return gzip.compress(packed.getvalue(), mtime=0)
+    return packed.getvalue()
+
+
+def _first_argument(m):
+    """A command with its first argument, for _names: nothing for an environment, a label or a citation, which name no
+    file, and the file of a class or a package."""
+    command = m[1].lower()
+    if command in ('begin', 'end', 'label', 'bibitem') or command.endswith('ref') or 'cite' in command:
+        return ''
+    if 'class' in command or 'package' in command:
+        return '{' + ','.join(name.strip() + end for name in m[2].split(',') for end in ('.cls', '.sty')) + '}'
+    return m[0]
+
+
+def _names(text):
+    """What a TeX source names: the last part of each argument. The command does not matter, since a paper can take its
+    chapters with its own macros."""
+    arguments = [*_ARGUMENT.findall(_COMMAND.sub(_first_argument, text)), *(m[4] for m in _INCLUDE.finditer(text) if m[4])]
+    return {unicodedata.normalize('NFC', name.strip().strip('"')).rpartition('/')[2]
+            for argument in arguments for name in argument.split(',')}
+
+
+def _figures(texts, pictures):
+    """The pictures that a TeX source prints itself with \\includegraphics, \\includesvg or overpic, each found where TeX
+    looks for it: from the folder of the source or one above, there or in a folder of \\graphicspath. Any other picture is
+    attached, even one that a macro prints: a figure too many costs little, a document left out makes the answer wrong."""
+    places = {}
+    for path in pictures:
+        for key in (path, path.with_suffix('')):  # TeX adds the extension
+            places.setdefault(str(key), []).append(path)
+    folders = ['', *dict.fromkeys(folder.strip() for text in texts.values() for m in _FOLDERS.finditer(text)
+                                  for folder in _ARGUMENT.findall(m[1]))]
+    found, lookups = set(), 0
+    for path, text in texts.items():
+        parents = path.parents[:] if len(str(path)) <= MAX_PATH_BYTES else ()
+        for name in dict.fromkeys(_FIGURE.findall(text)):
+            name = unicodedata.normalize('NFC', name.strip().strip('"'))
+            for base, folder in ((base, folder) for base in parents for folder in folders):  # product() would copy both
+                if (lookups := lookups + 1) > MAX_LOOKUPS:
+                    return found
+                if here := places.get(posixpath.normpath(posixpath.join(base, folder, name))):
+                    found.update(here)
+                    break
+    return found
+
+
+def _computed(text):
+    """Whether the source includes a TeX file by a name that only TeX can work out. The whole argument of a macro, #1,
+    is not one: the text names it where it uses the macro."""
+    includes = [m.groups()[1:] for m in _INCLUDE.finditer(text)]
+    names = [PurePosixPath(part.strip()) for parts in includes for part in parts if part]
+    return len(includes) < len(_LOAD.findall(text)) or any(
+        ('\\' in name.name or '#' in name.name) and not re.fullmatch(r'#\d', name.stem)
+        and name.suffix.lower() in ('', *SOURCE_SUFFIXES) for name in names)
+
+
+def _separate(sources, texts, names):
+    """The complete TeX documents that share nothing with the other sources: a referee report beside a paper. They can
+    leave the bundle, whose readers look for one paper. In doubt none leaves, or a paper would lose its chapters."""
+    complete = [path for path, text in texts.items() if path.suffix.lower() in TEX_SUFFIXES and '\\begin{document}' in text
+                and (kind := _DOCUMENTCLASS.search(text)) and kind[2].strip() not in ('subfiles', 'standalone')]
+    if len(complete) < 2 or any(map(_computed, texts.values())):
+        return []
+
+    keys = {path: (path.with_suffix(''), {path.name, path.stem}) for path in sources}  # main.bbl goes with main.tex
+    return [path for path in complete if not any(
+        other != path and (keys[other][0] == keys[path][0] or keys[other][1] & names[path] or keys[path][1] & names[other])
+        for other in sources)]
 
 
 def files(name, stream, left_out):
-    """Yield (name to save, data) for each file to attach, a PDF as an open temporary file. `left_out` receives the
-    others as (path, reason)."""
+    """Yield (name to save, data, its paths in the ZIP) for each file to attach, a PDF as an open temporary file. Only a
+    bundle has several paths. `left_out` receives the others as (path, reason)."""
     try:
         with zipfile.ZipFile(_Bounded(stream)) as package:
             yield from _files(name, package, left_out)
@@ -113,58 +189,86 @@ def _files(name, package, left_out):
     if len(found) > MAX_MEMBERS or sum(items[path].file_size for path in found) > MAX_UNCOMPRESSED_BYTES:
         raise ValueError('This ZIP holds too many TeX sources. Unzip it and attach the files you need.')
     sources = {path: _pour(package, items[path], io.BytesIO()).getvalue() for path in found}
-    texts = [_COMMENT.sub('', data.decode('utf-8', 'replace')) for data in sources.values()]
+    texts = {path: _COMMENT.sub('', data.decode('utf-8', 'replace')) for path, data in sources.items()}
+    written = {path: text for path, text in texts.items() if path.suffix.lower() not in ('.bib', '.bbl', '.bst')}
+    figures = _figures(written, [path for path in items if path.suffix.lower() in PICTURES])
     tex = [path for path in sources if path.suffix.lower() in TEX_SUFFIXES]
-    bundle, refusal = None, ''
-    if tex and len(sources) > 1:
-        try:
-            bundle = _bundle(sources)
-            extract_source(bundle)
-            for path in sources:
-                del items[path]
-        except SourceArchiveError as exc:
-            bundle, refusal = None, f' Its TeX sources cannot stay in one bundle: {exc}.'
-            left_out.append(('the TeX sources as one bundle', f'they are attached one by one. {exc}'))
-
-    figures = {unicodedata.normalize('NFC', PurePosixPath(used.strip().strip('"')).name)
-               for text in texts for used in _FIGURE.findall(text)}
     projects = {path.with_suffix('') for path in tex}
+    documents = {path.with_suffix('') for path in tex if _DOCUMENTCLASS.search(texts[path])}
     alone = []
     for path, item in items.items():
-        if path.suffix.lower() in PICTURES and (path.name in figures or path.stem in figures):
+        if path in sources:
+            continue
+        if path in figures:
             left_out.append((path, 'a figure of the TeX sources'))
+        elif path.suffix.lower() == '.pdf' and path.with_suffix('') in documents:
+            left_out.append((path, 'taken for the PDF of the TeX document of the same name'))
         elif any(path.name.lower().endswith(end) and path.with_name(path.name[:-len(end)] or '_') in projects for end in BUILT):
             left_out.append((path, 'made by LaTeX'))
         elif path.suffix.lower() != '.pdf' and item.file_size > UPLOAD_BYTES:
             left_out.append((path, f'over {UPLOAD_BYTES >> 20} MB'))
         else:
             alone.append(path)
+
+    separate = _separate(sources, texts, {path: _names(written.get(path, '')) for path in sources})
+    if len(alone) + len(separate) > MAX_FILES:
+        separate = []
+    packed = {path: data for path, data in sources.items() if path not in separate}
+    bundle, refusal = None, ''
+    if len(packed) > 1 and any(path in packed for path in tex):
+        try:
+            bundle = _bundle(name_problem(name)[1], packed)
+            extract_source(bundle)
+        except SourceArchiveError as exc:
+            bundle, refusal = None, f' Its TeX sources cannot stay in one bundle: {exc}.'
+            left_out.append(('the TeX sources as one bundle', f'they are attached one by one. {exc}'))
+    chosen = {*alone, *separate, *(() if bundle else packed)}
+    alone = [path for path in items if path in chosen]
     if len(alone) > MAX_FILES:
         raise ValueError(f'This ZIP brings {len(alone)} files to attach, more than {MAX_FILES}.{refusal} '
                          'Unzip it and attach the files you need.')
     if sum(items[path].file_size for path in alone) > LOCAL_PDF_BYTES:
         raise ValueError(f'This ZIP expands beyond {LOCAL_PDF_BYTES >> 20} MB. Unzip it and attach the files you need.')
 
+    taken = set()
     if bundle:
         stem = PurePosixPath(name.strip()).stem.encode()[:150].decode(errors='ignore')  # a long name would be refused
-        yield name_problem(stem + '.tar.gz')[1], bundle
-    repeated = Counter(path.name.casefold() for path in alone)
+        base = name_problem(stem + '.tar.gz')[1]
+        taken.add(base.casefold())
+        # The documents first: they say what the bundle is.
+        yield base, bundle, sorted(packed, key=lambda path: path.with_suffix('') not in documents)
+    # The folders that the files do not all share stay in the names: treated/03.csv is saved as treated_03.csv.
+    shared = len(os.path.commonprefix([path.parent.parts for path in (*alone, *(packed if bundle else ()))]))
     for path in alone:
-        # run1/out.csv and run2/out.csv stay distinguishable.
-        base = '_'.join(path.parts) if repeated[path.name.casefold()] > 1 else path.name
+        base = path.name
+        # LaTeX files load each other by name: a class stays journal.cls.
+        by_name = path.suffix.lower() in SOURCE_SUFFIXES - TEX_SUFFIXES
+        for folder in () if by_name else reversed(path.parts[shared:-1]):
+            if len(folder.encode()) + len(base.encode()) >= NAME_BYTES:
+                break
+            base = folder + '_' + base
+        base = name_problem(base)[1] or 'file'
+        # A Mac folder does not tell Data.csv from data.csv.
+        base = next(free for free in numbered_names(base) if free.casefold() not in taken)
+        taken.add(base.casefold())
         pdf = path.suffix.lower() == '.pdf'
         data = _pour(package, items[path], tempfile.TemporaryFile() if pdf else io.BytesIO())
         if pdf:
             data.flush()
-        yield name_problem(base)[1] or 'file', data if pdf else data.getvalue()
+        yield base, data if pdf else data.getvalue(), [path]
+
+
+def listed(paths):
+    """At most eight paths, then their number. Names are cleaned as those of attached files are: whoever made the ZIP
+    chose them, and models read this too."""
+    shown = ['/'.join(name_problem(part)[1] or '_' for part in PurePosixPath(path).parts) for path in paths[:8]]
+    return (', '.join(path if len(path) <= 120 else '…' + path[-120:] for path in shown)
+            + (f' and {len(paths) - 8} more' if len(paths) > 8 else ''))
 
 
 def summary(left_out):
-    """What was not attached, by reason: at most eight names for each, then their number. Names are cleaned as those
-    of attached files are: whoever made the ZIP chose them, and models read this too."""
+    """What was not attached, by reason."""
     reasons = {}
     for path, reason in left_out:
-        shown = '/'.join(name_problem(part)[1] or '_' for part in PurePosixPath(path).parts)
-        reasons.setdefault(reason.rstrip('.'), []).append(shown if len(shown) <= 120 else '…' + shown[-120:])
-    return '; '.join(', '.join(paths[:8]) + (f' and {len(paths) - 8} more' if len(paths) > 8 else '') + f' ({reason})'
-                     for reason, paths in reasons.items())
+        reasons.setdefault(reason.rstrip('.'), []).append(path)
+    return '; '.join(f'{listed(paths)} ({reason})' for reason, paths in reasons.items())
