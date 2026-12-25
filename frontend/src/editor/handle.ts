@@ -14,8 +14,9 @@ export type Span = { from: number; to: number }
 /** The text file open in an editor. Lines count from 1; what a line has is null when it is not in the text. */
 export type EditorHandle = {
   text: () => string
-  /** What is selected; `backward`: drawn from its end to its start. `focused`: the editor has the keyboard. */
-  selection: () => Span & { backward: boolean; focused: boolean }
+  /** What is selected; `backward`: drawn from its end to its start. `focused`: the editor has the keyboard.
+   * `shown`: by `select`, to show a place, not by the reader. */
+  selection: () => Span & { backward: boolean; focused: boolean; shown: boolean }
   /** Select these characters, the caret at their start, and take the keyboard, without scrolling. */
   select: (from: number, to: number) => void
   focus: () => void

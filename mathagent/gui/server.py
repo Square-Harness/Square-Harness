@@ -976,7 +976,7 @@ def chat_route(h, body, id, *, code=False):
     posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
-                                       button=button, quotes=quotes.checked(body.get('quotes')),
+                                       button=button, quotes=quotes.checked(body.get('quotes'), id),
                                        quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
                                        notes_anchor=notes.checked_anchor(body.get('notes')),
                                        **({'desktop_submission': body} if h.server.hub.desktop_command is not None

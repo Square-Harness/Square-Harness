@@ -1487,6 +1487,13 @@ def chat_images(chat):
     return list(result.values())
 
 
+def holds_linked_folder(chat):
+    """Whether the conversation holds what the desktop app read in a linked folder, by itself (desktop_private_chains) or in
+    a passage that the user quoted (quotes.py). It then stays on this computer: a job repeats the whole request."""
+    return bool(desktop_private_chains(chat)) or any(
+        'folder' in quote for item in (*chat['transcript'], *inbox(chat)) for quote in item.get('quotes') or ())
+
+
 def desktop_private_chains(chat):
     """Local inspection answers stay visible after their chains leave the live checkpoints."""
     private = {state['id'] for state in all_chains(chat)

@@ -24,7 +24,7 @@ import json
 
 from . import notes
 
-# Set by the desktop runtime: the passage of the linked folder kept under a receipt, or None. Elsewhere there are none.
+# Set by the desktop runtime: the passage of the linked folder kept for a conversation under a receipt, or None. Elsewhere there are none.
 linked = None
 
 REPLY_KEYS = {'reply', 'text', 'comment'}
@@ -39,9 +39,9 @@ def _file_quote(item, comment):
     return {'file': file.strip('/'), **passage, 'comment': comment.strip()}
 
 
-def checked(value):
+def checked(value, chat=None):
     """The quotes of a request, or None: a nonempty list of {'reply', 'text', 'comment'} or {'file', 'start', 'end',
-    'text', 'comment'}. Raises ValueError for a malformed one."""
+    'text', 'comment'}. `chat`: the conversation it is for. Raises ValueError for a malformed one."""
     if value is None:
         return None
     if not isinstance(value, list) or not value:
@@ -53,7 +53,7 @@ def checked(value):
         if not isinstance(comment, str):
             raise ValueError("A quote's comment is text")
         if linked is not None and 'receipt' in keys <= {'receipt', 'comment'}:
-            found = linked(item['receipt']) if isinstance(item['receipt'], str) else None
+            found = linked(chat, item['receipt']) if isinstance(item['receipt'], str) else None
             if found is None:
                 raise ValueError('A passage of the linked folder could not be checked. Send the message again.')
             out.append({**found, 'comment': comment.strip()})

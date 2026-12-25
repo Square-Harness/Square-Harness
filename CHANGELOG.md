@@ -5,6 +5,7 @@
 - **Compile** works from a chapter: it builds the main document, and asks which one when there
   are several. LaTeX errors name the right file and line, with the cause in plain words, and a
   PDF older than its source says so.
+- A LaTeX document can no longer run a command through the name of an index or a bibliography.
 - In Square Desktop, LaTeX compiles in the linked folder: the PDF is written beside its source,
   with ⌘S, source and PDF side by side and the way from one to the other. Files outside the folder and
   closed files are not used. If LaTeX is not ready, a button opens its settings.

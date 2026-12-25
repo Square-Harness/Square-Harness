@@ -213,7 +213,7 @@ const REFUSED: Record<string, string> = {
   filter: 'A filter of this repository failed.', locked: 'Another program is using this repository.', conflict: 'Conflicts are left to resolve.',
   changed: 'Something changed since it was shown.', draft: 'This file has unsaved text.', denied: 'This was not allowed.',
   pushed: 'A server already has this commit.', exists: 'This name is taken.', name: 'This name cannot be used.', alone: 'This commit is on no branch.', elsewhere: 'This branch is open in another folder.',
-  unreached: 'The server could not be reached.', refused: 'The server refused.', behind: 'The server has commits that you do not have.', diverged: 'Your branch and the server’s went apart.',
+  unreached: 'The server could not be reached.', refused: 'The server refused.', partly: 'Not everything was sent.', behind: 'The server has commits that you do not have.', diverged: 'Your branch and the server’s went apart.',
 }
 const DOING: Record<GitRequest['verb'], string> = { git_trust: 'Git was not turned on.', git_stage: 'Not everything was staged.', git_unstage: 'Not everything was unstaged.',
   git_discard: 'Not everything was discarded.', git_undo: 'Not everything was given back.', git_commit: 'The commit failed.', git_stop: 'This could not be stopped.',
@@ -240,7 +240,7 @@ function Outcome({ outcome, folder, busy, act, onClose }: { outcome: GitOutcome;
     {!restored && <pre tabIndex={0} aria-label="The message of the undone commit">{undone.message}</pre>}{notes}{close}</div>
   if (abandoned) return <div className="git-note git-note-done" role="status">
     <strong>The merge was abandoned. Your branch is as before it.</strong>
-    {abandoned.kept && <p>The files as they were are kept in Git’s stash, as “{abandoned.kept}”. To have them back, run <code>git stash apply</code> in a terminal.</p>}{notes}{close}</div>
+    {abandoned.kept && <p>The files as they were are kept in Git’s stash, as “{abandoned.kept}”. To have them back, run <code>git stash apply --index {abandoned.oid!.slice(0, 12)}</code> in a terminal.</p>}{notes}{close}</div>
   if (server) { const { did, remote, name, commits = 0, first, note } = server; return <div className="git-note git-note-done" role="status">
     <strong>{did === 'fetch' ? `Fetched from ${remote}. Your files are the same.` : did === 'pull' ? commits ? `${plural(commits, 'commit')} pulled from ${name}.` : `${name} has nothing new.`
       : first ? `Branch ${name} published on ${remote}.` : `${plural(commits, 'commit')} pushed to ${name} on ${remote}.`}</strong>{note && <p>{note}</p>}{notes}{close}</div> }
@@ -465,7 +465,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
     : dialog?.kind === 'abandon' ? <Modal title="Abandon the merge?" icon={<UndoIcon size={18} />} onClose={closeDialog}>
       <p>{touched.length === 1 ? 'This file goes' : `These ${touched.length} files go`} back to your last commit, without what the merge brought or what you changed in {touched.length === 1 ? 'it' : 'them'} since:</p>
       <ul className="git-names">{touched.map((path) => <li key={path}>{path}</li>)}</ul>
-      <p>Square first keeps a copy of them in Git’s stash. <code>git stash apply</code>, in a terminal, brings it back.</p>
+      <p>Square first keeps a copy of them in Git’s stash, and then says how to bring it back.</p>
       <div className="modal-actions"><button type="button" className="btn" onClick={closeDialog}>Cancel</button>{answer('Abandon the merge', { verb: 'git_abort', folder, index: status.index })}</div>
     </Modal>
     : dialog?.kind === 'side' && sided?.sides ? <Modal title={`Which version of ${nameOf(sided.path)}?`} icon={<SideBySideIcon size={18} />} onClose={closeDialog}>
@@ -480,7 +480,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
       <ul className="git-names">{dialog.server.addresses.map((address, i) => <li key={i}>{address}</li>)}</ul>
       <p>Nothing is ever pushed by force: if the server has commits that you do not have, it refuses.</p>
       <div className="modal-actions"><button type="button" className="btn" onClick={closeDialog}>Cancel</button>
-        {answer(dialog.server.first ? 'Publish' : 'Push', { verb: 'git_push', folder, remote: dialog.server.remote, to: dialog.server.to, addresses: dialog.server.addresses, head: dialog.server.head })}</div>
+        {answer(dialog.server.first ? 'Publish' : 'Push', { verb: 'git_push', folder, remote: dialog.server.remote, to: dialog.server.to, addresses: dialog.server.addresses, seal: dialog.server.seal, head: dialog.server.head })}</div>
     </Modal> : null
   const branchName = <strong title={repo?.detached ? 'Detached HEAD' : 'Branch ' + (repo?.branch ?? '')}>{repo?.branch ?? (repo?.head ? 'Detached at ' + repo.head.slice(0, 7) : 'No branch')}</strong>
   return <div ref={root} className="git-panel" data-square-git-panel>

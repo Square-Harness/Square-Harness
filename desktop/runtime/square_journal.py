@@ -1070,7 +1070,7 @@ class Journal:
                     raise changed
                 stage = '.square-stage-' + uuid4().hex
                 fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
-                note, done = self.directory / (stage[14:] + '.publishing'), False
+                note, done, theirs = self.directory / (stage[14:] + '.publishing'), False, False
                 try:
                     with os.fdopen(fd, 'wb') as stream:
                         _persist(note, _encode(dict(root=str(self.root), folder=self.folder, path=path, stage=stage,
@@ -1087,13 +1087,21 @@ class Journal:
                         os.fsync(fd)
                     self.authorize()
                     _rename(parent, stage, parent, leaf, bool(before))
-                    if before and (self._held(parent, stage) or [None])[0] != digest:
-                        _rename(parent, stage, parent, leaf, True)  # another program wrote it meanwhile: theirs stays
-                        raise changed
+                    if before:
+                        theirs = True  # until it is known to be the old one
+                        try:
+                            same = self._held(parent, stage)[0] == digest
+                        except (ValueError, OSError, TypeError):
+                            same = False  # a link, a folder, or a file that cannot be read
+                        if not same:
+                            _rename(parent, stage, parent, leaf, True)  # another program put it there meanwhile: it stays
+                        theirs = False
+                        if not same:
+                            raise changed
                     done = True
                 finally:
                     try:
-                        if before or not done:
+                        if not theirs and (before or not done):
                             os.unlink(stage, dir_fd=parent)
                         os.fsync(parent)
                         note.unlink(missing_ok=True)
@@ -1112,7 +1120,7 @@ class Journal:
         except FileNotFoundError:
             return None
         _require(_kind(info, self.identity[0]) == 'file' and info.st_uid == os.geteuid(),
-                 f'{name} is a link, or belongs to another user, so Square does not replace it.')
+                 f'{name} is a link, has another name elsewhere, or belongs to another user, so Square does not replace it.')
         digest = sha256()
         with open(os.open(name, _OPEN, dir_fd=parent), 'rb') as stream:
             while piece := stream.read(shutil.COPY_BUFSIZE):

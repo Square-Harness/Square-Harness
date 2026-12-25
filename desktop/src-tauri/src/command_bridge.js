@@ -274,7 +274,7 @@
   }
   const gitOf = (button, asked) => {
     try {
-      const { verb, folder, items, operations, index, all, programs, branch, head, pushed, side, remote, to, addresses } = parse(asked)
+      const { verb, folder, items, operations, index, all, programs, branch, head, pushed, side, remote, to, addresses, seal } = parse(asked)
       if (typeof folder !== 'string') return null
       const request = { __proto__:null, verb, folder }
       if (verb === 'git_stop' || verb === 'git_fetch') return request
@@ -285,11 +285,12 @@
         return request
       }
       if (verb === 'git_push') {  // what the question shows, all of it
-        if (typeof remote !== 'string' || typeof to !== 'string' || typeof head !== 'string') return null
+        if (typeof remote !== 'string' || typeof to !== 'string' || typeof head !== 'string' || typeof seal !== 'string') return null
         request.remote = remote
         request.to = to
         request.head = head
         request.addresses = gitNames(addresses)
+        request.seal = seal
         return request.addresses?.length ? request : null
       }
       if (verb === 'git_take') {

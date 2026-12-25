@@ -107,6 +107,8 @@ enum Act {
         remote: String,
         to: String,
         addresses: Vec<String>,
+        /// Of the whole addresses, with what the question does not show.
+        seal: String,
         head: String,
     },
 }
@@ -185,7 +187,11 @@ impl Tail {
 
     fn text(&self) -> String {
         let (first, second) = self.kept.as_slices();
-        String::from_utf8_lossy(&[first, second].concat()).into_owned()
+        let kept = [first, second].concat();
+        // The word that was cut can be the end of a password, which `hide` would not know.
+        let end = kept.iter().position(u8::is_ascii_whitespace).unwrap_or(kept.len());
+        let from = if self.cut && kept[..end].contains(&b'@') { end } else { 0 };
+        String::from_utf8_lossy(&kept[from..]).into_owned()
     }
 }
 
@@ -1647,33 +1653,40 @@ impl<'a> Work<'a> {
             self.run(command, Some(&input), None)?.ok().map(drop)
         };
         let unkept = |why: String| refusal(if why == STOPPED { "stopped" } else { "failed" }, format!("Square could not keep a copy of your files, so the merge was not abandoned. {why}"));
-        add(Some(&copy), &work).map_err(unkept)?;
-        let mut command = self.command(&[], &["write-tree"]);
-        command.env("GIT_INDEX_FILE", &copy);
-        let tree = line(&self.run(command, None, None)?.ok().map_err(unkept)?);
+        let write = || -> Result<String, String> {
+            let mut command = self.command(&[], &["write-tree"]);
+            command.env("GIT_INDEX_FILE", &copy);
+            Ok(line(&self.run(command, None, None)?.ok()?))
+        };
+        // What is staged, first: the disk can hold another text, or none. A conflict has no staged text but the disk's.
+        let (unsettled, others): (Vec<_>, Vec<_>) = work.iter().copied().partition(|name| conflicts.contains_key(*name));
+        add(Some(&copy), &unsettled).map_err(unkept)?;
+        let index_tree = write().map_err(unkept)?;
+        add(Some(&copy), &others).map_err(unkept)?;
+        let tree = write().map_err(unkept)?;
         if versions() != before {
             return Err(refusal("changed", "A file changed at the same time. Nothing was done."));
         }
         let mut kept = None;
-        if self.commit_at(&head)?.0 != tree {
+        let there = self.commit_at(&head)?.0;
+        if there != tree || there != index_tree {
             let merged = self.message()?.unwrap_or_default();
             let name = format!("Merge abandoned: {}", subject(merged.as_bytes()));
             // As `git stash` makes its own, with the name it signs them with when it knows no other.
-            let make = |parents: &[&str]| -> Result<String, String> {
-                let mut args = vec!["commit-tree", tree.as_str(), "--no-gpg-sign"];
+            let make = |tree: &str, parents: &[&str]| -> Result<String, String> {
+                let mut args = vec!["commit-tree", tree, "--no-gpg-sign"];
                 parents.iter().for_each(|parent| args.extend(["-p", parent]));
                 let made = self.run(self.command(&["user.name=git", "user.email=git@stash"], &args), Some(name.as_bytes()), None)?;
                 Ok(line(&made.ok()?))
             };
-            let staged = make(&[&head]).map_err(unkept)?;
-            let whole = make(&[&head, &staged]).map_err(unkept)?;
+            let staged = make(&index_tree, &[&head]).map_err(unkept)?;
+            let whole = make(&tree, &[&head, &staged]).map_err(unkept)?;
             self.run(self.command(&["user.name=git", "user.email=git@stash"], &["stash", "store", "-q", "-m", &name, &whole]), None, None)?.ok().map_err(unkept)?;
-            kept = Some(name);
+            kept = Some((name, whole));
         }
         let copied = || if kept.is_some() { " A copy of your files is in Git’s stash." } else { "" };
         // Git refuses to take away what is neither staged nor committed. All of it is kept now.
-        let loose: Vec<_> = work.iter().filter(|name| !conflicts.contains_key(**name)).copied().collect();
-        add(None, &loose).map_err(|e| refusal("failed", format!("The merge was not abandoned.{} {e}", copied())))?;
+        add(None, &others).map_err(|e| refusal("failed", format!("The merge was not abandoned.{} {e}", copied())))?;
         let ended = self.long(self.command(&["submodule.recurse=false"], &["merge", "--abort"]), Stdio::null(), answer)?;
         if self.place.operation().is_some() {
             return Err(if ended.stopped {
@@ -1682,7 +1695,7 @@ impl<'a> Work<'a> {
                 refusal("kept", format!("Git did not abandon this merge.{}", copied()))
             });
         }
-        answer.abandoned = json!({"kept":kept});
+        answer.abandoned = json!({"kept":kept.as_ref().map(|(name, _)| name), "oid":kept.as_ref().map(|(_, oid)| oid)});
         Ok(())
     }
 
@@ -1741,17 +1754,25 @@ impl<'a> Work<'a> {
         })
     }
 
-    fn addresses(&self, remote: &str, push: bool) -> Result<Vec<String>, Refusal> {
+    /// As the user reads them, and as Git uses them.
+    fn addresses(&self, remote: &str, push: bool) -> Result<(Vec<String>, String), Refusal> {
+        // Git also takes a name for a group of servers, or looks for it in files older than the settings.
+        let (own, group) = (format!("remote.{remote}.url"), format!("remotes.{remote}"));
+        let settings = self.settings()?;
+        if !settings.iter().any(|(_, key, ..)| *key == own) || settings.iter().any(|(_, key, ..)| key.eq_ignore_ascii_case(&group)) {
+            return Err(refusal("server", "This server is described in a way that Square does not follow. Use Git in a terminal here."));
+        }
         let args = [&["remote", "get-url", "--all"][..], if push { &["--push"] } else { &[] }, &["--", remote]].concat();
         let found = self.read(&args)?.ok()?;
-        String::from_utf8_lossy(&found).lines().map(|address| {
+        let shown = String::from_utf8_lossy(&found).lines().map(|address| {
             // `name::address`: a program of that name would speak to the server.
             let own = address.split_once("::").is_some_and(|(name, _)| name.chars().all(|c| c.is_alphanumeric() || "-+._".contains(c)));
             if own {
                 return Err(refusal("server", "This server needs a program of its own. Use Git in a terminal here."));
             }
             Ok(shown_address(address))
-        }).collect()
+        }).collect::<Result<_, _>>()?;
+        Ok((shown, format!("{:x}", Sha256::digest(&found))))
     }
 
     fn count(&self, args: &[&str]) -> Result<u64, String> {
@@ -1788,8 +1809,9 @@ impl<'a> Work<'a> {
             Some(oid) => (self.count(&[&head, &format!("^{oid}")])?, self.count(&[oid, &format!("^{head}")])?),
             None => (self.count(&[&head, "--not", &format!("--remotes={remote}")])?, 0),
         };
+        let (addresses, seal) = self.addresses(&remote, true)?;
         Ok(Server {
-            addresses: self.addresses(&remote, true)?,
+            addresses, seal,
             // Not when the user pulls from one server and pushes to another.
             follow: from.is_none() || follows.is_none() || near && follows != Some(to.as_str()),
             first: kept.is_none(),
@@ -1811,13 +1833,10 @@ impl<'a> Work<'a> {
         self.addresses(remote, false)?;
         let settings = self.settings()?;
         let key = format!("remote.{remote}.fetch");
-        // Anything but a full name outside refs/heads can name a branch of the user's.
-        let into_branches = |value: &str| {
-            let to = value.split_once(':').map_or("", |(_, to)| to.split('*').next().unwrap_or(to));
-            !to.is_empty() && (!to.starts_with("refs/") || to.starts_with("refs/heads") || "refs/heads/".starts_with(to))
-        };
-        if settings.iter().any(|(_, name, value, _)| *name == key && into_branches(value)) {
-            return Err(refusal("server", "This server is set to write over your own branches. Use Git in a terminal here."));
+        // Anywhere else it can be a branch of the user's or their stash, also under another spelling of the same file.
+        let apart = |value: &str| value.split_once(':').is_none_or(|(_, to)| to.is_empty() || to.starts_with("refs/remotes/") || to.starts_with("refs/tags/"));
+        if settings.iter().any(|(_, name, value, _)| *name == key && !apart(value)) {
+            return Err(refusal("server", "This server is set to write elsewhere than in its own branches here. Use Git in a terminal."));
         }
         let args = ["fetch", "-q", "--no-progress", "--no-recurse-submodules", "--no-auto-gc", "--", remote];
         let ended = self.long(self.command(&[], &args), Stdio::null(), answer)?;
@@ -1898,9 +1917,9 @@ impl<'a> Work<'a> {
     }
 
     /// Send the commit that was shown where the question said. Without a force a server refuses to lose anything.
-    fn push(&self, remote: &str, to: &str, addresses: &[String], head: &str, answer: &mut Answer) -> Result<(), Refusal> {
+    fn push(&self, remote: &str, to: &str, addresses: &[String], seal: &str, head: &str, answer: &mut Answer) -> Result<(), Refusal> {
         let now = self.server()?;
-        if now.remote != remote || now.to != to || now.addresses != addresses || now.head != head {
+        if now.remote != remote || now.to != to || now.addresses != addresses || now.seal != seal || now.head != head {
             return Err(refusal("changed", "What would be sent, or where, is no longer what was shown. Nothing was sent."));
         }
         if now.behind > 0 {
@@ -1915,6 +1934,9 @@ impl<'a> Work<'a> {
         if !ended.well {
             if ended.stopped {
                 return Err(refusal("stopped", "This was stopped. The server may have received it all the same: fetch to know."));
+            }
+            if now.addresses.len() > 1 {
+                return Err(refusal("partly", "This server has several addresses, and Git could not send to all of them. Some may have received it: read below, or fetch to know."));
             }
             return Err(Self::unanswered(&ended, "The server refused this push. It may have commits that you do not have, or not allow this. Nothing was forced. Fetch, then look again."));
         }
@@ -1939,6 +1961,7 @@ struct Server {
     /// The full name of the branch there.
     to: String,
     addresses: Vec<String>,
+    seal: String,
     branch: String,
     head: String,
     commits: u64,
@@ -1952,7 +1975,7 @@ struct Server {
 impl Server {
     fn view(self) -> Value {
         let name = self.to.strip_prefix("refs/heads/").unwrap_or(&self.to);
-        json!({"remote":self.remote, "to":self.to, "name":name, "addresses":self.addresses, "branch":self.branch, "head":self.head,
+        json!({"remote":self.remote, "to":self.to, "name":name, "addresses":self.addresses, "seal":self.seal, "branch":self.branch, "head":self.head,
             "commits":self.commits, "behind":self.behind, "first":self.first, "follow":self.follow})
     }
 }
@@ -1973,17 +1996,17 @@ fn split_user(rest: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// An address without the name, the password or the token that it can hold.
+/// An address without the password or the token that it can hold. The user of SSH stays: it says whose folder this is.
 fn shown_address(address: &str) -> String {
     let Some((scheme, rest)) = address.split_once("://") else {
-        // `user@host:path`, or a folder of this computer.
-        let colon = address.find(':').filter(|colon| !address[..*colon].contains('/'));
-        return match colon.and_then(|colon| address[..colon].rfind('@')) {
-            Some(at) => address[at + 1..].to_owned(),
-            None => address.to_owned(),
-        };
+        // `user@host:path`, where the user is part of the place, or a folder of this computer.
+        return address.to_owned();
     };
-    let place = split_user(rest).1;
+    let (user, place) = split_user(rest);
+    if let Some(user) = user.filter(|_| scheme.eq_ignore_ascii_case("ssh")) {
+        let name = user.split(':').next().unwrap_or_default();
+        return format!("{scheme}://{name}@{}", place.split(['?', '#']).next().unwrap_or_default());
+    }
     format!("{scheme}://{}", place.split(['?', '#']).next().unwrap_or_default())
 }
 
@@ -2466,7 +2489,7 @@ impl Commands {
                 Act::GitAbort { index } => work.abort(index, &seen.drafts, &mut answer),
                 Act::GitFetch {} => work.fetch(&mut answer),
                 Act::GitPull { head } => work.pull(head, &seen.drafts, &mut answer),
-                Act::GitPush { remote, to, addresses, head } => work.push(remote, to, addresses, head, &mut answer),
+                Act::GitPush { remote, to, addresses, seal, head } => work.push(remote, to, addresses, seal, head, &mut answer),
                 Act::GitTrust { .. } | Act::GitStop {} | Act::GitUndo { .. } => unreachable!("answered above"),
             })
         };

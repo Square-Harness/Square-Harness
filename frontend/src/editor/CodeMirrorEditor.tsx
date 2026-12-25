@@ -253,15 +253,17 @@ function codeMirrorHandle(view: EditorView, scroller: HTMLElement, listeners: Se
     return shapeOf(rowOf, origin, { start: posOf(Math.max(from, first)), end: posOf(Math.min(to, last)) })?.rows ?? []
   }
   const focused = () => document.activeElement === content
+  let shown: EditorSelection | null = null  // the last selection that `select` made
   return {
     text,
     selection: () => {
       const { from, to, head, anchor } = view.state.selection.main
-      return { from, to, backward: head < anchor, focused: focused() }
+      return { from, to, backward: head < anchor, focused: focused(), shown: view.state.selection === shown }
     },
     select: (from, to) => {
       content.focus({ preventScroll: true })
       view.dispatch({ selection: EditorSelection.single(clamp(to), clamp(from)) })
+      shown = view.state.selection
     },
     focus: () => view.focus(),
     lineInView: () => {

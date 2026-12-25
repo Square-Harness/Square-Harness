@@ -67,7 +67,7 @@ export type GitRequest = { verb: 'git_stop'; folder: string }
   | { verb: 'git_abort'; folder: string; index: string }
   | { verb: 'git_fetch'; folder: string }
   | { verb: 'git_pull'; folder: string; head: string }
-  | { verb: 'git_push'; folder: string; remote: string; to: string; addresses: string[]; head: string }
+  | { verb: 'git_push'; folder: string; remote: string; to: string; addresses: string[]; seal: string; head: string }
   | { verb: 'git_commit'; folder: string; index: string; all: GitItem[] | null }
 export type GitRefusal = { path: string | null; code: string; note: string }
 export interface GitReply {
@@ -81,11 +81,11 @@ export interface GitReply {
   branch?: null | { name: string; created: boolean; note: string | null }
   undone?: null | { oid: string; subject: string; message: string }
   /** A merge given up. `kept`: the name in Git's stash of the files as they were; null when nothing was to be kept. */
-  abandoned?: null | { kept: string | null }
+  abandoned?: null | { kept: string | null; oid: string | null }
   server?: null | { did: 'fetch' | 'pull' | 'push'; remote: string; name?: string; commits?: number; first?: boolean; note?: string | null }
 }
 /** Where a push goes, as last seen here. `first`: never seen there. `follow`: the branch follows it afterwards. */
-export interface GitServer { remote: string; to: string; name: string; addresses: string[]; branch: string; head: string; commits: number; behind: number; first: boolean; follow: boolean }
+export interface GitServer { remote: string; to: string; name: string; addresses: string[]; /** Of the whole addresses, with what is not shown. */ seal: string; branch: string; head: string; commits: number; behind: number; first: boolean; follow: boolean }
 export interface GitBranch { name: string; oid: string; /** The other folder where it is open. */ elsewhere: string | null }
 /** `pushed`: the branches of a server that hold it, as last seen here. */
 export interface GitLast { oid: string; subject: string; message: string; parents: number; pushed: string[] }

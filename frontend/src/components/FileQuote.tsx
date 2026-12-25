@@ -47,7 +47,7 @@ export function fileSource(of: Quoted, editor: RefObject<EditorHandle | null>): 
     placeholder: 'Comment on this passage',
     pick(): Picked | null {
       const selected = editor.current?.selection()
-      if (!editor.current || !selected?.focused || selected.from === selected.to) return null
+      if (!editor.current || !selected?.focused || selected.shown || selected.from === selected.to) return null
       const lines = fileLines(editor.current.text())
       const span = asked(lines, { id: '', start: posOfOffset(lines, selected.from), end: posOfOffset(lines, selected.to) })
       const bounds = boundsOf(lines, span)

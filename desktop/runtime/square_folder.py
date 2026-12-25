@@ -319,9 +319,10 @@ class Folder:
             self.quoted[chat] = kept
         return {'quotes': rows}
 
-    def linked_quote(self, receipt):
+    def linked_quote(self, chat, receipt):
         with self.lock:
-            return next((dict(found[receipt]) for found in self.quoted.values() if receipt in found), None)
+            found = self.quoted.get(chat, {}).get(receipt)
+            return dict(found) if found else None
 
     @staticmethod
     def _fixed(journal, path):

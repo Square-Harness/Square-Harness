@@ -16,6 +16,7 @@ the mathematics: the user writes up results they have checked, and the document 
 """
 from .reporting import usage_footer
 import atexit
+import contextlib
 import copy
 from difflib import SequenceMatcher
 from functools import cache
@@ -34,6 +35,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1521,13 +1523,67 @@ def _read_everywhere(reads, live):
         if path.suffix == '.blg':
             names.update(_READ_BY_BIBTEX.findall(text))
             continue
-        for line in text.splitlines():
+        for line in filter(None, text.split('\n')):  # a name can hold any other separator
             kind, _, name = line.partition(' ')
             if kind == 'INPUT':
                 names.add(name)
             elif kind not in ('OUTPUT', 'PWD') or name.lower().endswith('.fls'):
                 return None
     return names
+
+
+# What a document names never reaches a shell: latexmk gives such names to makeindex, kpsewhich, BibTeX and Biber.
+_NO_SHELL = (
+    "$makeindex = 'internal square_run makeindex %O -o %D %S'; $bibtex = 'internal square_bib bibtex %O %S'; "
+    'use File::Copy (); $main::square_run = 0; '
+    'sub square_run { return system { $_[0] } @_; } '
+    # With SQUARE_READS, the list of the files that each run opened goes there, where TeX cannot write: the next run
+    # replaces that list, and what a run read can come back through an .aux.
+    'sub square_keep { my ($name, $kind) = @_; $ENV{SQUARE_READS} or return; $main::square_run++; '
+    'File::Copy::copy("$name$kind", sprintf("%s/%06d%s", $ENV{SQUARE_READS}, $main::square_run, $kind)); } '
+    'sub square_bib { my @run = @_; s/^--configfile=.*/--configfile=$ENV{SQUARE_BIBER_CONF}/s for @run; '
+    'my $failed = square_run(@run); my $name = $run[-1]; $name =~ s/\\.(?:aux|bcf)$//; '
+    'square_keep($name, ".blg"); return $failed; } '
+    'no warnings "redefine"; '
+    "sub kpsewhich { open(my $found, '-|', 'kpsewhich', @_) or return (); my @names = <$found>; close $found; "
+    's/\\r?\\n$// for @names; return @names; }')
+_SEATBELT = '/usr/bin/sandbox-exec'
+# What programs of macOS, Homebrew and TeX are made of. Everything else is the user's.
+_SYSTEM = ('/System', '/usr', '/bin', '/sbin', '/Library', '/opt', '/dev', '/private/var/db/timezone', '/private/var/select',
+           '/private/etc/ssl')
+
+
+def _confined(command, base, top, trees, closed, own, check):
+    """The command, held by macOS: it reads the visible files of `base`, the system's and TeX's, writes only in the scratch
+    folder `top` and TeX's caches, and reaches no network. None where there is no such thing. The lists of what was read
+    (_kept_out) then only say what was refused: a document can falsify them."""
+    if sys.platform != 'darwin' or not os.path.exists(_SEATBELT):
+        return None
+    real, said = os.path.realpath, lambda path: '"' + str(path).replace('\\', '\\\\').replace('"', '\\"') + '"'
+    base, top = real(base), real(top)
+    programs = [os.path.dirname(real(trees[0]))]  # beside texmf-dist: a TeX of the user's own
+    for program in (command[0], shutil.which('perl'), shutil.which('biber')):
+        folder = os.path.dirname(real(program)) if program else ''
+        if os.path.basename(folder) == 'bin':
+            programs.append(os.path.dirname(folder))
+    home = Path(real(os.path.expanduser('~')))
+    programs = [path for path in programs if not home.is_relative_to(path) and not Path(base).is_relative_to(path)]
+    shut = []
+    for folder, folders, files in os.walk(base):
+        check()
+        inside = lambda name: os.path.relpath(os.path.join(folder, name), base)
+        for names in (folders, files):
+            shut += [os.path.join(folder, name) for name in names if name.startswith('.') or closed(inside(name))]
+        folders[:] = [name for name in folders if not name.startswith('.') and not closed(inside(name))]
+    under = lambda paths: ' '.join(f'(subpath {said(path)})' for path in dict.fromkeys(paths))
+    trees = [real(tree) for tree in trees]
+    rules = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(deny file-read-data)',
+             f'(allow file-read-data (literal "/") {under([*_SYSTEM, *programs, *trees, base])}'
+             + (f' (literal {said(real(own))})' if own else '') + ')']
+    if shut:
+        rules.append(f'(deny file-read-data {under(shut)})')
+    rules += [f'(allow file-read-data {under([top])})', f'(allow file-write* {under([top, *trees])} (subpath "/dev"))']
+    return [_SEATBELT, '-p', '\n'.join(rules), *command]
 
 
 def _kept_out(names, folder, top, source, base, closed, trees):
@@ -1776,26 +1832,32 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
                      'cannot check what the document reads. Nothing was compiled.'}]}
         # A biber.conf of the project can send Biber's output anywhere, over a user's file: only the user's own is read.
         own, settings = os.path.expanduser('~/.biber.conf'), '--noconf'
-        if os.path.isfile(own):
+        if not os.path.isfile(own):
+            own = None
+        else:
             env['SQUARE_BIBER_CONF'], settings = own, '--configfile="$SQUARE_BIBER_CONF"'
         # -norc: a user's latexmkrc may move document.log (for example $aux_dir), and the log is read below.
         command = [exe, '-norc', '-pdf', '-recorder', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
                    '-no-shell-escape', *(['-synctex=1'] if synctex else []),
-                   '-e', f"$biber = '{'internal square_bib ' if closed is not None else ''}biber {settings} %O %S';",
+                   '-e', f"$biber = 'internal square_bib biber {settings} %O %S'; {_NO_SHELL}",
                    # -f goes on after a bibliography error, as a TeX editor does. An error of LaTeX itself is final:
                    # another run would take as long to say the same.
                    *(['-f', '-e', "$pdflatex = 'internal square_latex pdflatex %O %S'; "
                       'sub square_latex { system(@_) and exit 12; return 0; }'] if search is not None and closed is None else []),
-                   # The same, and after each run its list of the files it opened goes where TeX cannot write: the next
-                   # run replaces that list, and what a run read can come back through an .aux.
-                   *(['-f', '-e', "$pdflatex = 'internal square_latex pdflatex %O %S'; $bibtex = 'internal square_bib bibtex %O %S'; "
-                      'use File::Copy (); $main::square_run = 0; '
-                      'sub square_keep { my ($name, $kind) = @_; $main::square_run++; '
-                      'File::Copy::copy("$name$kind", sprintf("%s/%06d%s", $ENV{SQUARE_READS}, $main::square_run, $kind)); } '
-                      f'sub square_latex {{ my $failed = system(@_); square_keep("{name}", ".fls"); exit 12 if $failed; return 0; }} '
-                      'sub square_bib { my @run = @_; s/^--configfile=.*/--configfile=$ENV{SQUARE_BIBER_CONF}/ for @run; '
-                      'my $failed = system(@run); my $name = $run[-1]; $name =~ s/\\.(?:aux|bcf)$//; '
-                      'square_keep($name, ".blg"); return $failed; }'] if closed is not None else []), main]
+                   *(['-f', '-e', "$pdflatex = 'internal square_latex pdflatex %O %S'; "
+                      f'sub square_latex {{ my $failed = system(@_); square_keep("{name}", ".fls"); exit 12 if $failed; return 0; }}']
+                     if closed is not None else []), main]
+        if closed is not None:
+            try:
+                command = _confined(command, base, top, trees, closed, own, check)
+            except TimeoutError:
+                return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
+                    {'file': None, 'line': None, 'message': 'The linked folder holds too many files to be read in the time allowed. '
+                     'Link the folder of the document alone.'}]}
+            if command is None:
+                return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
+                    {'file': None, 'line': None, 'message': 'On this system Square cannot keep LaTeX inside the linked folder, so it '
+                     'does not compile there yet. Copy the document to the workspace to compile it.'}]}
         timed_out = False
         # What the compiler prints is also in document.log, which is read below: it goes nowhere else.
         with _COMPILERS_LOCK:
@@ -1831,7 +1893,11 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
                     'hidden': 'The document writes over the list of the files that LaTeX read, so Square cannot check them.'}[why]
             return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [],
                     'kept_out': {'name': name_read, 'why': why}, 'errors': [{'file': None, 'line': None, 'message': said}]}
+        unopened = []
         if closed is not None:
+            with contextlib.suppress(OSError):
+                unopened = re.findall(r"^I couldn't open (?:database|style) file (.+)$", Path(folder, name + '.blg').read_text(
+                    encoding='utf-8', errors='replace'), re.M)
             opened = _read_everywhere(reads, Path(folder, name + '.fls'))
             if timed_out:  # stopped in the middle of a run, whose list is not complete
                 return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
@@ -1913,7 +1979,7 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, bas
                           for file in _outside_inputs(top, folder, main, contents, exe, env, deadline))
     if closed is not None:
         said = [line for line in log.splitlines() if line.startswith('! ')] + [m for *_, m in texcheck.file_line_errors(log, True)]
-        lost = [texcheck.missing_file(line) for line in said] + absent
+        lost = [texcheck.missing_file(line) for line in said] + absent + unopened
         if found := _unreachable(filter(None, lost), source, base, closed):
             return kept(*found)
     errors = [{'file': name, 'line': int(line), 'message': message.strip()[:300]}

@@ -24,7 +24,6 @@ from . import share_outputs, store
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_SNAPSHOT = 32 * 1024 * 1024
 MAX_FILES = 2048
-LINKED_PASSAGE = '(A passage of a file of the linked folder, not included.)'
 _UNAVAILABLE = (store.NotFound, AgentError, OSError, ValueError, KeyError, TypeError)
 _MARKDOWN_URL = re.compile(r'(!?\[[^\]\n]*\]\(<?)([^\s)>]+)(>?(?:\s+"[^"\n]*")?\))')
 _TEX_COMMAND = re.compile(r'\\([A-Za-z]+)')
@@ -155,7 +154,7 @@ class _Snapshot:
         # Where the two cases cannot be distinguished, publish only the passage.
         quoted = item.get('quote_only')
         if quoted is None:
-            sources = [q['file'] for q in item.get('quotes') or [] if q.get('file') and not q.get('folder')]
+            sources = [q['file'] for q in item.get('quotes') or [] if q.get('file')]
             quoted = [name for name in paths if any(path == name or path.endswith('/' + name) for path in sources)]
         if quoted:
             paths = [name for name in paths if name not in quoted]
@@ -250,10 +249,7 @@ class _Snapshot:
             if text or files or (role == 'user' and item.get('quotes')):
                 entry = self.entry(self.messages, title, text, role=role, time=item.get('time'), files=files)
                 if role == 'user' and item.get('quotes'):
-                    # What a linked folder holds is never published by a tool or a card either.
-                    if any('folder' in q for q in item['quotes']):
-                        self.warn('Passages quoted from a linked folder were omitted.')
-                    entry['quotes'] = [{'text': LINKED_PASSAGE if 'folder' in q else q['text'], 'comment': q.get('comment', ''),
+                    entry['quotes'] = [{'text': q['text'], 'comment': q.get('comment', ''),
                                         **({'file': True} if 'file' in q else {})} for q in item['quotes']]
                     for quote in entry['quotes']:
                         self.count_text(quote['text'], quote['comment'])
@@ -463,8 +459,8 @@ class _Snapshot:
 
 
 def export(root, chat, view, investigation_view, output, *, base=None):
-    if store.desktop_private_chains(chat):
-        raise ValueError('This conversation contains a private desktop inspection and cannot be shared.')
+    if store.holds_linked_folder(chat):
+        raise ValueError('This conversation contains text of a linked folder and cannot be shared.')
     chat = _published(chat)
     view = {**view, 'transcript': [row for row, kept in zip(view['transcript'], chat['transcript']) if kept]}
     with ZipFile(output, 'w') as archive:

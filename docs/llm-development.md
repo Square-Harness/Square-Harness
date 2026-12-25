@@ -4912,7 +4912,11 @@ changes. Rules to keep:
   file that any pass of TeX, BibTeX or Biber opened is resolved (links and `..` followed) and must be in the
   scratch folder, in a TeX tree or among the visible files of the linked folder. Otherwise neither the PDF
   nor a line of the log leaves the function. The lists are copied after each pass, out of TeX's
-  reach, and a document that writes over them is refused. It is a check after reading, not a sandbox.
+  reach, but a document can falsify them: they only say what was refused. What enforces it is
+  `writeup._confined`, a macOS sandbox without network that reads the linked folder, TeX and the system, and
+  writes in the scratch folder. Without it (other systems), nothing compiles there.
+- In every build, the names a document gives never reach a shell (`writeup._NO_SHELL`): latexmk would pass them to
+  one for `kpsewhich`, `makeindex` and BibTeX, whatever `-no-shell-escape` says.
 - Compile runs without the lock of the changes; `publish` takes it, checks the permission again and
   compares the PDF on disk with the one seen before.
 - Only a gesture compiles: `command_bridge.js` takes the source, the drafts and the chosen document from the

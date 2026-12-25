@@ -982,8 +982,8 @@ mine**, **Keep theirs** or **Keep both** edits the text, and ⌘Z brings it back
 click **Mark as resolved**. For a file that Square cannot show as text, or that one side
 deleted, **Use one version of the file**, on its row, takes a whole side. Then commit to finish the merge.
 **Abandon the merge…**, above the lists, puts the files back as they were before it. It
-first keeps your version of them in Git's stash: `git stash list` shows it, and `git stash
-apply` brings it back in a terminal. Finish or abandon a rebase in a terminal.
+first keeps them in Git's stash, as they are and as they were staged, and gives you the
+command that brings them back in a terminal. Finish or abandon a rebase in a terminal.
 
 **More Git actions** (**⋯**) holds **Fetch**, **Pull** and **Push**. Square contacts the
 server only when you click one of them. Fetch brings the commits of the server and changes
@@ -1050,8 +1050,8 @@ PDF, and both side by side work as in the workspace. Only your own click
 or shortcut compiles. The PDF is written beside its `.tex`; the `.aux` and `.log` files stay out
 of your folder. A PDF that Square did not make is replaced only if you agree. A document that
 reads a file Square keeps closed (such as `.env`) or a file outside the linked folder is
-refused: to use shared files above it, link the folder that holds both. Your own LaTeX packages
-are read. You can save and undo while it compiles; if you unlink the folder meanwhile, no PDF
+refused: to use shared files above it, link the folder that holds both. LaTeX has no network there.
+Your own LaTeX packages are read. This needs macOS for now. You can save and undo while it compiles; if you unlink the folder meanwhile, no PDF
 is written. If LaTeX is not ready, the viewer offers **Open LaTeX Settings**.
 
 **Plans, progress and reviews.** In ordinary Desktop chats, the Assistant
@@ -4035,8 +4035,8 @@ send**. As you send, Square looks for each passage in the file on disk. If it wa
 changed or renamed, or if the conversation is no longer linked to that folder, nothing
 is sent: a line says which passage, and your message stays in the box. There is no
 Reply on a file the Assistant may not read: a secret, a dependency, build output, or
-a repository that is not linked. A shared copy of the conversation keeps your comment
-and leaves the passage out.
+a repository that is not linked. A conversation that holds such a passage cannot be
+shared, nor joined to feedback, as when the Assistant read the folder itself.
 
 Rendered Markdown notes are the exception: they keep their own conversation
 and their block-by-block **Ask** (see
