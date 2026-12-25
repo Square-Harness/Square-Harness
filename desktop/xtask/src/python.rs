@@ -250,7 +250,7 @@ for package in ('pypdf','openpyxl','python-docx','xlsxwriter','defusedxml'):
     assert distribution(package).version
 import square_desktop, github_read, square_compatible, square_inspection, square_git, square_files
 import square_changes, square_journal, square_review, square_events
-import square_git_status, square_git_view, square_git_write
+import square_git_status, square_git_view, square_git_write, square_snapshot
 assert github_read.schema()['function']['name'] == 'github_read'
 assert files('mathagent').joinpath('desktop_launch.json').is_file()
 from mathagent.desktop_launch import load as load_desktop_launch
@@ -362,6 +362,7 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
         "square_journal.py",
         "square_review.py",
         "square_review_state.py",
+        "square_snapshot.py",
         "square_events.py",
     ] {
         fs::copy(

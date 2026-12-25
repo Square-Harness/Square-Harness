@@ -19,6 +19,8 @@ export type ReviewChange = { id: number; before: [number, number]; after: [numbe
 export interface ReviewRow {
   id: string; digest: string; path: string; was: string | null; kind: 'created' | 'deleted' | 'moved' | 'modified'; missing: boolean
   changes: ReviewChange[]; additions: number; deletions: number; can_keep: boolean; can_undo: boolean; reason: string
+  /** A command changed it, or another application while the command ran. */
+  command: boolean
 }
 export type Undone = { id: string; path: string; created: number }
 export interface ReviewList extends Answer {
@@ -26,6 +28,8 @@ export interface ReviewList extends Answer {
   /** What Redo can bring back, latest first. */
   undone: Undone[]
   problems: { id: string; reason: string; recovery_path?: string }[]
+  /** What commands changed, latest first. `note`: what this list may lack. */
+  commands: { id: string; files: string[]; note: string }[]
 }
 /** A row with its two texts as they are on the disk. `sha256`: of the file. */
 export type ReviewFile = Answer & ReviewRow & { before: string | null; after: string | null; sha256: string | null }

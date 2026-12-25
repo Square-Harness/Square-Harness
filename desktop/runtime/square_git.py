@@ -542,34 +542,40 @@ class Git:
         """How each working file differs from the last commit, by name only: one Git status, whatever the size of the
         files. `compare` gives their contents. An ignored folder is one entry, ending with '/'."""
         with self._open() as run:
-            reasons = set()
-            head, _, changes = self._observe(run, reasons, '--ignored=matching')
-            before = self._manifest(run, head) if head else {}
-            files = {}
-            for path, change in sorted(changes.items()):
-                folder = path.endswith('/')
-                name = path.removesuffix('/')
-                # A folder is listed when the files in it could be.
-                if not path_valid(name) or not self.allows(name + '/file' if folder else name):
-                    reasons.add('excluded')
-                    continue
-                if change == '!!':
-                    files[path] = 'ignored'
-                    continue
-                stamp = self._working_stamp(name)
-                if folder or stamp is None:
-                    reasons.add('unsupported')
-                elif stamp == 'absent':
-                    if path in before:
-                        files[path] = 'deleted'
-                elif path not in before:
-                    files[path] = 'new'
-                elif 'U' in change:
-                    files[path] = 'conflicted'
-                # Staged, then put back: Git reports two changes that cancel out.
-                elif change[0] == '.' or change[1] == '.' or not self._committed(path, before[path], stamp[1]):
-                    files[path] = 'modified'
-            return head, files, _coverage(reasons)
+            return self._states(run)
+
+    def _states(self, run, odd=None):
+        """`odd`: a set that takes the names left out because they are links, nested repositories and the like."""
+        reasons = set()
+        head, _, changes = self._observe(run, reasons, '--ignored=matching')
+        before = self._manifest(run, head) if head else {}
+        files = {}
+        for path, change in sorted(changes.items()):
+            folder = path.endswith('/')
+            name = path.removesuffix('/')
+            # A folder is listed when the files in it could be.
+            if not path_valid(name) or not self.allows(name + '/file' if folder else name):
+                reasons.add('excluded')
+                continue
+            if change == '!!':
+                files[path] = 'ignored'
+                continue
+            stamp = self._working_stamp(name)
+            if folder or stamp is None:
+                reasons.add('unsupported')
+                if odd is not None:
+                    odd.add(path)
+            elif stamp == 'absent':
+                if path in before:
+                    files[path] = 'deleted'
+            elif path not in before:
+                files[path] = 'new'
+            elif 'U' in change:
+                files[path] = 'conflicted'
+            # Staged, then put back: Git reports two changes that cancel out.
+            elif change[0] == '.' or change[1] == '.' or not self._committed(path, before[path], stamp[1]):
+                files[path] = 'modified'
+        return head, files, _coverage(reasons)
 
     def _committed(self, path, entry, mode):
         if not entry or entry[0] != mode:

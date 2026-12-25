@@ -8,6 +8,7 @@ mod changes;
 mod checks;
 mod git;
 mod permissions;
+mod snapshot;
 use crate::{automatic, github_reads::Login, host_process};
 use bindings::{Binding, Selection};
 use checks::{Activity, Evidence};
@@ -483,6 +484,7 @@ fn message_digest(message: &Value) -> Result<[u8; 32], String> {
 #[derive(Default)]
 struct Session {
     closed: bool,
+    closing: Arc<AtomicBool>, // the same, for a thread that holds no lock
     base: Option<Folder>,
     root: Option<Folder>,
     // The global root owns Square storage. Per-chat folders own command
@@ -1124,6 +1126,11 @@ impl Commands {
         };
         let worker = job.clone();
         let notify = self.notify.clone();
+        // The files this command changes, for To review. It never keeps the command from running.
+        let mut photo = match execution {
+            Execution::Restricted(_) => None,
+            _ => snapshot::Photo::new(self, session, job),
+        };
         session.workers.retain(|w| !w.is_finished());
         let launch = std::thread::Builder::new()
             .name("desktop-command".into())
@@ -1132,6 +1139,9 @@ impl Commands {
                 // A pause/stop or grant change can still prevent dispatch.
                 let interrupted =
                     || cancel.load(Ordering::Acquire) || revoked.load(Ordering::Acquire);
+                if let Some(photo) = &mut photo {
+                    photo.before(&cancel);
+                }
                 let activity = Activity::capture(&root, observed, interrupted);
                 let mut evidence = if paths.is_empty() {
                     Evidence::default()
@@ -1173,6 +1183,7 @@ impl Commands {
                 } else {
                     evidence.changed_paths()
                 };
+                let rest = photo.as_mut().is_some_and(|photo| photo.after(started));
                 let mut j = worker.lock().unwrap();
                 j.tracked_changes = tracked;
                 j.evidence.merge(evidence);
@@ -1200,6 +1211,9 @@ impl Commands {
                 drop(j);
                 if let Some(f) = notify {
                     f();
+                }
+                if let Some(photo) = photo.filter(|_| rest) {
+                    photo.rest();
                 }
             });
         match launch {
@@ -1374,8 +1388,10 @@ impl Commands {
             );
         }
         if req.action == "forget" {
-            self.inner.lock().unwrap().forget(&req.chat)?;
-            return Ok(json!({"id": req.id}));
+            let mut s = self.inner.lock().unwrap();
+            s.forget(&req.chat)?;
+            // The runtime then erases the journals of this conversation (square_changes.py).
+            return Ok(json!({"id": req.id, "storage": s.root.as_ref().map(|r| &r.path), "profile": s.profile}));
         }
         if req.action == "busy" {
             let session = self.inner.lock().unwrap();
@@ -1613,6 +1629,7 @@ impl Commands {
     pub fn shutdown(&self) {
         let mut session = self.inner.lock().unwrap();
         session.closed = true;
+        session.closing.store(true, Ordering::Release);
         session.clear_turns();
         session.git.stop();
         for job in session.jobs.drain(..) {

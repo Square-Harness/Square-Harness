@@ -70,8 +70,13 @@ class Client:
         return self.request(action='binding', id=uuid.uuid4().hex, chat=chat, model='', turn=turn)
 
     def forget(self, chat):
-        self.request(action='forget', id=uuid.uuid4().hex, chat=chat, model='')
+        reply = self.request(action='forget', id=uuid.uuid4().hex, chat=chat, model='')
         self.changes.clear(chat)
+        if reply.get('profile') and reply.get('storage'):
+            # The conversation is deleted whatever happens here. What is left is tried again at the next one.
+            from square_changes import erase
+            if left := erase(reply['profile'], reply['storage'], chat):
+                print(f'Square could not erase {left} private folder(s) of deleted conversations.', file=sys.stderr)
         with self.passage_lock:
             self.passages.pop(chat, None)
 

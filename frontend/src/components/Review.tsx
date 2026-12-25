@@ -28,6 +28,7 @@ const SAVE_FIRST = 'Save your own edits first.', LOOK_AGAIN = 'This file changed
 const nameOf = (path: string) => path.split('/').pop()!
 const KINDS = { created: 'New file', deleted: 'Deleted', moved: 'Moved', modified: 'Edited' } as const
 const origin = (row: ReviewRow) => row.kind === 'moved' ? `Moved from ${row.was}` : KINDS[row.kind]
+const author = (row: ReviewRow) => row.command ? 'while a command ran' : 'by the Assistant'
 const Counts = ({ row }: { row: ReviewRow }) => <span className="review-counts"><span className="changes-added">+{row.additions}</span>{' '}<span className="changes-removed">−{row.deletions}</span></span>
 
 type DiffEditorView = NonNullable<Awaited<ReturnType<typeof loadDiffEditor>>>
@@ -110,6 +111,7 @@ export function ReviewPanel({ chat }: { chat: string }) {
   const { act, refuse, busy, said } = useActs(chat, folder, () => listed.current?.querySelector<HTMLElement>('[aria-current="true"]') ?? listed.current, (id) => settled.current.add(id))
   const pathsOf = (rows: ReviewRow[]) => new Map(rows.map(({ id, path }) => [id, path]))
   const undoable = files?.filter((item) => item.can_undo) ?? [], keepable = files?.filter((item) => item.can_keep) ?? []
+  const notes = [...new Set(list?.commands.filter(({ note, files: changed }) => note && files!.some(({ path }) => changed.includes(path))).map(({ note }) => note))]
   const undone = list?.undone ?? [], undonePaths = new Map(undone.map(({ id, path }) => [id, path]))
 
   return <div className="review" aria-busy={busy}><div className="review-panes">
@@ -121,6 +123,7 @@ export function ReviewPanel({ chat }: { chat: string }) {
       </header>
       <ErrorNote>{error}</ErrorNote>
       {list?.problems.map(({ id, reason, recovery_path }) => <p key={id} className="warning-note">{reason}{recovery_path && <> <code>{recovery_path}</code></>}</p>)}
+      {notes.map((note) => <p key={note} className="muted">{note}</p>)}
       <ul ref={listed} tabIndex={-1}>
         {files?.map((item) => {
           const at = item.path.lastIndexOf('/'), current = item.id === picked?.row.id
@@ -191,7 +194,7 @@ function Pane({ chat, folder, shown, row, act, refuse }: { chat: string; folder:
   if (plain) {
     const text = read && comparedOf(read).before, lines = text ? text.replace(/\n$/, '').split('\n') : []
     body = <>
-      <ViewerHead name={name} title={path} meta={<>{origin(shown)} by the Assistant · <Counts row={shown} /></>} onClose={() => {}} tools={tools('')} />
+      <ViewerHead name={name} title={path} meta={<>{origin(shown)} {author(shown)} · <Counts row={shown} /></>} onClose={() => {}} tools={tools('')} />
       <div className="file-view changes-view">
         <ErrorNote>{error}</ErrorNote>
         {shown.reason ? <p className="changes-state">{shown.reason}</p> : !read && !error && <Loading />}
@@ -298,7 +301,7 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
   return <>
     <ViewerHead name={name} title={path} onClose={() => {}} files={own ? files : null} meta={<>{view.state && <><span className="file-view-state-inline">{view.state}</span>{' · '}</>}
       {blocks.length > 0 && <><ChangesNav at={at} count={blocks.length} go={scrollTo} />{' · '}</>}
-      {origin(shown)} by the Assistant · <span className="changes-added">+{added}</span> <span className="changes-removed">−{removed}</span>
+      {origin(shown)} {author(shown)} · <span className="changes-added">+{added}</span> <span className="changes-removed">−{removed}</span>
       <span className="sr-only" role="status">{view.state}</span></>} tools={<>
       {!own && <span className="segmented changes-layout" role="group" aria-label="Layout of the changes">
         <button type="button" aria-pressed={!split} onClick={() => choose('inline')}>Inline</button>

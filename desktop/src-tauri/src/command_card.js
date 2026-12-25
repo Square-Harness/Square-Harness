@@ -33,6 +33,14 @@
     .change-row::after { content:'›'; color:var(--text-3); font:600 16px/1 var(--font-mono); }
     .change-row[aria-expanded=true]::after { transform:rotate(90deg); }
     .edited { display:flex; flex-wrap:wrap; gap:2px 12px; flex:1 0 100%; min-width:0; padding:0 8px 4px; }
+    .files { flex:1 0 100%; min-width:0; max-height:40vh; overflow:auto; overscroll-behavior:contain; padding:0 8px 4px; }
+    .files p { margin:4px 0; color:var(--text-3); }
+    .file, .all { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; }
+    .file .open-file { flex:1 1 150px; }
+    .file .said { color:var(--text-3); }
+    .files .refused { flex:1 0 100%; margin:0 0 4px; color:var(--ochre); }
+    .files .act { font:var(--small); font-weight:600; padding:1px 8px; }
+    .all { justify-content:flex-end; padding:2px 0 4px; }
     button.open-file { min-width:0; max-width:100%; padding:2px 0; border:0; background:none; color:var(--ink); font:12.5px/18px var(--font-mono);
       text-align:left; direction:ltr; unicode-bidi:isolate; overflow-wrap:anywhere; }
     button.open-file:enabled:hover { text-decoration:underline; }
@@ -259,7 +267,7 @@
     .history span { flex:0 0 auto; max-width:42%; color:var(--ochre); font-weight:550; }
     .history code { white-space:pre; text-overflow:ellipsis; overflow:hidden; color:var(--text-3); }
     .row { display:flex; align-items:baseline; gap:9px; min-height:24px; }
-    .row:has(.edited) { flex-wrap:wrap; row-gap:0; }
+    .row:has(.edited, .files) { flex-wrap:wrap; row-gap:0; }
     details { flex:1; min-width:0; }
     summary { display:flex; gap:8px; align-items:center; cursor:pointer; min-height:24px; list-style:none; }
     summary::-webkit-details-marker { display:none; }
@@ -1062,18 +1070,19 @@
     return job.chat === s.chat && job.current_turn && job.turn_id && (job.check || job.tracked_changes?.length)
   }
   function hasChanges(s) {
-    return s.changes.length > 0 || s.data.jobs.some(job => localActivity(s, job))
+    return s.changes.length > 0 || !!s.review?.commands.length || s.data.jobs.some(job => localActivity(s, job))
   }
 
   // IDs and activity come from the trusted list. Unknown turns stay separate.
   function changeGroups(s) {
     const groups = new Map()
     function get(key) {
-      if (!groups.has(key)) groups.set(key, {key, items:[], jobs:[]})
+      if (!groups.has(key)) groups.set(key, {key, items:[], jobs:[], commands:[]})
       return groups.get(key)
     }
     for (const item of s.changes) get(item.turn_id || item).items.push(item)
     for (const job of s.data.jobs) if (localActivity(s, job)) get(job.turn_id).jobs.push(job)
+    for (const command of s.review?.commands || []) get(command.turn || command).commands.push(command)
     return groups
   }
 
@@ -1159,6 +1168,78 @@
     for (const path of new Set(done.flatMap(item => item.paths))) if (!gone.has(path)) names.append(fileButton(s, path))
     return names
   }
+  // Keep and Undo under a reply ask for what To review asks for (review_* in square_changes.py), with the digest of what was
+  // listed. Only for the files where nothing but this reply is left to review: elsewhere a click would decide for another.
+  async function decide(s, key, verb, request) {
+    s.busy = true
+    s.revision++
+    setStale(s, true)
+    s.refused.delete(key)
+    const refused = new Map()
+    try {
+      const {done} = await invoke('command_changes', {epoch:s.data.epoch, request:{verb, ...request.body}})
+      for (const item of done) if (item.reason || item.warning) refused.set(request.paths.get(item.id) ?? item.path, item.reason || item.warning)
+    } catch (error) {
+      for (const path of request.paths.values()) refused.set(path, String(error))
+    } finally {
+      if (refused.size) s.refused.set(key, refused)
+      s.refocus = key
+      s.changeStamp = null
+      s.busy = false
+      refresh(s)
+    }
+  }
+  const asked = rows => ({paths:new Map(rows.map(row => [row.id, row.path])),
+    body:{items:rows.map(({id, digest}) => ({id, digest, changes:null}))}})
+  function turnFiles(s, group) {
+    if (!s.review) return changedFiles(s, group.items)
+    const {key} = group, box = node('div', null, 'files'), {files, undone} = s.review
+    const done = group.items.filter(item => item.status !== 'proposed')
+    const gone = new Set(done.flatMap(item => (item.moves || []).map(pair => pair[0])))
+    const names = new Set([...done.flatMap(item => item.paths).filter(path => !gone.has(path)), ...group.commands.flatMap(command => command.files)])
+    const act = (label, verb, request, about) => {
+      const b = button(s, label, 'act', () => decide(s, key, verb, request))
+      b.setAttribute('aria-label', label + ' ' + about)
+      return b
+    }
+    const refused = s.refused.get(key), mine = []
+    for (const path of names) {
+      const line = node('div', null, 'file')
+      const row = files.find(row => row.path === path || row.was === path)
+      const back = !row && undone.find(item => item.path === path && item.turns.includes(key))
+      line.append(fileButton(s, path))
+      if (row?.turns.length === 1 && row.turns[0] === key) {
+        mine.push(row)
+        if (row.can_undo) line.append(act('Undo', 'review_undo', asked([row]), path))
+        if (row.can_keep) line.append(act('Keep', 'review_keep', asked([row]), path))
+        if (row.reason) line.append(node('span', (row.can_undo ? '' : 'Undo unavailable. ') + row.reason, 'refused'))
+      } else if (row) line.append(node('span', 'Also changed by another reply', 'said'))
+      else if (back) line.append(node('span', 'Undone', 'said'),
+        act('Redo', 'review_redo', {paths:new Map([[back.id, path]]), body:{operations:[back.id]}}, path))
+      if (refused?.has(path)) line.append(node('span', refused.get(path), 'refused'))
+      box.append(line)
+    }
+    const undo = mine.filter(row => row.can_undo), keep = mine.filter(row => row.can_keep), all = node('div', null, 'all')
+    if (undo.length > 1) all.append(act('Undo all', 'review_undo', asked(undo), 'of this reply'))
+    if (keep.length > 1) all.append(act('Keep all', 'review_keep', asked(keep), 'of this reply'))
+    if (all.firstChild) box.prepend(all)
+    // Before the buttons: Undo would remove these edits too. Redo brings them back.
+    if (group.commands.length && names.size) box.prepend(node('p', 'What changed while a command ran may also come from another application.'))
+    for (const {git, ignored, note} of group.commands) {
+      if (git) box.append(node('p', 'Git changed ' + git + (git === 1 ? ' file.' : ' files.')))
+      if (ignored.length) box.append(node('p', 'Ignored by Git, so not listed for review: ' + ignored.join(', ')))
+      if (note) box.append(node('p', note))
+    }
+    return box
+  }
+  function commandRow(s, group) {
+    const paths = new Set(group.commands.flatMap(command => command.files)), git = group.commands.reduce((n, command) => n + command.git, 0)
+    const row = button(s, null, 'change-row', () => { if (!inEditor(s, null)) changesPanel(s, null, row, group.key) })
+    row.append(node('span', paths.size || !git ? paths.size === 1 ? '1 file' : paths.size + ' files' : 'Git', 'state'),
+      node('span', 'Changed while a command ran · ' + [...new Set(group.commands.map(command => command.label).filter(Boolean))].join(' · '), 'subject'))
+    row.title = 'Show in the editor'
+    return row
+  }
   function changeRow(s, item, opener, listed = false) {
     const row = button(s, null, 'change-row', () => {
       if (s.opener === row) closePicker(s)
@@ -1189,7 +1270,7 @@
     const box = node('details', null, 'activity')
     const paths = new Set(jobs.flatMap(job => job.tracked_changes || []))
     box.append(node('summary', 'Activity during commands · ' + paths.size + (paths.size === 1 ? ' path' : ' paths')),
-      node('p', 'Only previously observed paths are compared. Content or metadata changed between samples. Other processes may have made these changes. Undo covers Square edits only.', 'why'))
+      node('p', 'Only previously observed paths are compared. Content or metadata changed between samples. Other processes may have made these changes. The files to review and their Undo are under the reply.', 'why'))
     for (const path of paths) box.append(node('code', path))
     return box
   }
@@ -1221,7 +1302,7 @@
           section.remove()
           sections.delete(key)
         }
-        for (const {key, items, jobs} of groups.values()) {
+        for (const {key, items, jobs, commands} of groups.values()) {
           if (turn && key !== turn) continue
           let section = sections.get(key)
           if (!section) {
@@ -1231,6 +1312,7 @@
             const date = items[0]?.created_at_ms || jobs[0]?.started_at_ms
             if (items.length) heading.append(node('b', info.scope), delta(info.totals))
             else heading.append(node('b', 'Command activity'))
+            for (const {files, label} of commands) heading.append(node('span', label + ' · ' + files.join(', '), 'why'))
             if (date) heading.append(node('time', new Date(date).toLocaleString()))
             section.append(heading)
             for (const change of items) section.append(changeRow(s, change, opener))
@@ -1563,6 +1645,7 @@
     for (const row of s.changeRows.values()) row.remove()
     s.changeRows.clear()
     s.changes = []
+    s.review = null
     if (s.config.querySelector('.changes')) closePicker(s)
   }
 
@@ -1595,28 +1678,42 @@
         s.dirty = true
         return
       }
+      // Without it, the card names the files and the editor does the rest.
+      const review = await invoke('command_changes', {epoch, request:{verb:'review_list'}}).catch(() => null)
+      if (!active(s) || revision !== s.revision) return
+      s.review = review
       s.changeStamp = stamp
     } catch (error) {
       if (active(s) && revision === s.revision) s.notice.textContent = 'Changes unavailable. ' + String(error)
     }
   }
 
-  function showChanges(s, changes, turns, orphan) {
+  // Under the calls of a saved reply, outside those that are folded away.
+  function commandSlot(saved, commands) {
+    const root = commands.map(command => saved.get(command.id)).filter(Boolean).at(-1)
+    return root && (slots.get(root.host.closest('square-command-group')) || root)
+  }
+  function showChanges(s, changes, turns, orphan, saved) {
     const grouped = new Set(), groups = changeGroups(s)
     s.updateChanges?.(groups)
     for (const group of groups.values()) {
-      if (!group.items.length) continue
-      const target = group.items.map(i => changes.get(i.id)).find(Boolean) || turns.get(group.key) || orphan
+      if (!group.items.length && !group.commands.length) continue
+      const target = group.items.map(i => changes.get(i.id)).find(Boolean) || turns.get(group.key)
+        || commandSlot(saved, group.commands) || orphan
       if (!target) continue
       for (const item of group.items) grouped.add(item.id)
-      if (group.items.every(item => item.waiting)) continue // Already visible at the composer.
+      if (group.items.length && !group.commands.length && group.items.every(item => item.waiting)) continue // Already visible at the composer.
       if (!s.changeRows.has(group.key)) {
         const row = node('div', null, 'row')
-        row.append(turnRow(s, group), changedFiles(s, group.items))
+        row.append(group.items.length ? turnRow(s, group) : commandRow(s, group), turnFiles(s, group))
         s.changeRows.set(group.key, row)
       }
       const row = s.changeRows.get(group.key)
       if (row.parentNode !== target) target.append(row)
+      if (s.refocus === group.key) {
+        s.refocus = null
+        row.querySelector('.files button.act, .files button')?.focus({preventScroll:true})
+      }
     }
     return grouped
   }
@@ -1697,7 +1794,7 @@
         else orphan = root
       }
     }
-    const grouped = showChanges(s, changes, turns, orphan)
+    const grouped = showChanges(s, changes, turns, orphan, saved)
     for (const item of s.changes) {
       if (item.status === 'proposed' && item.waiting && !s.decisions.has(item.id)) changesPanel(s, item)
     }
@@ -1878,7 +1975,7 @@
       notice.setAttribute('role', 'status')
       this.#root.append(node('style', styles), warning, error, reminder, pending, waiting, config, notice)
       session = { host:this, panel:this.#root, chat, warning, error, reminder, pending, config, rows:new Map(),
-        cards:new Map(), changes:[], changeRows:new Map(), decisions:new Map(), checked:new Set(), notice, revision:0 }
+        cards:new Map(), changes:[], changeRows:new Map(), refused:new Map(), decisions:new Map(), checked:new Set(), notice, revision:0 }
       const s = session
       waiting.append(node('span', 'Square is waiting for your answer.'), button(s, 'Show', '', () => closePicker(s)))
       refresh(session)

@@ -2,13 +2,15 @@
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 """Local change cards. The Assistant can draft, the trusted card chooses a subset."""
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 import stat
 import threading
+import time
 import uuid
 
 from mathagent.source_views.changes import Proposal, propose
@@ -18,9 +20,10 @@ from square_folder import ACTS, Folder, OF_FILE, VERBS as FOLDER_VERBS, refusal,
 from square_git import Git, GitError
 import square_git_status
 import square_git_write
-from square_journal import Journal
+from square_journal import Journal, MALFORMED, owner, private_folder
 import square_review
 import square_review_state as review_state
+import square_snapshot
 
 
 POLICY = """
@@ -28,7 +31,7 @@ Prefer propose_changes for linked text edits. Read the current working source be
 Use apply=true for requested implementation. This call waits for review when needed.
 Continue the task from the returned receipt. Use apply=false for a draft only.
 A proposal or patch does not change a file. Report only the paths confirmed by a receipt.
-Do not repeat a pending or failed change through a command. Shell effects have no structured undo.
+Do not repeat a pending or failed change through a command. The user reviews what a command changed in a separate list.
 """
 
 
@@ -239,6 +242,33 @@ def _message(record):
                 status, 'Some paths need recovery. Review the file outcomes in Changes.')
 
 
+def erase(profile, storage, chat):
+    """Remove the journals of a deleted conversation, for every folder it was linked to. Returns how many could not be."""
+    whose, left = owner(storage, chat), 0
+    for path in Path(profile).glob('changes-*'):
+        try:
+            try:
+                mine = (path / 'chat').read_text() == whose
+            except FileNotFoundError:
+                # A journal from before this mark: its name comes from the conversation and from the folder it records.
+                mine = False
+                for note in path.glob('*.json'):
+                    with suppress(*MALFORMED):
+                        record = json.loads(note.read_bytes())
+                        mine = private_folder(profile, storage, chat, record['root'], record['folder']) == path
+                        break
+            if mine:
+                path.rename(path.with_name('erased-' + uuid.uuid4().hex))  # at once: it can no longer be read halfway
+        except (OSError, ValueError):
+            left += 1
+    for path in Path(profile).glob('erased-*'):  # and those an interruption left
+        try:
+            shutil.rmtree(path)
+        except OSError:
+            left += 1
+    return left
+
+
 class Changes:
     def __init__(self, client):
         self.client = client
@@ -250,6 +280,7 @@ class Changes:
         self.drafts, self.told = [], ('', 0)
         self.folders = {}
         self.places = {}  # the conversation and the folder itself, by revision
+        self.started, self.recovered = time.time_ns(), set()  # the journals looked at for a command cut short
         self.telling = threading.Lock()  # not `lock`: a read never waits for an edit being applied
 
     def clear(self, chat=None):
@@ -287,10 +318,9 @@ class Changes:
             if live:
                 live.authorize()
 
-        # The identity holds a device number, which can change at a restart. The key does not.
-        key = sha256(json.dumps([scope['storage'], chat, scope['root'], scope['folder']]).encode()).hexdigest()
-        return Journal(Path(scope['profile']) / ('changes-' + key), Path(scope['root']),
-                       tuple(scope['identity']), verify, folder=scope['folder'], before_write=before_write)
+        return Journal(private_folder(scope['profile'], scope['storage'], chat, scope['root'], scope['folder']),
+                       Path(scope['root']), tuple(scope['identity']), verify, folder=scope['folder'],
+                       before_write=before_write, owner=owner(scope['storage'], chat))
 
     def _check(self, draft, scope):
         if draft.epoch != scope['epoch'] or draft.scope['binding'] != scope['binding']:
@@ -603,6 +633,10 @@ class Changes:
         verb, journal = request['verb'], self._journal(chat, scope)
         review = review_state.Review(journal, guard)
         if verb == 'review_list':
+            if journal.directory not in self.recovered:
+                self.recovered.add(journal.directory)
+                with suppress(OSError, ValueError):
+                    square_snapshot.recover(journal, self.started)
             result = review.list()
             result['files'] = [row for row in result['files'] if not self._elsewhere(journal, row['path'])]
             return result
@@ -681,6 +715,8 @@ class Changes:
                         around=self._around(chat, scope))
         if verb == 'browse':
             return self._browse(chat, scope, request)
+        if verb in review_state.READS | review_state.ACTS:  # from the card under a reply
+            return self._review(chat, scope, request)
         if verb == 'list':
             changes = []
             for record in self._journal(chat, scope).list():

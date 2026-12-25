@@ -48,6 +48,13 @@ impl Cards {
         (scope.linked && !scope.disconnected)
             .then(|| self.versions.get(chat).map_or("0", String::as_str))
     }
+
+    /// The card and To review have something new to read.
+    pub(super) fn touch(&mut self, chat: &str) {
+        if let Ok(version) = new_epoch() {
+            self.versions.insert(chat.to_owned(), version);
+        }
+    }
 }
 
 impl Commands {

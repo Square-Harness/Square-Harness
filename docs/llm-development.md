@@ -4825,6 +4825,23 @@ every line the user wrote. Any other edit found between two records is
 the user's. In doubt a change stays to review. A record that cannot be
 read is reported alone and stops no other.
 
+`square_snapshot.py` finds what a command changed. `commands/snapshot.rs` runs it around
+every Host or Offline command: `before`, the command, `after`, then `rest` once the command
+is said to be over. It must never stop, delay for long or change a command, and it decides
+nothing about approval. When another process keeps the folder locked, `before` and `after`
+give up after `WAIT` and `rest` lists the changes, without Undo, once the folder is free.
+The photo (`photo-<job>/` in the journal's directory) names and clones what differs from the
+last commit; the result is a record marked `by: command`. Offer Undo only when the earlier
+text is known for sure. Anything else is `listed` with a reason. Every write of Square's own
+goes through `_aside` (or `_tell`, for a rename) in `square_journal.py`, so that a save made
+while a command runs is never taken for the command's: a new way of writing in the folder
+must do the same. A photo left by a closed app is settled by `recover`, without Undo. After
+a change here, kill the process between any two lines and check that no Undo loses a line of
+the user's.
+
+`erase` in `square_changes.py` removes the journals of a deleted conversation. A failure is a
+warning, and the next deletion tries again.
+
 The page reads it with `review_list` and `review_read` (`squareFolder`). `review_keep`,
 `review_undo` and `review_redo` need a click on a `data-square-review` button, whose
 request the bridge copies field by field; `squareReviewAct` then takes no argument. The

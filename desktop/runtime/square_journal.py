@@ -11,6 +11,9 @@ replayed from a saved request. Git and the shell are not involved.
 `save`, `create` and `rename` are the user's own actions. A save replaces the file in the same way. They leave no entry:
 they are not changes of the Assistant's, to list or to undo. A rename leaves a note (`.moved`), so that the changes still
 to review follow the file. What the user undoes or redoes is an entry too, marked `by`: see square_review_state.py.
+
+What a command changed is an entry marked `by: command`, written by square_snapshot.py from the photo it took before. All
+that Square itself writes while a photo is open is told to it (`_aside`), so that it is never taken for the command's.
 """
 
 from contextlib import contextmanager, ExitStack, suppress
@@ -143,6 +146,33 @@ def _check_volume(fd):
     _require(lasting and exchange == 0xc0000,
              'The format of this disk does not support safe edits. Move the project to an APFS disk, '
              'or export the patch.')
+
+
+def owner(storage, chat):
+    """What the private folder of a conversation says of whose it is, without saying it."""
+    return sha256(json.dumps([str(storage), chat]).encode()).hexdigest()
+
+
+def private_folder(profile, storage, chat, root, folder):
+    """Where the journal of a conversation and its linked folder is. The identity of the folder holds a device number,
+    which can change at a restart. This name does not."""
+    key = sha256(json.dumps([str(storage), chat, str(root), folder]).encode()).hexdigest()
+    return Path(profile) / ('changes-' + key)
+
+
+def place(root, folder):
+    """The name, in a photo, of the folder it is of."""
+    return sha256(json.dumps([str(root), folder]).encode()).hexdigest()
+
+
+def file_stamp(info):
+    """Whether a file is still the very same, without reading it."""
+    return [info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode]
+
+
+def born(info):
+    """When a file was made, in nanoseconds, or its last change where the disk does not say."""
+    return int(getattr(info, 'st_birthtime', info.st_mtime) * 10**9)
 
 
 def _sync(folder):
@@ -280,7 +310,7 @@ def _inverse(original, applied, current):
 
 
 class Journal:
-    def __init__(self, directory, root, identity, authorize, *, folder, before_write=None, nested=False):
+    def __init__(self, directory, root, identity, authorize, *, folder, before_write=None, nested=False, owner=None):
         self.directory = Path(directory)
         self.root = Path(root)
         # Live checks use the device number too. Records keep inodes only, since every entry is on
@@ -288,35 +318,53 @@ class Journal:
         self.identity = tuple(identity)
         self.folder = folder
         self.nested = nested  # a repository inside the linked folder, whose private directory it shares
+        self.owner = owner  # see `owner` above: what tells this directory from others once the conversation is deleted
         self._authorize = authorize
         self.before_write = before_write
+        self._dates = {}  # when each record was created, which never changes
         self.files = Files(self.root, Selection('local', (Target('', 'tree'),)), authorize,
                            lambda paths: set(), identity=self.identity)
 
     def authorize(self):
         _require(self._authorize() is not False, 'This folder permission is no longer available.')
 
+    def _private(self, write):
+        """Check the journal's directory. `write`: make it when there is none."""
+        private = self.directory.resolve()
+        _require(private.is_absolute() and not private.is_relative_to(self.root)
+                 and not self.root.is_relative_to(private), 'The journal must be outside the linked folder.')
+        if write:
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.directory.exists():
+            info = self.directory.lstat()
+            _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                     and not info.st_mode & 0o077, 'A private journal directory is required.')
+            fd = os.open(self.directory, _DIR)
+            try:
+                _plain_access(fd)
+            finally:
+                os.close(fd)
+            if write and self.owner and not (self.directory / 'chat').exists():
+                with suppress(OSError):  # without it, `erase` in square_changes.py finds this directory by its records
+                    _persist(self.directory / 'chat', self.owner.encode())
+
     @contextmanager
-    def _locked(self, *, write=False):
+    def _locked(self, *, write=False, wait=None):
+        """`wait`: seconds after which a folder that another process holds is given up. None: until it is free."""
         self.authorize()
         # Directory lock also covers other chats/processes linked to this root.
         with _lock, self.files._root() as root:
-            fcntl.flock(root, fcntl.LOCK_EX)
-            self.authorize()
-            private = self.directory.resolve()
-            _require(private.is_absolute() and not private.is_relative_to(self.root)
-                     and not self.root.is_relative_to(private), 'The journal must be outside the linked folder.')
-            if write:
-                self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if self.directory.exists():
-                info = self.directory.lstat()
-                _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
-                         and not info.st_mode & 0o077, 'A private journal directory is required.')
-                fd = os.open(self.directory, _DIR)
+            end = None if wait is None else time.monotonic() + wait
+            while True:
                 try:
-                    _plain_access(fd)
-                finally:
-                    os.close(fd)
+                    fcntl.flock(root, fcntl.LOCK_EX | (0 if end is None else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > end:
+                        raise
+                    time.sleep(.01)
+            self.authorize()
+            self._private(write)
             yield
 
     @contextmanager
@@ -400,12 +448,58 @@ class Journal:
 
     def clock(self):
         """A date after every record so far: they are read back in order, and the clock of the computer can go back."""
-        latest = 0
         for note in self.notes('.json', '.keep', '.moved'):
-            with suppress(*MALFORMED):
-                created = json.loads(note.read_bytes())['created']
-                latest = max(latest, created if type(created) is int else 0)
-        return max(time.time_ns(), latest + 1)
+            if note.name not in self._dates:
+                with suppress(*MALFORMED):
+                    created = json.loads(note.read_bytes())['created']
+                    self._dates[note.name] = created if type(created) is int else 0
+        latest = max(self._dates.values(), default=0)
+        return max(time.time_ns(), latest + 2)  # 2: `_aside` puts what came just before a record between the two
+
+    # The commands running in this folder (square_snapshot.py)
+
+    def photos(self):
+        """The open photos of this folder, whichever conversation runs the command."""
+        if self.nested:
+            return []
+        return [mark.parent for mark in self.directory.parent.glob('changes-*/photo-*/' + place(self.root, self.folder))]
+
+    def _tell(self, photo, events, pairs=(), at=None):
+        """Add what just happened to a photo. What cannot be told makes the photo useless: what the command did is then listed
+        without Undo, rather than with one that would erase what is written here."""
+        there = self if photo.parent == self.directory else Journal(
+            photo.parent, self.root, self.identity, self._authorize, folder=self.folder)
+        try:
+            for pair in pairs:
+                if pair is None or not (there.directory / _digest(pair[0])[7:]).exists():
+                    there._store(pair)
+            last = max((int(note.stem) for note in photo.glob('*.event')), default=0)
+            note = photo / f'{last + 1:08}.event'
+            at = at if at and there is self else there.clock()
+            _persist(note, _encode([dict(event, at=at) for event in events]))
+            return note
+        except (OSError, ValueError):
+            (photo / 'state.json').unlink(missing_ok=True)
+
+    @contextmanager
+    def _aside(self, path, pair, at=None):
+        """Around a write of Square's own: tell the open photos what the file held just before, which may be the work of
+        the command, and what is written, which is not. `at`: the date of the record that this write belongs to."""
+        photos, notes = self.photos(), []
+        if photos:
+            found, seen = self._observe(path)
+            event = dict(path=path, seen=_image(seen), written=_image(pair), when=found.get('changed'),
+                         born=born((self.root / path).lstat()) if seen else None)
+            notes = [self._tell(photo, [event], (seen, pair), at) for photo in photos]
+        try:
+            yield
+        except (ValueError, OSError):
+            # In doubt, it stays told: the text of the user's is then never given to the command.
+            with suppress(ValueError, OSError):
+                if notes and _unchanged(self._observe(path)[0], found):
+                    for note in filter(None, notes):
+                        note.unlink(missing_ok=True)
+            raise
 
     def _store(self, pair):
         image = _image(pair)
@@ -580,6 +674,11 @@ class Journal:
         return after
 
     def _commit(self, record, path, before, pair, goal):
+        # A new entry comes after what a running command had already done to the file.
+        with self._aside(path, pair, None if goal is not None or record.get('saving') else record['created'] - 1):
+            self._exchange(record, path, before, pair, goal)
+
+    def _exchange(self, record, path, before, pair, goal):
         self.authorize()
         if goal is None and self.before_write is not None:
             _require(self.before_write(path) is not False, 'This target is no longer permitted.')
@@ -922,7 +1021,8 @@ class Journal:
             if directory:
                 os.mkdir(name, 0o755, dir_fd=parent)
             else:
-                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=parent))
+                with self._aside(path, (b'', 0o644)):
+                    os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=parent))
             done()
             os.fsync(parent)
 
@@ -956,8 +1056,20 @@ class Journal:
                     if beside and new == name:
                         return kind
                     self.authorize()
-                    _rename(parent, name, target, new, False)
+                    event = dict(moved=[path, to], when=info.st_ctime_ns)
+                    notes = [self._tell(photo, [event]) for photo in self.photos()]
+                    try:
+                        _rename(parent, name, target, new, False)
+                    except (ValueError, OSError):
+                        for note in filter(None, notes):
+                            note.unlink(missing_ok=True)
+                        raise
                     done()
+                    if kind == 'file':  # its new date is the rename's
+                        event['stamp'] = file_stamp(os.stat(new, dir_fd=target, follow_symlinks=False))
+                        for note in filter(None, notes):
+                            with suppress(OSError):
+                                _persist(note, _encode([dict(json.loads(note.read_bytes())[0], **event)]))
                     os.fsync(target)
                     os.fsync(parent)
                     self._moved(path, to)
@@ -965,7 +1077,8 @@ class Journal:
 
     def _moved(self, path, to):
         """Without this note, a change to review shows its file as gone: nothing is lost, and the rename stands."""
-        if not self.nested and self.notes('.json'):  # the Assistant changes nothing in a nested repository
+        # The Assistant changes nothing in a nested repository.
+        if not self.nested and (self.notes('.json') or self.photos()):
             note = dict(operation_id=uuid4().hex, created=self.clock(), root=str(self.root), folder=self.folder,
                         moved=[path, to])
             _persist(self._path(note['operation_id']).with_suffix('.moved'), _encode(note))

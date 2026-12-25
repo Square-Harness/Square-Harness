@@ -12,6 +12,10 @@
   review**, and open with their changes coloured in the editor. Keep or undo a change, a
   file or everything, and redo what you undid. Your own lines stay. File names under a
   reply and **Changes** lead there.
+- In Square Desktop, files changed while a command of the Assistant's ran are listed for
+  review too, with **Undo** where Square knows the earlier text and the reason elsewhere.
+  Each reply has **Undo** and **Keep** for its files. Deleting a conversation erases the
+  copies Square kept to undo its changes.
 - In Square Desktop, **Changes**, beside **Files**, shows what Git sees in the linked
   folder: compare, stage, unstage or discard files, and commit with a message. A
   discarded text can be undone, and anything else goes to the Trash. Under the lists,

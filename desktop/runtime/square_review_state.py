@@ -12,6 +12,9 @@ from the journal, read in order, then from the disk.
 - Keep, Undo and Redo write down the reference and the text they leave (`review` in the entry, or a `.keep` note), copied
   at that moment. The computation starts again from there, so it never has to guess what a click meant.
 
+A command's changes are edits of the Assistant's too (`by: command`, from square_snapshot.py), each with the text it had
+before. Those with no such text are only `listed`: the user can look at them and keep them.
+
 Undo writes the reference, which holds every line of the user's. In doubt, a change stays to review. An Undo or a Redo is
 a journal entry like any other, one per file: an interruption leaves each file whole, and nothing is replayed.
 The versions are kept until the conversation is deleted: nothing bounds their total size.
@@ -27,7 +30,7 @@ from uuid import uuid4
 
 from mathagent.source_views.changes import _lines, _matcher
 from mathagent.source_views.contracts import path_valid, valid_digest
-from square_journal import MALFORMED, _digest, _encode, _image, _inverse, _persist, _require
+from square_journal import MALFORMED, _digest, _encode, _image, _inverse, _persist, _require, file_stamp
 
 _BOM = b'\xef\xbb\xbf'
 _ABSENT = {'digest': None, 'mode': None}
@@ -176,6 +179,9 @@ class _File:
     unread: str = ''  # why the file itself cannot be read now
     missing: bool = False
     deleted: tuple = ()  # the operation that deleted it, its name then, and its group
+    command: bool = False  # a command changed it, so another application may have, meanwhile
+    listed: bool = False  # and `problem` says why there is no text from before
+    mark: list | None = None  # what tells a listed file from another version of it
     found: dict | None = None  # what is on disk
     changes: list = field(default_factory=list)
 
@@ -196,7 +202,7 @@ class _File:
     def digest(self):
         """What the user is shown: a click counts for this, and nothing else."""
         return _digest(_encode([self.was, self.now, self.base.digest, self.tip.digest, self.missing, self.problem,
-                                self.unread, self.changes]))
+                                self.unread, self.changes, *([self.mark] if self.listed else ())]))
 
     def row(self):
         kind = 'deleted' if self.now is None else 'created' if self.was is None else \
@@ -205,7 +211,7 @@ class _File:
         return dict(id=self.id, digest=self.digest, path=self.path, was=self.was, kind=kind, missing=self.missing,
                     changes=self.changes, additions=sum(c['after'][1] - c['after'][0] for c in self.changes),
                     deletions=sum(c['before'][1] - c['before'][0] for c in self.changes),
-                    turns=self.turns, can_keep=not self.unread, can_undo=not reason, reason=reason)
+                    turns=self.turns, command=self.command, can_keep=not self.unread, can_undo=not reason, reason=reason)
 
 
 def _point(value):
@@ -218,11 +224,21 @@ def _point(value):
     return value
 
 
+def _command(meta):
+    """What a command's record says besides its files."""
+    _require(all(isinstance(meta[key], str) for key in ('job_id', 'label', 'note')) and type(meta['git']) is int)
+    _require(all(path_valid(p) for p in meta['ignored']))
+    for item in meta['listed']:
+        _require(path_valid(item['path']) and item['kind'] in ('created', 'modified', 'deleted') and item['reason']
+                 and isinstance(item['reason'], str))
+
+
 class _State:
     """The files to review and the undos that can be redone, as the journal and the disk say now."""
 
     def __init__(self, journal, recover=False):
         self.journal, self.files, self.made, self.undone, self.problems = journal, [], {}, {}, []
+        self.commands = {}
         events = []
         for note in journal.notes('.json', '.keep', '.moved'):
             try:
@@ -254,6 +270,8 @@ class _State:
             if record['metadata'].get('by') in ('undo', 'redo'):
                 point = _point(record['metadata']['review'])
                 _require(path_valid(point['at']) and 'digest' in point['before'] and 'group' in point)
+            if record['metadata'].get('by') == 'command':
+                _command(record['metadata'])
             if record.get('pending') or record.get('retained'):
                 self.problems.append({'id': note.stem, 'reason': 'An edit was interrupted. A copy may remain beside the file.',
                                       'recovery_path': record.get('retained') or record['pending']['stage']})
@@ -330,6 +348,32 @@ class _State:
                 else:
                     file.tip = after
             self._by(file, turn)
+            file.command |= meta.get('by') == 'command'
+        if meta.get('by') == 'command':
+            self._ran(meta, record)
+
+    def _ran(self, meta, record):
+        """The files a command changed whose text from before is not known, then what the page says of the command."""
+        for path, kind, reason in ((item['path'], item['kind'], item['reason']) for item in meta['listed']):
+            file = self._at(path)
+            if file is None or kind == 'created':
+                self._drop(*[f for f in self.files if f is file or f.now is None and f.was == path])
+                file = _File(None if kind == 'created' else path, path, _Text(), _Text())
+                self.files.append(file)
+            if kind == 'deleted':
+                file.now, file.deleted = None, ()
+                if file.was is None:
+                    self._drop(file)
+                    continue
+            file.problem, file.listed, file.command = reason, True, True
+            self._by(file, meta['turn_id'])
+        said = self.commands.setdefault(meta['job_id'], dict(
+            id=meta['job_id'], turn=meta['turn_id'], label=meta['label'], files=[], git=0, ignored=[], note=''))
+        said['created'] = record['created']
+        said['files'] = sorted({*said['files'], *record['entries'], *(item['path'] for item in meta['listed'])})
+        said['git'] += meta['git']
+        said['ignored'] = sorted({*said['ignored'], *meta['ignored']})
+        said['note'] = meta['note'] or said['note']
 
     @staticmethod
     def _by(file, turn):
@@ -352,7 +396,8 @@ class _State:
         """Take the reference and the text a click left, whatever was computed before it."""
         place = point['was'], point['now']
         self._drop(*[f for f in self.files if [f.was, f.now] == point['row'] or place[1] is not None and f.now == place[1]])
-        file = _File(*place, _Text(point['base']), _Text(point['tip']), turns=list(point['turns']))
+        file = _File(*place, _Text(point['base']), _Text(point['tip']), turns=list(point['turns']),
+                     command=point.get('command') is True)
         if file.now is None and key:  # a deletion, redone
             file.deleted = key, point['at'], point['group']
         if file.open:
@@ -387,7 +432,22 @@ class _State:
 
     # Then the disk
 
+    def _list(self, file):
+        """A listed file is never read: it can be of any kind and size."""
+        from square_snapshot import file_info
+        info = file_info(self.journal.root, file.path)
+        if info is None:
+            if file.now is not None:
+                file.missing, file.problem = True, ''
+        elif file.now is None:  # the user put a file back
+            file.was = file.now = file.path
+            file.problem, file.base = '', file.tip
+        else:
+            file.mark = file_stamp(info)
+
     def _look(self, file):
+        if file.listed:
+            return self._list(file)
         try:
             file.found, pair = self.journal._observe(file.path)
             if file.now is None:
@@ -423,8 +483,9 @@ class Review:
         with self.journal._locked():
             state = _State(self.journal)
         return {'files': [file.row() for file in state.files], 'problems': state.problems,
-                'undone': [{'id': key, 'path': point['now'] or point['row'][1], 'created': point['created']}
-                           for key, point in reversed(state.undone.items())]}
+                'undone': [{'id': key, 'path': point['now'] or point['row'][1], 'created': point['created'],
+                            'turns': point['turns']} for key, point in reversed(state.undone.items())],
+                'commands': sorted(state.commands.values(), key=lambda c: c['created'], reverse=True)}
 
     def read(self, id):
         """One row with both texts, exactly as they are: `before` the reference, `after` the file. None: no such file."""
@@ -494,10 +555,11 @@ class Review:
         file, chosen = self._shown(state, item)
         _require(not file.unread, file.unread)
         self.guard([file.path])
-        found, _ = journal._observe(file.path)
-        _require(found['digest'] == file.found['digest'], STALE)
-        point = dict(row=[file.was, file.now], was=file.now, now=file.now, turns=file.turns)
-        tip = _Text() if file.missing else file.tip
+        if not file.listed:
+            found, _ = journal._observe(file.path)
+            _require(found['digest'] == file.found['digest'], STALE)
+        point = dict(row=[file.was, file.now], was=file.now, now=file.now, turns=file.turns, command=file.command)
+        tip = _Text() if file.missing or file.listed else file.tip
         if chosen is None:
             if file.missing:
                 point.update(was=None, now=None)
@@ -544,7 +606,7 @@ class Review:
         self.guard(list(files))
         snapshots = self._places(files, file.now, file.found)
         point = dict(row=[file.was, file.now], was=was, now=now, base=self._store(file.base), tip=_image(text),
-                     before=file.tip.image, at=file.path, turns=file.turns, group=(file.found or {}).get('group'))
+                     before=file.tip.image, at=file.path, turns=file.turns, command=file.command, group=(file.found or {}).get('group'))
         meta = dict(by='undo', review=point)
         if file.deleted:
             meta.update(attributes=list(file.deleted[:2]), group=file.deleted[2])
@@ -586,7 +648,7 @@ class Review:
         self.guard(list(files))
         snapshots = self._places(files, here, found)
         review = dict(row=[file.was, file.now] if file else None, was=was, now=there, base=self._store(base),
-                      tip=_image(text), before=_image(pair), at=here or there, turns=point['turns'],
+                      tip=_image(text), before=_image(pair), at=here or there, turns=point['turns'], command=point.get('command', False),
                       group=(found or {}).get('group'))
         meta = dict(by='redo', redoes=key, review=review)
         if here is None:

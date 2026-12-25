@@ -1089,7 +1089,7 @@ Square saves local copies of the affected files for undo. To reverse
 an edit, open **Applied by Square** and review **Undo…**. If a file
 has changed, check the proposed reversal. Some files may need manual
 recovery. Check each outcome before trying again. Undo leaves the Git
-index alone and does not reverse shell commands.
+index alone.
 
 **To review.** When the Assistant has changed files in the linked folder, a line at
 the top of the folder's files says how many are left to review, and each has a dot. Open
@@ -1101,6 +1101,18 @@ with **Undo all** and **Keep all**. A file name under a reply, or **Changes** be
 message box, opens the editor at the first change left to review. Save your own edits of a
 file before you keep or undo its changes. If a file changed since it was shown, Square asks
 you to look at it again. Files of a repository that is not linked are never listed.
+
+**Files changed by a command.** Square compares the linked folder before and after each
+command that works in it, and lists what changed with the rest. Under the reply, each file
+has **Undo** and **Keep**, or the reason why Undo is unavailable: the file is not text or
+is too large, only its permissions changed, or Git did not hold its exact earlier text. An
+edit you make in another application while the command runs is listed too, since Square
+cannot tell it from the command's. When a command changes branch or pulls, one line says how
+many files Git changed; go back with Git. Without a Git repository, only the files already
+to review can be undone, and deleted files are not listed. Files that may hold secrets,
+dependencies and build folders are neither copied nor listed. Undo covers files of the
+linked folder and nothing else a command did. Square keeps the versions in its private data
+until you delete the conversation.
 
 **Checks.** Expand a test or build marked as a check to see its exit
 code, recent output and tracked files. Square tracks files it read or
