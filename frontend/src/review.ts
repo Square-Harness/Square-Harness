@@ -12,10 +12,13 @@ import { workerName } from './modeCalls'
 // retired Explain job: its saved explanations stay readable; Explain now answers in the conversation.
 export const VARIANTS: ReviewVariant[] = ['quick', 'review', 'typos']
 
-export const VARIANT_NAMES: Record<ReviewVariant, string> = {
-  quick: workerName('quick_review'), review: workerName('referee'), journal: workerName('referee'), typos: workerName('typo_check'),
-  explain: workerName('explain'),
+/** The worker that does each kind of review. */
+export const VARIANT_WORKERS: Record<ReviewVariant, string> = {
+  quick: 'quick_review', review: 'referee', journal: 'referee', typos: 'typo_check', explain: 'explain',
 }
+
+export const VARIANT_NAMES = Object.fromEntries(Object.entries(VARIANT_WORKERS)
+  .map(([variant, worker]) => [variant, workerName(worker)])) as Record<ReviewVariant, string>
 
 /** The mark of each kind (components/Glyph.tsx): a ticked square, the pilcrow, a letter underlined, a bulb. */
 export const VARIANT_COVERS: Record<ReviewVariant, Cover> = {
@@ -59,8 +62,8 @@ export const FIXED_VARIANTS: ReviewVariant[] = ['review', 'journal', 'typos']
 export const FIXED_EFFORT: Partial<Record<RouteMode, EffortLevel>> = { referee: 'high', detailed_review: 'high', typo_check: 'high', explain: 'high' }
 
 export const VARIANT_CAVEATS: Record<ReviewVariant, string> = {
-  quick: 'Model check, not a certificate. Each objection links to the proof lines it concerns; the proof was not rewritten.',
-  review: 'Model draft of a referee report. The report identifies the results examined, the objections raised and the checks still open. Links open the manuscript lines.',
+  quick: 'Model check, not a certificate. Each objection names the proof lines it concerns; the proof was not rewritten.',
+  review: 'Model draft of a referee report. The report identifies the results examined, the objections raised and the checks still open.',
   typos: 'Model proofreading, not a referee report: typos and presentation only. Each correction was given a second look by a model in its context; none is verified. No proof was checked. Links open the manuscript lines.',
   journal: 'Model draft of a referee report (an earlier detailed review). The comments on proofs come from checked findings; links open the manuscript lines they cite.',
   explain: 'Model explanation written by an earlier version of Explanation. Links open the source lines each step explains.',

@@ -73,19 +73,15 @@
 .agent-chip .agent-cover.mode-check { font-size: 9px; }
 .agent-chip-outcome { color: var(--text-2); font-weight: 400; }
 
-/* The Activity tab is a table of contents. Selecting an entry gives the full page to its question. */
+/* Work that waits for an earlier result, listed in the conversation and in Contents (AgentGroup.tsx, WaitingForResults). */
 .agent-task-section h3 { margin: 0 0 .5rem; font: 700 17px/28px var(--font-text); color: var(--text); }
 .agent-picker { border-top: 1px solid var(--line-strong); }
 .agent-choice { position: relative; display: flex; align-items: flex-start; gap: .65rem; padding: .82rem .12rem; border-bottom: 1px solid var(--line); }
 .agent-choice > svg { align-self: center; flex: none; margin-inline-start: auto; color: var(--ink); }
 .agent-choice-copy { display: grid; gap: .2rem; flex: 1; min-width: 0; }
 .agent-choice-objective { overflow-wrap: anywhere; min-width: 0; font: 17px/28px var(--font-text); }
-.agent-native-link { display: inline-flex; align-items: center; gap: .27rem; min-height: 32px; font: 600 14px/20px var(--font-ui); color: var(--ink-strong); }
-.agent-native-link:not(.btn):hover { text-decoration: underline; }
 .agent-observations { margin-top: 1.35rem; }
-.agent-native-link { position: relative; z-index: 2; width: fit-content; max-width: 100%; }
 .agent-lane-copy > :is(.agent-lane-open, .skill-card-shown) { position: relative; z-index: 2; width: fit-content; }
-.agent-native-link.btn-primary { min-height: 34px; margin: .35rem 0 .12rem; padding: .28rem .7rem; color: var(--on-ink); }
 
 .agent-single { display: flex; align-items: flex-start; gap: .9rem; margin: 1.15rem 0 1.45rem; }
 .agent-single > .agent-cover {
@@ -99,7 +95,6 @@
 .agent-single-question { margin: .36rem 0; font: 17px/28px var(--font-text); overflow-wrap: anywhere; }
 .agent-single-phase { display: flex; align-items: center; gap: .34rem; margin: .22rem 0 0; color: var(--text-2); font: 14px/20px var(--font-ui); }
 .agent-single-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; margin-top: .52rem; }
-.agent-single-actions .agent-native-link.btn-primary { margin: 0; }
 .agent-single-activity {
   display: inline-flex; align-items: center; gap: .15rem; min-height: 32px; padding: .16rem 0;
   border: 0; background: transparent; color: var(--ink-strong); cursor: pointer; font: 600 14px var(--font-ui);
@@ -120,7 +115,7 @@
   .agent-lane > .agent-cover { width: 23px; height: 26px; }
   .agent-state { grid-column: 2; justify-self: start; }
   .agent-axis { grid-column: 2; }
-  .agent-group-toggle, .agent-chip, .agent-native-link { min-height: 44px; }
+  .agent-group-toggle, .agent-chip { min-height: 44px; }
 }
 
 /* A card's steps, one square each: hidden on a narrow card, whose status line says the step under way. */

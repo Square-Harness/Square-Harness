@@ -6,7 +6,7 @@
 // (web and mail addresses, files of this folder in the viewer, a sandbox run's files, places in the same text).
 // The one image source allowed is an image saved by a sandbox run in this folder, which the
 // authenticated /api/artifacts endpoint serves after validating its id and name.
-import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { continuedList, useSectionCount } from './MarkdownSections'
 import { renderToString } from 'katex'
 import { KATEX, MathMacros, macrosKey } from './MathMacros'
@@ -17,7 +17,7 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 // Copying a selection that contains typeset mathematics puts its LaTeX source, between $ or $$, in plain text.
 import 'katex/contrib/copy-tex'
-import { GFM, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, remarkRepositoryLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
+import { GFM, literalLine, LONG_TEXT, normalizeMath, normalizeMathBlocks, remarkCitations, remarkDocumentLines, remarkPaperLinks, remarkRepositoryLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
@@ -25,7 +25,8 @@ import { EmailDraft, emailFence } from './EmailDraft'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref, type ViewerTarget } from '../router'
 import { folderVersion } from '../format'
-import { fileName, linkTarget } from '../links'
+import { fileName, linkTarget, type Place } from '../links'
+import { viewerNotes } from '../resultPlaces'
 import { CopyButton, useLoad } from './common'
 import { CreateFile } from './BlockFile'
 import { FileIcon } from './Icons'
@@ -49,11 +50,14 @@ const safeUrl = (base: string) => (url: string, key: string) =>
 
 type AnchorProps = ComponentProps<'a'>
 
+/** The jobs a text reports on: a place it links to is looked for in the files as they read them. */
+export const ReportJobs = createContext<string[]>([])
+
 /** A link of the text, where links.ts sends it. `base`: the folder its relative links start from. */
 function MarkdownLink({ href, base, children, ...props }: AnchorProps & { base: string }) {
   const target = href ? linkTarget(href, base) : null
   if (!target || target.kind === 'text') return <>{children}</>
-  if (target.kind === 'file') return <FileLink {...props} path={target.path}>{children}</FileLink>
+  if (target.kind === 'file') return <FileLink {...props} path={target.path} lines={target.lines} page={target.page}>{children}</FileLink>
   if (target.kind === 'anchor') {
     // A place in the same text (a footnote and its way back). The app's address is its own: following the link
     // scrolls to the place instead of changing the address.
@@ -70,44 +74,59 @@ function MarkdownLink({ href, base, children, ...props }: AnchorProps & { base: 
 }
 
 /** A file of the open folder, opened in the viewer beside the text as a citation is. Its address can still be opened
- * in another tab or copied. */
-function FileLink({ path, title, children, ...props }: AnchorProps & { path: string }) {
+ * in another tab or copied. In a reply, the desktop app looks for data-file in the conversation's linked folder first. */
+function FileLink({ path, lines, page, title, children, ...props }: AnchorProps & { path: string } & Place) {
   const route = useRoute()
-  const target: ViewerTarget = { kind: 'file', path }
-  return <a {...props} href={viewerHref(route, target)} title={title || path} onClick={event => {
+  const jobs = useContext(ReportJobs)
+  const target: ViewerTarget = { kind: 'file', path, ...(lines && { lines }), ...(page && { place: { page, y: 0 } }) }
+  const at = lines ? (lines.end > lines.start ? `, lines ${lines.start}–${lines.end}` : `, line ${lines.start}`) : page ? `, page ${page}` : ''
+  return <a {...props} href={viewerHref(route, target)} data-file={path} title={title || path + at} onClick={event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     event.stopPropagation()
-    openViewer(target)
+    if (!at || !jobs.length) { openViewer(target); return }
+    // A report names the lines of the version it read: the file opens where they are now.
+    api.reportPlace(path, jobs, lines).then((now) => {
+      viewerNotes.set(now.path, { text: now.state === 'edited' ? 'These lines were edited after the report.'
+        : now.state === 'removed' ? 'The lines the report speaks of are no longer in this file. They stood here.' : '' })
+      openViewer({ ...target, path: now.path, ...(now.start && now.end && { lines: { start: now.start, end: now.end } }) })
+    }, () => openViewer(target))
   }}>{children}</a>
 }
 
 export function SourceLink({ token, label }: { token: string; label: ReactNode }) {
   const chat = citationChat(useRoute())
-  return <SourcePassage key={JSON.stringify([chat, token])} chat={chat} token={token} label={label} />
+  return <PassageLink key={JSON.stringify([chat, token])} chat={chat} token={token} label={label} />
 }
 
 // Switching conversations must also close the previous passage and discard its text.
-function SourcePassage({ chat, token, label }: { chat: ReturnType<typeof citationChat>; token: string; label: ReactNode }) {
+function PassageLink({ chat, token, label }: { chat: ReturnType<typeof citationChat>; token: string; label: ReactNode }) {
   const [open, setOpen] = useState(false)
-  const [excerpt, setExcerpt] = useState<Awaited<ReturnType<typeof api.repositoryPassage>>>()
+  return <span>
+    <button type="button" className="document-cite" aria-expanded={open} onClick={() => setOpen(!open)}><FileIcon size={13} />{label}</button>
+    {open && <SourcePassage chat={chat} token={token} />}
+  </span>
+}
+
+/** The passages on the page: one opened in a reply being written is there at once when the saved reply takes its place. */
+const passages = new Map<string, Awaited<ReturnType<typeof api.repositoryPassage>>>()
+
+/** A passage of the linked folder in the version the Assistant read, asked for when it is shown. */
+export function SourcePassage({ chat, token }: { chat: ReturnType<typeof citationChat>; token: string }) {
+  const name = chat + ':' + token
+  const [excerpt, setExcerpt] = useState(() => passages.get(name))
   const [error, setError] = useState(false)
   useEffect(() => {
-    if (!chat || !open) return
+    if (!chat) return
     let active = true
-    api.repositoryPassage(chat, token).then(data => { if (active) setExcerpt(data) })
+    api.repositoryPassage(chat, token).then(data => { if (active) { passages.set(name, data); setExcerpt(data) } })
       .catch(() => { if (active) setError(true) })
-    return () => { active = false }
-  }, [chat, token, open])
-  return <span>
-    <button type="button" className="document-cite" aria-expanded={open} onClick={() => {
-      setExcerpt(undefined); setError(false); setOpen(!open)
-    }}><FileIcon size={13} />{label}</button>
-    {open && <span className="source-passage" role="status">
-      {!chat || error ? 'This version is unavailable. Ask Square to inspect it again.' : !excerpt ? 'Opening version…' :
-        <><strong>{excerpt.path} · {excerpt.first_line}–{excerpt.last_line}</strong>
-          <small title={'Version ' + excerpt.digest}>As read in {folderVersion(excerpt.view)}</small><code>{excerpt.text}</code></>}
-    </span>}
+    return () => { active = false; passages.delete(name) }
+  }, [chat, token])
+  return <span className="source-passage" role="status">
+    {!chat || error ? 'This version is unavailable. Ask Square to inspect it again.' : !excerpt ? 'Opening version…' :
+      <><strong>{excerpt.path} · {excerpt.first_line}–{excerpt.last_line}</strong>
+        <small title={'Version ' + excerpt.digest}>As read in {folderVersion(excerpt.view)}</small><code>{excerpt.text}</code></>}
   </span>
 }
 
@@ -534,11 +553,17 @@ export function Inline({ children, limit, className, mathProse, unlinked }: { ch
   return <Markdown inline mathProse={mathProse} unlinked={unlinked} className={className}>{text}</Markdown>
 }
 
+/** One line of a card the Assistant fills in, with its formulas and its code set and nothing else: no link, no markup. */
+export function Literal({ children }: { children: string }) {
+  return <Markdown inline prepared unlinked>{literalLine(children)}</Markdown>
+}
+
 export function StreamingMarkdown({ text, className }: { text: string; className?: string }) {
-  const blocks = splitBlocks(text)
+  // Prepared together: equation numbers go on from one block to the next, as they will in the saved text.
+  const blocks = useMemo(() => normalizeMathBlocks(splitBlocks(text)), [text])
   return (
     <div className={'streaming' + (className ? ' ' + className : '')}>
-      {blocks.map((block, index) => <Markdown key={index} live>{block}</Markdown>)}
+      {blocks.map((block, index) => <Markdown key={index} live prepared>{block}</Markdown>)}
     </div>
   )
 }

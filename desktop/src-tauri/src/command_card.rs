@@ -114,6 +114,15 @@ enum Request {
     CommandReveal {
         chat: String,
         epoch: String,
+        #[serde(default)]
+        file: Option<String>,
+    },
+    CommandRead {
+        chat: String,
+        epoch: String,
+        turn: String,
+        allow: bool,
+        remember: bool,
     },
     CommandLink {
         chat: String,
@@ -211,12 +220,29 @@ pub async fn chat_command(
             return authorized(&window, &chat)?.change_ticket(chat, epoch, gesture, request);
         }
         Request::CommandList { chat } => return authorized(&window, &chat)?.list(&chat),
-        Request::CommandReveal { chat, epoch } => {
-            let folder = authorized(&window, &chat)?.linked_directory(&chat, &epoch)?;
-            // Reveal, never launch an item that the OS treats as a package.
-            app.opener()
-                .reveal_item_in_dir(folder)
-                .map_err(|_| "Could not show the folder in the file manager.".to_owned())?;
+        Request::CommandReveal { chat, epoch, file } => {
+            let commands = authorized(&window, &chat)?;
+            let (item, workspace) = match file {
+                Some(name) => commands.linked_item(&chat, &epoch, &name)?,
+                None => (Some(commands.linked_directory(&chat, &epoch)?), false),
+            };
+            let shown = item.is_some();
+            if let Some(item) = item {
+                // Reveal, never launch an item that the OS treats as a package.
+                app.opener()
+                    .reveal_item_in_dir(item)
+                    .map_err(|_| "Could not show this in the file manager.".to_owned())?;
+            }
+            return Ok(serde_json::json!({"shown":shown, "workspace":workspace}));
+        }
+        Request::CommandRead {
+            chat,
+            epoch,
+            turn,
+            allow,
+            remember,
+        } => {
+            authorized(&window, &chat)?.decide_read(&chat, &epoch, turn, allow, remember)?;
         }
         Request::CommandPick { chat, epoch } => {
             let current = authorized(&window, &chat)?.picker_start(&chat, &epoch)?;

@@ -37,6 +37,7 @@ class Origin:
     snapshot_digest: str = ''
     review_turn: str | None = None
     retry: bool = False
+    approved: frozenset = frozenset()
 
     @classmethod
     def capture(cls, command, scope):
@@ -55,8 +56,9 @@ class Origin:
         return _digest([record['operation_id'], record['metadata'], _versions(record)])
 
 
-def _live(chat, scope, origin, record):
-    return (origin and origin.matches(chat, scope) and origin.intent.strip()
+def shareable(chat, scope, origin, record):
+    """Whether the change can go to a second reading with the request behind it, which only this session knows."""
+    return bool(origin and origin.matches(chat, scope) and origin.intent.strip()
             and origin.proof == origin.receipt_digest(record)
             and record['status'] == 'applied' and not record.get('recovery_path'))
 
@@ -64,7 +66,7 @@ def _live(chat, scope, origin, record):
 def checks(client, chat, scope, origin, record):
     # The native broker filters by binding, chat, turn and model. Keep job references and
     # facts only. Command strings, output, reasons and paths from other changes stay local.
-    if not _live(chat, scope, origin, record):
+    if not shareable(chat, scope, origin, record):
         return None
     try:
         response = client.request(action='checks', chat=origin.chat, model=origin.model,
@@ -113,23 +115,18 @@ def snapshot(client, chat, scope, origin, record, patch):
     meta = record['metadata']
     view = dict(id=record['operation_id'], turn_id=meta['turn_id'], description=meta['description'],
                 paths=sorted(versions), patch=patch, versions=versions, checks=None)
-    warnings = ['Only this applied change is included. Other edits and unsaved buffers are outside this review.']
     if record['status'] != 'applied' or record.get('recovery_path'):
-        warnings.append('Files changed or need recovery. This historical patch requires fresh inspection and checks.')
-    elif not _live(chat, scope, origin, record):
-        warnings.append('The original request is unavailable for sharing. Review this patch locally.')
+        view['warning'] = ('Its files have changed since this edit, or need recovery. '
+                           'A second reading would speak of text that is gone.')
+    elif not shareable(chat, scope, origin, record):
+        view['warning'] = 'The request behind this edit is no longer kept, so there is nothing to compare it with.'
     else:
         view['intent'] = origin.intent
-        facts = checks(client, chat, scope, origin, record)
-        if facts is None:
-            warnings.append('Check evidence is unavailable.')
-        else:
-            view['checks'] = facts
-            if facts:
-                warnings.append('Check observations cover selected files only. Recheck after any correction.')
-            else:
-                warnings.append('No checks recorded for this turn.')
-    view['warning'] = ' '.join(warnings)
+        facts = view['checks'] = checks(client, chat, scope, origin, record)
+        view['warning'] = 'Only this edit is included: not the other edits, nor text that is not saved yet. ' + (
+            'Its checks could not be read.' if facts is None
+            else 'What its checks read is told for these files only. Run them again after a correction.' if facts
+            else 'No check ran in its reply.')
     return view
 
 

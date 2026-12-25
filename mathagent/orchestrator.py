@@ -259,9 +259,10 @@ evade it. Use an available independent capability or explain the blocker.
 """
 
 # Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
+# `worker`: the child whose result this message shows as written, beside the turn's reply (_show_reviews).
 # `questions`: the card of the reply that called ask_user (questions.py), validated when the call ran. `reply_stopped`:
 # a request whose reply the user stopped (store._record_stopped_request); its note is in its content.
-LOOP_KEYS = ('chain', 'foreign', 'work_update', 'worker_observation', 'code_event', 'for_call', 'questions', 'reply_stopped', 'unstarted_request',
+LOOP_KEYS = ('chain', 'foreign', 'work_update', 'worker', 'worker_observation', 'code_event', 'for_call', 'questions', 'reply_stopped', 'unstarted_request',
              'unstarted_outputs', 'unstarted_tasks', 'unstarted_roles', 'unstarted_policy', 'unstarted_web_restriction')
 
 # A step of the interface's conversation loop: delegated work runs in the background (stage 2). The text is assembled
@@ -1545,13 +1546,15 @@ class Orchestrator:
         """Return a review reason, or leave classification to the native policy."""
         from .proof_routing import PROOF_INPUTS
         decision = self.state.get('proof_routing') or {}
+        linked = getattr(self.desktop_command, 'scope', None)
         if self._worker_observation():
             return 'This command responds to a worker observation. Check the original request and command.'
         if self.state.get('resumed_checkpoint') and not getattr(self.desktop_command, 'continuing_eligible', False):
             return 'This conversation resumed from saved work.'
-        if decision.get('status') != 'complete' or decision.get('fallback') or decision.get('assignment_recovery'):
+        if (decision.get('status') != 'complete' or decision.get('fallback')
+                or decision.get('assignment_recovery') and not linked):
             return 'The planner could not verify the full scope of this request.'
-        if decision.get('route') != 'direct' and not (
+        if not linked and decision.get('route') != 'direct' and not (
                 decision.get('route') == 'other' and (decision.get('desktop_source') in ('computer', 'account')
                                                        or decision.get('desktop_action') == 'host')
                 and not any(decision.get(k) for k in ('tasks', 'later', 'undelivered'))):
@@ -1594,7 +1597,7 @@ class Orchestrator:
             return []
         if self._private_inspection():
             desktop = self._desktop()
-            tools = desktop.schemas() if desktop else []
+            tools = desktop.schemas(offline=self._offline()) if desktop else []
             # Attachments travel with this message even after a linked read
             # closes ordinary workspace access. _execute checks the same names.
             if desktop and self.state.get('files'):
@@ -1705,7 +1708,7 @@ class Orchestrator:
                          if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
             desktop = self._desktop()
             if desktop is not None:
-                tools.extend(desktop.schemas())
+                tools.extend(desktop.schemas(offline=self._offline()))
             numerics = self._numerics()
             if numerics is not None:
                 tools.extend(copy.deepcopy(item) for item in numerics.schemas()
@@ -2523,7 +2526,8 @@ class Orchestrator:
         status_line = self.work_status() if callable(getattr(self, 'work_status', None)) else ''
         if status_line:
             payload['messages'].append({'role': 'user', 'content': status_line})
-        if not tools and (self.state.get('empty_final_retried') or not self.state['children']):
+        if not tools and (self.state.get('empty_final_retried') or self.state.get('newer_message')
+                          or not self.state['children']):
             instruction = ('CONTROLLER FINAL ANSWER REQUEST: answer the current user request directly. '
                            'Tools are unavailable. Use earlier findings only when relevant to this request. '
                            'For an unclear message, ask one brief clarification. Omit unrelated project records '
@@ -2532,6 +2536,11 @@ class Orchestrator:
                     ('read_file', 'search_text', 'read_page', 'read_references') for m in self.state['messages']):
                 instruction += (' Explain any gaps in relevant source coverage. For an article, distinguish its '
                                 'stated results and novelty claims from independent literature evidence.')
+            if self.state.get('newer_message'):
+                instruction = ('CONTROLLER INTERIM REPLY REQUEST: the user has just sent another message. You answer it '
+                               'next, with your tools, and continue this request there. For now, say in one or two '
+                               'sentences what you did or found so far. Do not conclude, and do not present what '
+                               'remains as missing or impossible.')
             payload['messages'].append({'role': 'user', 'content': instruction})
         # A fixed review excludes even subsequent controller additions (other
         # jobs in this chat, project records and reminders).
@@ -2732,7 +2741,7 @@ class Orchestrator:
         self.emit('start', '')
         try:
             if self.desktop_command is not None and self.state.get('desktop_private'):
-                inspection = self.desktop_command.inspection
+                inspection = self.desktop_command.private_reader
                 if (inspection is None or payload.get('model') != self.agent.model
                         or payload.get('_sh_previous_routing')):
                     raise ProviderChanged('The private inspection destination is no longer available.')
@@ -2912,6 +2921,15 @@ class Orchestrator:
         self.state['messages'].append(assistant)
         self.state['pending_calls'] = pending
         self._save()
+
+    def _offline(self):
+        """The user ruled out the web. A plan that could not be read says nothing about that: its commands wait for the
+        user's review, with the network as usual, unless an earlier draft or message had stated the limit."""
+        decision = self.state.get('proof_routing') or {}
+        limits = [decision.get('observed_web_restriction'),
+                  getattr(self.agent, 'standing_restriction', None)] if decision.get('fallback') else [
+            decision.get('web_restriction'), self.state.get('source_scope')]
+        return any(limit in ('no_web', 'given_sources_only') for limit in limits)
 
     def web_restriction(self):
         """Reuse only an explicit, saved source decision."""
@@ -3820,13 +3838,13 @@ class Orchestrator:
     def _inspection_guard(self, *, routing=False):
         dialogue = getattr(self.desktop_command, 'dialogue', None)
         if self.desktop_command is None or not (self.state.get('desktop_private')
-                                               or routing and dialogue and dialogue.goals):
+                                               or routing and dialogue and (dialogue.goals or dialogue.names)):
             return contextlib.nullcontext()
         from .deepinfra import dispatch_guard
 
         def allowed():
             try:
-                self.desktop_command.inspection.authorize()
+                self.desktop_command.private_reader.authorize()
             except (OSError, ValueError):
                 return False
             return True
@@ -4194,7 +4212,9 @@ class Orchestrator:
                     # Persist the ID before asking the launcher. Recovery can observe a job,
                     # never submit a second copy, even if the original response was lost.
                     resume = 'desktop_job_id' in pending
-                    if (name in desktop.submissions or name == 'propose_changes') and not resume:
+                    waiting = getattr(self.agent.client, 'waiting', contextlib.nullcontext)
+                    refused = None if resume else desktop.open_folder(name, waiting)
+                    if (name in desktop.submissions or name == 'propose_changes') and not (resume or refused):
                         with self._state_lock:
                             pending['desktop_job_id'] = uuid.uuid4().hex
                             # A stop after submission cannot undo a host action. Keep its card answered.
@@ -4205,11 +4225,10 @@ class Orchestrator:
                                     name == 'run_shell' and args.get('check') is True and desktop.inspection is not None):
                                 self.state['desktop_private'] = True
                             self._save()
-                    waiting = getattr(self.agent.client, 'waiting', contextlib.nullcontext)
-                    job = desktop.execute(
+                    job = refused or desktop.execute(
                         workspace, name, args, job_id=pending.get('desktop_job_id'), call_id=pending['call']['id'],
                         review_reason=self._desktop_review(),
-                        offline_only=self.web_restriction() == 'no_web' or self.state.get('source_scope') == 'no_web',
+                        offline_only=self._offline(),
                         resume=resume, waiting=waiting)
                     if job.get('status') == 'presented' and 'event' in job:
                         # Save the normalized card with this result. Only the short receipt goes to the model.
@@ -4219,9 +4238,9 @@ class Orchestrator:
                     output = workspace.execute(name, args)
                 result = {'output': output}
                 with self._state_lock:
-                    if desktop is not None and (name == 'propose_changes' or
-                                                 job.get('check') and desktop.inspection is not None or
-                                                 name == 'inspect_repository' and job.get('status') == 'observed'):
+                    if desktop is not None and desktop.inspection is not None and (
+                            name == 'propose_changes' or job.get('check')
+                            or name == 'inspect_repository' and job.get('status') == 'observed'):
                         self.state['desktop_private'] = True
                     if (desktop is not None and desktop.has_evidence(name, job)
                             and (name != 'inspect_repository' or
@@ -4833,11 +4852,10 @@ class Orchestrator:
                     raise ValueError('The reviewed result changed. Read it again before saving.')
 
     def _linked_file(self, item):
-        # A linked host operation leaves the Assistant's paths without a
-        # workspace producer. Its evidence comes from native change receipts.
+        # Of the linked project, a plan lists only what depends on a verdict (leave_project_files).
         return (getattr(self.desktop_command, 'scope', None) is not None
                 and (self.state.get('proof_routing') or {}).get('desktop_action') == 'host'
-                and not item.get('producer'))
+                and item.get('linked') is True)
 
     def _direct_saves(self, *, reconcile=False, offering=False):
         from .documents import _literal_path
@@ -4965,7 +4983,7 @@ class Orchestrator:
         for item in route.get('deliverables', ()):
             if item.get('kind') == 'reply' or item.get('after_sha') or item.get('artifact_id') or item.get('declined'):
                 continue
-            pending.append({k: copy.deepcopy(item[k]) for k in ('kind', 'file', 'goal_id', 'what', 'inputs', 'producer', 'proof_source', 'blocked', 'unstated', 'rendered')
+            pending.append({k: copy.deepcopy(item[k]) for k in ('kind', 'file', 'goal_id', 'what', 'inputs', 'producer', 'proof_source', 'blocked', 'unstated', 'rendered', 'linked')
                             if k in item})
         # An admitted decision replaces the outstanding list, even when the
         # user withdrew its last file. An interrupted or skipped route cannot.
@@ -5434,10 +5452,8 @@ class Orchestrator:
 
     def _delivery_shortfall(self, *, final=False, asking=False):
         """Account for each known file separately from free-form answers."""
-        from .proof_routing import conditional
         decision = self.state.get('proof_routing') or {}
         files = [d for d in decision.get('deliverables') or ()
-                 if not self._linked_file(d) or conditional(d) or d.get('proof_source') in ('new', 'saved')
                  if d.get('kind') == 'new_file' or d.get('kind') == 'file_change'
                  and (d.get('producer') == 'office' or d.get('rendered') or decision.get('policy_version', 0) >= 45)]
         if not files or self.state.get('due'):
@@ -5482,10 +5498,10 @@ class Orchestrator:
             if item.get('declined') == 'withdrawn':
                 gaps.append(f'{name} was withdrawn.')  # The model read that in a newer message. The user can correct it.
                 continue
-            if self._linked_file(item) and name in getattr(self.desktop_command, 'landed_paths', ()):
-                # The native receipt describes the applied hunks. A missing
-                # workspace receipt says nothing about the linked file.
-                continue
+            landed = getattr(self.desktop_command, 'landed_paths', ())
+            if self._linked_file(item) and ((name in landed if name else landed)
+                                            or self._written_by_command(name, self.desktop_command.scope['root'])):
+                continue  # Its evidence is the native receipt of the edit or the file that a command wrote.
             child = children.get(producer) or next((c for c in reversed(self.state['children']) if name and c['action'].get('output_name')
                                                     == name and (c.get('result') or {}).get('download')), {})
             if not child and (not name or item.get('named')) and item['kind'] == 'new_file' and not any(
@@ -5498,6 +5514,12 @@ class Orchestrator:
                 child = next((c for c in reversed(self.state['children'])
                               if c.get('action', {}).get('output_name') == name
                               and (c.get('document_result') or {}).get('after_sha')), {})
+            if not child and not self._linked_file(item) and self._written_by_command(name):
+                saved.append(name)
+                continue
+            if not child and not item.get('after_sha') and name in landed:
+                gaps.append(f'{name} was written in the linked folder, not in the Square workspace.')
+                continue
             # A clarification can precede work or accompany a real (possibly partial) delivery.
             if (asking and not child and not any(item.get(k) for k in ('declined', 'artifact_id', 'after_sha'))
                     and (self.state.get('statement_missing') or producer not in blocked and not item.get('blocked'))):
@@ -5632,6 +5654,18 @@ class Orchestrator:
             gaps.insert(0, 'Saved ' + ', '.join(saved) + '.')
         return '\n\n'.join(gaps)
 
+    def _written_by_command(self, name, root=None):
+        """A command that succeeded in this turn can write a file without a writer's receipt. Look at the file."""
+        if not name:
+            return False
+        try:
+            file = Path(root or self.agent.workspace.root, name).stat()
+        except OSError:
+            return False
+        # Linux stamps a file with the time of the last clock tick, at most 10 ms ago.
+        return file.st_size > 0 and any(start - 10 <= file.st_mtime_ns // 10**6 <= end
+                                        for start, end in getattr(self.desktop_command, 'succeeded', ()))
+
     def _replacements(self, item):
         """Say what this file relies on when it differs from the plan. Users see requests, not the names inside a plan."""
         from .proof_routing import PROOF_INPUTS
@@ -5703,8 +5737,7 @@ class Orchestrator:
         self.state['messages'].append(message)
         self._result_rules(pending, result, handed_back)
         self._save()
-        if 'code_event' in message:
-            self.emit('code', message['code_event'])
+        self.emit('done', (pending['call'], message))
         self.emit('result', message['content'])
 
     def _result_rules(self, pending, result, handed_back):
@@ -5902,10 +5935,10 @@ class Orchestrator:
         start = self.state.get('history_prefix_count', 0)
         shown = [answer] + [message.get('content', '') for message in self.state['messages'][start:]
                             if message.get('role') == 'assistant']
-        for _, review in [*self._reviews(), *self._owned_proofs(), *self._typo_reports()]:
+        for child, review in [*self._reviews(), *self._owned_proofs(), *self._typo_reports()]:
             if any(review in text for text in shown):
                 continue
-            self.state['messages'].append({'role': 'assistant', 'content': review})
+            self.state['messages'].append({'role': 'assistant', 'content': review, 'worker': child['id']})
             self.agent.last_stats = {}
             self.emit('start', '')
             self.emit('text', review)
@@ -6670,6 +6703,7 @@ class Orchestrator:
             self.state['wake_pending'] = {'updates': self._step_updates}
             if self._step_updates:  # A new result is a reason to act again.
                 self.state.update(last_call=None, tool_call_retried=False)
+                self.state.pop('newer_message', None)
                 if self.state.pop('final_step', None):
                     self.state.update(stagnant_rounds=0, empty_final_retried=False, force_final=False)
             self._save()
@@ -6743,6 +6777,7 @@ class Orchestrator:
                     desktop = self._desktop()
                     if (getattr(desktop, 'fresh', False) and getattr(desktop, 'scope', None) is not None
                             and (self._private_inspection() or self.state.get('desktop_command_started'))):
+                        self.state['newer_message'] = True
                         self._answer_now()
                     elif self._can_handover():
                         self._handover()

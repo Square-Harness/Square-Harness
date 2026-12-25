@@ -19,6 +19,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -63,8 +65,12 @@ struct Proposal {
     eligible: bool,
     #[serde(default)]
     review_reason: Option<String>,
+    /// The user ruled out the web for this turn, or no plan says whether they did.
     #[serde(default)]
     offline_only: bool,
+    /// This command cannot work without the network, so the user decides.
+    #[serde(default)]
+    needs_network: bool,
     command: String,
     reason: String,
     workdir: PathBuf,
@@ -78,12 +84,65 @@ struct Proposal {
     observed_inputs: Vec<String>,
 }
 
+impl Proposal {
+    /// The command asks for the network in a message that ruled it out.
+    fn against_offline(&self) -> bool {
+        self.offline_only && self.needs_network
+    }
+}
+
 #[derive(Clone, Hash, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Folder {
     path: PathBuf,
     identity: (u64, u64),
-    created: Option<std::time::SystemTime>,
+    mark: Option<String>,
+    /// Creation time in nanoseconds. It only counts without a mark.
+    created: Option<u64>,
+}
+
+fn created(info: &std::fs::Metadata) -> Option<u64> {
+    let age = info.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(age.as_nanos()).ok()
+}
+
+/// What still tells this folder from another one after its volume is mounted again: the volume's
+/// own identifier, which completes the file number. The creation time would not do, since any
+/// program can reset it, as unpacking an archive does. Only a volume that promises lasting file
+/// numbers has a mark: exFAT and FAT give the number of a deleted folder to the next one.
+#[cfg(target_os = "macos")]
+fn mark(folder: &File) -> Option<String> {
+    #[repr(C, packed(4))]
+    struct Reply {
+        size: u32,
+        offered: [u32; 4],
+        known: [u32; 4],
+        volume: [u8; 16],
+    }
+    let mut query: libc::attrlist = unsafe { std::mem::zeroed() };
+    query.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    query.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES | libc::ATTR_VOL_UUID;
+    let mut reply: Reply = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<Reply>();
+    let status = unsafe {
+        libc::fgetattrlist(
+            folder.as_raw_fd(),
+            std::ptr::from_mut(&mut query).cast(),
+            std::ptr::from_mut(&mut reply).cast(),
+            size,
+            0,
+        )
+    };
+    let lasting = reply.offered[0] & reply.known[0] & libc::VOL_CAP_FMT_PERSISTENTOBJECTIDS != 0;
+    let volume = reply.volume;
+    (status == 0 && reply.size as usize == size && lasting && volume != [0; 16])
+        .then(|| format!("{:032x}", u128::from_be_bytes(volume)))
+}
+
+/// Linux reuses file numbers, but nothing can change a creation time.
+#[cfg(not(target_os = "macos"))]
+fn mark(folder: &File) -> Option<String> {
+    Some(created(&folder.metadata().ok()?)?.to_string())
 }
 
 fn visible(text: &str, multiline: bool) -> bool {
@@ -104,15 +163,38 @@ impl Folder {
         let path = path
             .canonicalize()
             .map_err(|_| "Choose an existing working folder.")?;
-        let info = path.metadata().map_err(|_| "Cannot inspect that folder.")?;
-        if !info.is_dir() || !path.to_str().is_some_and(|s| visible(s, false)) {
+        let folder = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(&path)
+            .map_err(|_| "Cannot inspect that folder.")?;
+        let info = folder
+            .metadata()
+            .map_err(|_| "Cannot inspect that folder.")?;
+        if !path.to_str().is_some_and(|s| visible(s, false)) {
             return Err("Choose a folder with a displayable path.".into());
         }
         Ok(Self {
             path,
             identity: (info.dev(), info.ino()),
-            created: info.created().ok(),
+            mark: mark(&folder),
+            created: created(&info),
         })
+    }
+
+    /// Names this folder in saved records, now and after a restart. A volume can get another
+    /// device number each time it is mounted, so that number only counts if there is nothing
+    /// better.
+    fn key(&self) -> Result<String, String> {
+        let mount = self
+            .mark
+            .is_none()
+            .then_some((self.identity.0, self.created));
+        let data = serde_json::to_vec(&(&self.path, self.identity.1, &self.mark, mount));
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(data.map_err(|e| e.to_string())?)
+        ))
     }
 
     fn open(&self) -> Result<File, String> {
@@ -130,7 +212,8 @@ impl Folder {
         let changed = "The working folder changed. Request the command again.";
         let info = file.metadata().map_err(|_| changed)?;
         if self.identity != (info.dev(), info.ino())
-            || self.created != info.created().ok()
+            || self.mark != mark(file)
+            || self.mark.is_none() && self.created != created(&info)
             || self.path.canonicalize().ok().as_ref() != Some(&self.path)
         {
             return Err(changed.into());
@@ -164,7 +247,10 @@ struct Job {
     automatic: bool,
     is_clone: bool,
     full: bool,
+    offline: bool,
     policy_reason: String,
+    /// Waits only because Ask first asks for every command.
+    ask_first: bool,
     worker_active: bool,
 }
 
@@ -201,6 +287,15 @@ impl Job {
                "elapsed_ms":elapsed_ms, "automatic": self.automatic, "full":self.full, "policy_reason":self.policy_reason,
                "exit_code":self.exit_code, "background":self.proposal.background,
                "output":output, "truncated":self.omitted_bytes > 0, "omitted_bytes":self.omitted_bytes});
+        if self.offline {
+            view["network"] = json!("off for this message");
+            if self.exit_code.is_some_and(|code| code != 0) {
+                view["network"] = json!(
+                    "off for this message. If that is why the command failed and the request needs \
+                     it, submit it again with network true. The user then reviews it."
+                );
+            }
+        }
         if self.proposal.check {
             view["evidence"] = self
                 .evidence
@@ -311,12 +406,13 @@ impl Target {
 impl Inspection {
     // The card signs this scope with the message. An empty selection never
     // means the whole folder. Only a single explicit root can mean that.
-    fn for_turn(message: &Value, scope: &Binding, mode: Mode) -> Result<Option<Self>, String> {
+    // In Ask, an ordinary message starts without access: see `Commands::read`.
+    fn for_turn(message: &Value, scope: &Binding, may_read: bool) -> Result<Option<Self>, String> {
         let Some(value) = message.get("desktop_inspection") else {
-            return Ok((scope.linked && mode != Mode::Ask).then(|| Self {
+            return Ok(scope.linked.then(|| Self {
                 intent: "ordinary".into(),
                 targets: vec![Target::root()],
-                approved: true,
+                approved: may_read,
                 review_token: None,
             }));
         };
@@ -351,6 +447,9 @@ struct Turn {
     sources: Vec<String>,
     inspection: Option<Inspection>,
     epoch: String,
+    /// The model waiting for the user to let it read the linked folder.
+    reader: Option<String>,
+    refused: bool,
 }
 
 fn message_digest(message: &Value) -> Result<[u8; 32], String> {
@@ -380,6 +479,9 @@ struct Session {
     change_cards: changes::Cards,
     pending: HashMap<String, Submission>,
     turns: HashMap<(String, String), Turn>,
+    /// Conversations whose folder the user opened to reading in Ask, at the epoch of that choice.
+    /// Any change of folder or permissions ends it, and it is never saved.
+    readers: HashMap<String, String>,
     // Restrictions outlive revocation of a grant. A delayed proposal must
     // never turn a read-only turn into a manual command approval.
     no_commands: HashSet<(String, String)>,
@@ -395,6 +497,8 @@ struct Session {
 
 enum Execution {
     Host(String),
+    /// The same shell for a message that rules out the network, which it then cannot reach.
+    Offline(String, PathBuf),
     Restricted(automatic::Plan),
 }
 
@@ -443,6 +547,13 @@ impl Session {
     ) -> Result<Execution, String> {
         let root = &binding.root;
         let permissions = self.permissions_for(binding);
+        if proposal.against_offline() {
+            let ask = "The network is off for this message. This command asks to use it.";
+            return Err(match &proposal.review_reason {
+                Some(other) => format!("{ask} {other}"),
+                None => ask.into(),
+            });
+        }
         let scope = match permissions {
             Permissions::Ask => {
                 return Err(
@@ -454,14 +565,14 @@ impl Session {
         };
         if !proposal.eligible || proposal.review_reason.is_some() {
             return Err(proposal.review_reason.clone().unwrap_or_else(|| {
-                "This turn has a limited scope or was resumed. Review the command before running it.".into()
+                "This reply was resumed, or its message sets a limit. Review the command before running it.".into()
             }));
         }
         let turn = self
             .turns
             .get(&(chat.to_string(), proposal.turn_id.clone()))
             .filter(|t| t.epoch == self.epoch(binding))
-            .ok_or("This request has no active automatic permission from the desktop composer.")?;
+            .ok_or("Square cannot link this command to a message you just sent. Review it before running it.")?;
         if proposal.workspace != root.path {
             return Err("The request belongs to a different workspace.".into());
         }
@@ -469,13 +580,11 @@ impl Session {
         // Full access is a separate, explicit grant for newly submitted turns.
         // Never retry a failed restricted operation with host permissions.
         let Some((home, login)) = scope else {
-            if proposal.offline_only {
-                return Err(
-                    "This message restricts network access. Full access uses the host network."
-                        .into(),
-                );
-            }
-            return Ok(Execution::Host(self.path_env.clone()));
+            return Ok(if proposal.offline_only {
+                Execution::Offline(self.path_env.clone(), self.helper.clone())
+            } else {
+                Execution::Host(self.path_env.clone())
+            });
         };
         let access = ReadAccess::new(root, home, &self.profile)?;
         let verified = self.ready.as_ref().is_some_and(|probe| probe());
@@ -489,6 +598,7 @@ impl Session {
                 Path::new("")
             },
             &self.python,
+            &self.path_env,
             &turn.sources,
             login,
         )?;
@@ -630,9 +740,12 @@ impl Commands {
         if !s.gestures.insert(gesture) {
             return Err("This composer gesture has already been used.".into());
         }
+        let may_read = s.permissions_for(&scope).mode() != Mode::Ask
+            || s.readers.get(&chat).is_some_and(|granted| granted == epoch);
         let (sources, inspection) = if let Some(answers) = message.get("answers") {
-            // The server checks the exact open question. Never turn model-authored
-            // option labels into clone sources or attach a folder inspection.
+            // The server checks the exact open question. Never turn model-authored option
+            // labels into clone sources. The folder access is the one that the user chose
+            // for every message of this conversation, so the work the card paused can go on.
             let allowed =
                 |key: &String| matches!(key.as_str(), "answers" | "model" | "reasoning_effort");
             if !answers.is_object()
@@ -642,12 +755,12 @@ impl Commands {
             {
                 return Err("Send the answers on their own.".into());
             }
-            (Vec::new(), None)
+            (Vec::new(), Inspection::for_turn(message, &scope, may_read)?)
         } else {
             let text = message["content"].as_str().ok_or("Missing message.")?;
             (
                 automatic::clone_sources(text),
-                Inspection::for_turn(message, &scope, s.permissions_for(&scope).mode())?,
+                Inspection::for_turn(message, &scope, may_read)?,
             )
         };
         let id = new_epoch()?;
@@ -708,6 +821,8 @@ impl Commands {
                 sources: pending.sources,
                 inspection: pending.inspection,
                 epoch: pending.epoch,
+                reader: None,
+                refused: false,
             },
         );
         Ok(json!({"id": req.id, "revision": scope.revision}))
@@ -747,6 +862,7 @@ impl Commands {
                 view["command"] = json!(j.proposal.command);
                 view["reason"] = json!(j.proposal.reason);
                 view["model"] = json!(j.model);
+                view["ask_first"] = json!(j.ask_first);
                 if j.is_clone && j.status == "finished" {
                     view["cloned"] = json!(true);
                 }
@@ -758,8 +874,14 @@ impl Commands {
                 Some(view)
             })
             .collect::<Vec<_>>();
+        let reading = session.turns.iter().find_map(|(key, turn)| {
+            let model = turn.reader.as_ref()?;
+            (key.0 == chat && turn.epoch == epoch && !session.stopped.contains(key))
+                .then(|| json!({"turn": key.1, "model": model}))
+        });
         Ok(
             json!({"workspace": scope.root.path, "storage": session.root.as_ref().map(|r| &r.path),
+               "reading":reading,
                "linked":scope.linked, "disconnected":scope.disconnected,
                "branch":scope.branch(), "can_elevate": scope.can_elevate,
                "mode":permissions.mode(), "provider":session.recipient.provider,
@@ -769,6 +891,74 @@ impl Commands {
                "change_version":session.change_cards.version(&scope, chat),
                "login_changed": Session::login_changed(permissions), "epoch":epoch, "jobs":jobs}),
         )
+    }
+
+    /// In Ask, the first read of a linked folder waits for the user, once for this message or
+    /// once for the conversation. The runtime asks and polls here. Only the card can answer.
+    fn read(&self, req: Request) -> Result<Value, String> {
+        let mut s = self.inner.lock().unwrap();
+        let key = (req.chat, req.turn.ok_or("Missing turn.")?);
+        let scope = s.context(&key.0)?;
+        let epoch = s.epoch(&scope);
+        if s.closed || scope.disconnected || s.stopped.contains(&key) || s.paused.contains(&key) {
+            return Err("This turn can no longer read the linked folder.".into());
+        }
+        let granted = s.readers.get(&key.0) == Some(&epoch);
+        let turn = s
+            .turns
+            .get_mut(&key)
+            .filter(|t| t.epoch == epoch)
+            .ok_or("The linked folder or permissions changed.")?;
+        let scope = turn
+            .inspection
+            .as_mut()
+            .filter(|i| i.intent == "ordinary")
+            .ok_or("This turn has its own Code selection.")?;
+        scope.approved |= granted;
+        let before = turn.reader.is_some();
+        let status = if scope.approved {
+            "allowed"
+        } else if turn.refused {
+            "denied"
+        } else {
+            "pending"
+        };
+        turn.reader = (status == "pending" && req.action == "read").then_some(req.model);
+        let changed = before != turn.reader.is_some();
+        drop(s);
+        if changed {
+            self.changed();
+        }
+        Ok(json!({"id":req.id, "status":status}))
+    }
+
+    pub fn decide_read(
+        &self,
+        chat: &str,
+        epoch: &str,
+        turn: String,
+        allow: bool,
+        remember: bool,
+    ) -> Result<(), String> {
+        let mut s = self.inner.lock().unwrap();
+        let scope = s.context(chat)?;
+        let current = !s.closed && !scope.disconnected && s.epoch(&scope) == epoch;
+        let turn = s
+            .turns
+            .get_mut(&(chat.to_owned(), turn))
+            .filter(|t| current && t.epoch == epoch && t.reader.is_some())
+            .ok_or("The request changed or was already decided.")?;
+        turn.reader = None;
+        turn.refused = !allow;
+        if let Some(scope) = turn.inspection.as_mut().filter(|_| allow) {
+            scope.approved = true;
+            if remember {
+                s.readers.insert(chat.to_owned(), epoch.to_owned());
+            }
+        }
+        drop(s);
+        self.changed();
+        Ok(())
     }
 
     pub fn output(&self, chat: &str, id: &str) -> Result<Value, String> {
@@ -858,7 +1048,12 @@ impl Commands {
                 return Ok(());
             }
         }
-        self.launch(&mut session, &job, Execution::Host(path_env))?;
+        let execution = if job.lock().unwrap().offline {
+            Execution::Offline(path_env, session.helper.clone())
+        } else {
+            Execution::Host(path_env)
+        };
+        self.launch(&mut session, &job, execution)?;
         drop(session);
         self.changed();
         Ok(())
@@ -928,7 +1123,10 @@ impl Commands {
                 let started = ready.is_ok();
                 let result = ready.and_then(|_| match execution {
                     Execution::Host(path) => {
-                        host_process::run(&script, &folder, &path, &cancel, emit)
+                        host_process::run(&script, &folder, &path, None, &cancel, emit)
+                    }
+                    Execution::Offline(path, helper) => {
+                        host_process::run(&script, &folder, &path, Some(&helper), &cancel, emit)
                     }
                     Execution::Restricted(plan) => plan.run(folder, &cancel, emit),
                 });
@@ -1068,6 +1266,10 @@ impl Commands {
         } else {
             s.paused.insert(key.clone());
         }
+        // The question leaves with the turn. An answer could no longer reach it.
+        if let Some(turn) = s.turns.get_mut(&key) {
+            turn.reader = None;
+        }
         let mut jobs = Vec::new();
         for job in &s.jobs {
             let mut j = job.lock().unwrap();
@@ -1119,6 +1321,9 @@ impl Commands {
         if req.action == "admit" {
             return self.admit(req);
         }
+        if matches!(req.action.as_str(), "read" | "read_cancel") {
+            return self.read(req);
+        }
         if req.action == "binding" {
             let mut s = self.inner.lock().unwrap();
             let turn = req.turn.ok_or("Missing turn.")?;
@@ -1130,7 +1335,7 @@ impl Commands {
                 .and_then(|t| t.inspection.as_ref());
             return Ok(
                 json!({"id": req.id, "binding": scope.id, "revision": scope.revision,
-                       "identity":scope.root.identity, "inspection":inspection,
+                       "identity":scope.root.identity, "folder":scope.root.key()?, "inspection":inspection,
                        "linked": scope.linked, "root": scope.root.path}),
             );
         }
@@ -1207,11 +1412,16 @@ impl Commands {
                 return Err("Only a scoped check can include source inputs.".into());
             }
             let decision = session.plan(&req.chat, &p, &folder, &scope);
+            let ask_first =
+                matches!(session.permissions_for(&scope), Permissions::Ask) && !p.against_offline();
             let (plan, policy_reason) = match decision {
                 Ok(execution) => {
                     let why = match &execution {
                         Execution::Host(_) => {
                             "Desktop-wide Full access. Runs with your account's permissions."
+                        }
+                        Execution::Offline(..) => {
+                            "Full access. The network is off for this message."
                         }
                         Execution::Restricted(plan) => plan.scope_note(),
                     };
@@ -1228,6 +1438,10 @@ impl Commands {
             {
                 p.observed_inputs.clear();
             }
+            // An approval does not lift the user's ban, unless the card said so.
+            let offline = p.offline_only
+                && !p.needs_network
+                && !matches!(&plan, Some(Execution::Restricted(_)));
             let job = Arc::new(Mutex::new(Job {
                 id: req.id,
                 chat: req.chat,
@@ -1251,8 +1465,10 @@ impl Commands {
                     &plan,
                     Some(Execution::Restricted(automatic::Plan::Clone { .. }))
                 ),
-                full: matches!(&plan, Some(Execution::Host(_))),
+                full: matches!(&plan, Some(Execution::Host(_) | Execution::Offline(..))),
+                offline,
                 policy_reason,
+                ask_first,
                 worker_active: false,
                 started: None,
                 started_at_ms: None,

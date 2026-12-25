@@ -20,6 +20,11 @@ export const placeOf = (found: { page?: number; y?: number; h?: number; v?: numb
     ? { page: found.page, y: found.y, box: [found.h ?? 0, (found.v ?? found.y) - (found.H ?? 0), found.W ?? 0, found.H ?? 0] }
     : { fraction: found.fraction ?? 0 }
 
+/** What the viewer has to say about the file a link or a switch opens, shown once there: unsaved changes left out of a
+ * PDF, a compile that failed, a place that is only estimated, lines changed since the report that names them. */
+export type ViewerNote = { text: string }
+export const viewerNotes = new Map<string, ViewerNote>()
+
 const places = new Map<string, ResultPlace>()
 const EVENT = 'square-result-place'
 

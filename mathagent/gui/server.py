@@ -846,6 +846,7 @@ def chat(h, body, id):
     if saved['mode'] == 'free':
         result['conversation_state'] = hub.conversation_state(id, saved)
         result['run_states'] = _run_states(saved, lambda record: hub.runs.live_check(saved, record))
+        result['unsaved_replies'] = store.unsaved_replies(saved, result['conversation_state']['step']['chain'])
     result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
@@ -878,7 +879,7 @@ def chat(h, body, id):
             lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested')}}
             lane['status'] = RUN_STATUS.get(seen['state'], lane['status'])
         # What its model is doing now ('thinking' or 'writing'), from the worker itself: never a saved fact.
-        lane['stage'] = h.server.hub.stages.get(lane['id']) if lane['status'] == 'running' else None
+        lane['stage'] = hub.stages.get(lane['id']) if lane['status'] == 'running' else None
     return result
 
 
@@ -1487,6 +1488,19 @@ def document_view(h, body, id):
                                chat_id=(h.query.get('chat') or [None])[0], start=start, end=end)
 
 
+@route('GET', '/api/files/place')
+def files_place(h, body):
+    """Where a place that a report links to (a file of the open folder, and its lines) is now."""
+    hub = h.server.hub
+    start = end = None
+    if 'start' in h.query:
+        start = int(h.query['start'][0])
+        end = int((h.query.get('end') or [start])[0])
+        if start < 1 or end < start:
+            raise ValueError('Give a valid line range')
+    return store.reviewed_place(hub.base, hub.root, (h.query.get('path') or [''])[0], h.query.get('job') or [], start, end)
+
+
 @route('GET', '/api/files/pages')
 def files_pages(h, body):
     """A Word or Excel file of the folder as its printed pages (a PDF made by LibreOffice), for the viewer."""
@@ -1852,6 +1866,34 @@ def research_download_md(h, body, id):
 @route('GET', '/api/research/' + UUID + r'/download\.bib')
 def research_download_bib(h, body, id):
     return _review_download(h, id, 'bib', 'application/x-bibtex; charset=utf-8')
+
+
+@route('GET', '/api/proofs/' + UUID + r'/download\.(?P<form>tex|pdf)')
+def proof_download(h, body, id, form):
+    return _document_download(h, 'proof', id, form)
+
+
+@route('GET', '/api/research/' + UUID + r'/download\.(?P<form>tex|pdf)')
+def research_download_document(h, body, id, form):
+    return _document_download(h, 'research', id, form)
+
+
+def _document_download(h, kind, id, form):
+    """The text of a proof or a review as LaTeX, or the PDF that LaTeX makes of it here."""
+    name, tex = store.job_document(h.server.hub.root, h.server.hub.base, kind, id, (h.query.get('chat') or [None])[0])
+    data, content_type, missing = tex.encode('utf-8'), 'application/x-tex; charset=utf-8', []
+    if form == 'pdf':
+        with texsync.COMPILE_SLOTS:
+            result = texsync.compile_latex(tex, timeout=texsync.COMPILE_SECONDS)
+        if not result['ok']:
+            error = result['errors'][0] if result['errors'] else {'message': 'LaTeX is not installed on this computer.'}
+            raise ValueError((f'Line {error["line"]} of the .tex: ' if error.get('line') else '') + error['message'].rstrip('.')
+                             + '. The .tex has the whole text.')
+        dropped = re.findall(r'LaTeX Warning: Command (\\\S+) invalid in math mode', result['log'])
+        data, content_type, missing = result['pdf'], 'application/pdf', [*(result.get('unprintable') or []), *dict.fromkeys(dropped)]
+    h.send_bytes(200, data, content_type, [('Content-Disposition', f'attachment; filename="{name}.{form}"'),
+                                           ('Cache-Control', 'no-store'), ('X-Square-Unprintable', ' '.join(missing))])
+    return Streamed
 
 
 def _review_download(h, id, output, content_type):

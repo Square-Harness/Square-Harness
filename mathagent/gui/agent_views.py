@@ -134,7 +134,7 @@ def _lane(child, card, index, turn, batch, parent_status=None, run=None, chain=N
             'timeline': timeline,
             # How many times it used each tool, over the whole run (the timeline keeps its latest entries only). None
             # when they were not counted, which is not the same as none used.
-            'tools': child['tool_counts'] if 'tool_counts' in child else card.get('agent_tools'),
+            'tools': child.get('tool_counts', card.get('agent_tools')),
             # The model its run was started with (each tab of the page chooses its own): shown on the job.
             'model': (run or {}).get('model') or None,
             # The Reasoning level it was started with. Runs ended before this was kept say nothing.

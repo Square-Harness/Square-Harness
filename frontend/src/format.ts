@@ -13,6 +13,15 @@ export function ago(iso: string | number | null | undefined): string {
   return new Date(time).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
+/** The day something was last touched, on the reader's calendar: "Today", "Yesterday", "12 Dec", "12 Dec 2025". */
+export function day(iso: string, now: number): string {
+  const date = new Date(iso), today = new Date(now), yesterday = new Date(now)
+  yesterday.setDate(today.getDate() - 1)
+  if (date.toDateString() === today.toDateString()) return 'Today'
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday'
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(date.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) })
+}
+
 export function duration(seconds: number): string {
   if (!isFinite(seconds)) return ''
   seconds = Math.round(seconds)
@@ -86,3 +95,9 @@ export const chatTitle = (title: string) => {
 /** A version of the linked folder's files (desktop app), as its readings name it. */
 export const folderVersion = (value: string) =>
   ({ working: 'the files on disk', index: 'what is staged', HEAD: 'the last commit' } as Record<string, string>)[value] || value
+
+/** What a program printed, as a terminal leaves it: a line that rewrote itself in its last state, without colour codes
+ * (as command_card.js, `printed`). */
+export const printed = (text: string) =>
+  text.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, '').split('\n')
+    .map((line) => line.split('\r').reduce((shown, part) => part + shown.slice(part.length), '')).join('\n')

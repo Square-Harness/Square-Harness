@@ -68,10 +68,9 @@ function markDifference(from: HastNode, to: HastNode) {
   for (const [cell, all] of [[from, a], [to, b]] as const) {
     const changed = all.slice(start, all.length - end).join('')
     // A cell is one run of code or of text; anything richer is left as it is.
-    let leaf = cell
-    while (leaf.children?.length === 1) leaf = leaf.children[0]
-    const holder = leaf.type === 'text' ? cell.children![0].tagName === 'code' ? cell.children![0] : cell : null
-    if (!changed.trim() || !holder || holder.children?.[0] !== leaf) continue
+    const only = cell.children?.length === 1 ? cell.children[0] : undefined
+    const holder = only?.tagName === 'code' ? only : cell
+    if (!changed.trim() || holder.children?.length !== 1 || holder.children[0].type !== 'text') continue
     holder.children = [{ type: 'text', value: all.slice(0, start).join('') },
       { type: 'element', tagName: 'mark', properties: { className: ['tick-word'] }, children: [{ type: 'text', value: changed }] },
       { type: 'text', value: all.slice(all.length - end).join('') }]
@@ -132,17 +131,19 @@ export function tickedMessage(list: TickRow[], manuscript: string | null) {
   return Array.from(files, ([file, group]) => instructions(group, file)).join('\n\n')
 }
 
-const heading = (manuscript: string | null) => `Apply exactly these corrections to ${manuscript ? code(manuscript) : 'the manuscript of the check above'}, and nothing else:`
+/** How the message begins, and how it is known again once sent. */
+const ASKS = 'Apply exactly these corrections to '
+const heading = (manuscript: string | null) => `${ASKS}${manuscript ? code(manuscript) : 'the manuscript of the check above'}, and nothing else:`
 
 /** What names a correction wherever it is shown: its line of the message that asks for it, under its file. */
 export const correctionKey = (row: TickRow) => instructions([row], row.manuscript ?? null).replace('\n1. ', '\n')
 
 /** The corrections a message asked for (one that tickedMessage wrote), by their keys. */
-export function sentCorrections(message: string) {
+function sentCorrections(message: string) {
   const keys: string[] = []
   let file = ''
   for (const line of message.split('\n')) {
-    if (line.startsWith('Apply exactly these corrections to ')) file = line
+    if (line.startsWith(ASKS)) file = line
     else if (file && line) keys.push(file + '\n' + line.slice(line.indexOf('. ') + 2))
   }
   return keys

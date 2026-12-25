@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect } from 'react'
+import { createElement, useEffect, useState } from 'react'
 import type { Chat } from '../api'
-import { findLane, skillName, stamp, workerNumber, type AgentLane } from '../agents'
+import { findLane, stamp, workerNumber, type AgentLane } from '../agents'
 import { ago, displayPath, elapsed, plural } from '../format'
+import { workerName } from '../modeCalls'
+import { showConversation } from '../panels'
 import { openFile, openResult, openWorkPanel, pageKey, type WorkSelection } from '../router'
 import { useApp, useNow } from '../store'
-import { laneStatus, LaneAttempts, LaneMark, openLane, SkillCover, SkillStats, useLanes, WaitingForResults, workSeconds } from './AgentGroup'
+import { laneStatus, LaneAttempts, LaneMark, openLane, SkillStats, useLanes, WaitingForResults, workSeconds } from './AgentGroup'
 import { ChevronIcon, FileIcon } from './Icons'
 import { Inline, MathMacrosProvider } from './Markdown'
 import { isDocument, OutputsTab, useChatOutputs, type SavedIndex } from './OutputsTab'
+import { SkillCover } from './SkillCover'
+import { Square } from './Square'
+import { savedEdits } from '../views/DesktopWork'
 import type { WorkOutput } from '../outputs'
 import './workTabs.css'
 
-/** The notebook's table of contents: the agents (working first), the files the reader gave, the files produced.
+/** The notebook's table of contents: the agents (working first), the files the reader gave, then the edits and the files produced.
  * One result still opens inside it, from a row or an older link. */
 export function ContentsTab({ chat, selection, index }: { chat: Chat; selection: WorkSelection; index?: SavedIndex }) {
   if (selection.tab === 'agents' && selection.selected) return <WorkerLink chat={chat} id={selection.selected} />
@@ -24,9 +29,18 @@ export function ContentsTab({ chat, selection, index }: { chat: Chat; selection:
     <MathMacrosProvider definitions={chat.math_macros}>
       <AgentList chat={chat} />
       <GivenFiles chat={chat} />
-      <ProducedFiles chat={chat} index={index} />
+      <FileChanges chat={chat} index={index} />
     </MathMacrosProvider>
   </div>
+}
+
+function SavedEdits({ edits }: { edits: ReturnType<typeof savedEdits> }) {
+  return <ul className="contents-list">{edits.map((edit) => <li key={edit.id} className="contents-file">
+    <span className="contents-file-icon"><Square variant={edit.variant} size={16} /></span>
+    <span className="contents-text"><span className="contents-name">{edit.purpose}</span>
+      <span className="contents-status"><span className="contents-status-text">{edit.files.join(', ')}</span></span></span>
+    <span className="contents-time">{edit.state}</span>
+  </li>)}</ul>
 }
 
 /** An older link to a worker, from when its activity was read inside Contents: its page opens in its place. */
@@ -75,7 +89,7 @@ function AgentList({ chat }: { chat: Chat }) {
         <button type="button" className="contents-row" data-task={lane.id} onClick={() => openLane(lane)}>
           <SkillCover mode={lane.mode} />
           <span className="contents-text">
-            <span className="contents-name">{skillName(lane.mode)}{number > 0 && ' ' + number}{number > 0 && lane.objective
+            <span className="contents-name">{workerName(lane.mode)}{number > 0 && ' ' + number}{number > 0 && lane.objective
               ? <>: <Inline unlinked mathProse limit={90}>{lane.objective}</Inline></> : null}</span>
             <span className="contents-status"><LaneMark lane={lane} /><span>{laneStatus(lane)}</span><LaneAttempts lane={lane} /></span>
           </span>
@@ -108,8 +122,10 @@ function GivenFiles({ chat }: { chat: Chat }) {
   </Section>
 }
 
-/** What the agents produced: each document or download with what made it, to open beside the conversation or save. */
-function ProducedFiles({ chat, index }: { chat: Chat; index?: SavedIndex }) {
+/** The edits of the linked folder, then what the agents produced: each document or download with what made it, to open
+ * beside the conversation or save. The desktop app lists the edits from its own record, with where each stands now, and
+ * leads to them; the rows here, as saved with the replies, stay in a browser and for what that record no longer holds. */
+function FileChanges({ chat, index }: { chat: Chat; index?: SavedIndex }) {
   const workspace = useApp().status?.workspace_path
   const folder = workspace ? workspace + '/' : ''
   const { outputs, loaded, error } = useChatOutputs(chat, null, index)
@@ -118,8 +134,20 @@ function ProducedFiles({ chat, index }: { chat: Chat; index?: SavedIndex }) {
     else if (isDocument(output)) openResult(output.id)
     else openWorkPanel('outputs', output.id)
   }
-  return <Section title="Files produced" aside={outputs.length ? plural(outputs.length, 'document') : loaded ? 'none' : undefined}>
-    {!outputs.length && <p className="contents-empty">{error || (loaded ? 'Answers, proofs, reviews, documents and figures the agents produce are listed here.' : 'Loading…')}</p>}
+  // The edits the app lists, and how many files they changed. Those made before the folder was linked again are not among
+  // them: they follow, as they were saved.
+  const [record, setRecord] = useState<{ edits: string[]; files: number }>({ edits: [], files: 0 })
+  const saved = savedEdits(chat.transcript), listed = new Set(record.edits), edits = listed.size || saved.length
+  const earlier = listed.size ? saved.filter((edit) => !listed.has(edit.change)) : []
+  // With both, which of the listed ones still stand is the app's to know: the edits are counted, not the files.
+  const changed = earlier.length ? plural(listed.size + earlier.length, 'edit')
+    : plural(listed.size ? record.files : new Set(saved.flatMap((edit) => edit.files)).size, 'file') + ' changed'
+  const counts = [edits ? changed : '', outputs.length ? plural(outputs.length, 'document') : ''].filter(Boolean).join(', ')
+  return <Section title="File changes" aside={counts || (loaded && !edits ? 'none' : undefined)}>
+    {createElement('square-command-changes', { chat: chat.id, onlisted: (event: CustomEvent<typeof record>) => setRecord(event.detail), onreveal: () => showConversation(chat.id) },
+      saved.length > 0 && <SavedEdits edits={saved} />)}
+    {earlier.length > 0 && <SavedEdits edits={earlier} />}
+    {!outputs.length && (error || !edits) && <p className="contents-empty">{error || (loaded ? 'The files the Assistant changes, and the answers, proofs, reviews, documents and figures the agents produce, are listed here.' : 'Loading…')}</p>}
     {outputs.length > 0 && <ul className="contents-list">{outputs.map((output) => {
       // Two files of the same name (two proofs' review.md) are told apart by the request that made each and its time.
       const name = output.fileName || output.name

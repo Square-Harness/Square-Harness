@@ -4,7 +4,7 @@
 // What each worker does, in a sentence under its name on its notebook page (`does`), what its result is worth once it
 // has ended (`limit`), and, in Details, what it gives and how it works. Each sentence is true of the worker as the code
 // runs it in this version: change it with the worker.
-export type WorkerGuide = { does: string; limit?: string; get: string; how: string }
+type WorkerGuide = { does: string; limit?: string; get: string; how: string }
 
 const GUIDES: Record<string, WorkerGuide> = {
   prove: {
@@ -110,6 +110,9 @@ const GUIDES: Record<string, WorkerGuide> = {
 }
 GUIDES.detailed_review = GUIDES.referee  // the former detailed review is the review
 GUIDES.numerics = GUIDES.sanity_check  // the former name of the numerical check
+
+/** What a write-up whose mathematics a review read is worth. */
+export const REVIEWED = 'A model reviewed it. That is not a certificate.'
 
 /** A worker's guide, or none for a worker that has no tab of its own to say it. */
 export const guideOf = (mode: string): WorkerGuide | undefined => GUIDES[mode]

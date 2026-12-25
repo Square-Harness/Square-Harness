@@ -5,14 +5,15 @@ import type { Activity, Agent, AgentStatus, Chat, ProofListItem, ResearchListIte
 import { proofLook, researchLook, type Variant } from './components/Square'
 import { plural } from './format'
 import { workerName } from './modeCalls'
-import { conversationAnswers, literatureReviewLink, literatureReviewState } from './outputs'
-import { href, PAGE_MODES, type NotebookPage, type PageMode } from './router'
+import { conversationAnswers, literatureReviewState } from './outputs'
+import { PAGE_MODES, type NotebookPage, type PageMode } from './router'
 import { VERDICTS } from './review'
 import { laneSteps, neverBegan, sandboxFailed } from './steps/lane'
 import { proofSquare, proofSteps } from './steps/proof'
 import { researchSteps } from './steps/research'
 import { writeupSteps } from './steps/writeup'
 import { activityCaption, taskNotice, workNotice } from './workNotice'
+import { guideOf, REVIEWED } from './workerGuide'
 import { lineOf, REPLACED, stepAt, type RunState, type WorkerSteps } from './workerSteps'
 
 export const agentLabels: Record<AgentStatus, string> = {
@@ -22,7 +23,6 @@ export const agentLabels: Record<AgentStatus, string> = {
 export const agentSquares: Record<AgentStatus, Variant> = {
   scheduled: 'ready', waiting: 'waiting', running: 'running', finished: 'complete', failed: 'error', stopped: 'spent',
 }
-export const skillName = workerName
 
 // Keep the run state for scheduling. A failed citation check can still leave a readable report.
 function webReport(diagnostic: WebDiagnostics) {
@@ -54,7 +54,7 @@ function webReport(diagnostic: WebDiagnostics) {
  * "running 3 min", "waiting for a slot", "waits for the Revision (writing paper.tex)", "paused", "scheduled after the
  * Proof", "ready to start". `runs`: the conversation's open runs, to name another one; `now`: seconds, for a running time. */
 export function runWords(run: RunSummary, runs: RunSummary[], now?: number) {
-  const named = (id: string) => { const other = runs.find((item) => item.id === id); return other ? 'the ' + skillName(other.skill) : 'earlier work' }
+  const named = (id: string) => { const other = runs.find((item) => item.id === id); return other ? 'the ' + workerName(other.skill) : 'earlier work' }
   if (run.state === 'running') {
     const since = run.started_at ? Date.parse(run.started_at) / 1000 : null
     return 'running' + (now && since ? ` ${Math.max(0, Math.floor((now - since) / 60))} min` : '')
@@ -89,12 +89,13 @@ export type AgentLane = Agent & {
   webDetails?: string[]
   stateLabel: string
   hasPreliminary: boolean
-  notebook: { url: string; label: string } | null
-  /** The skill's own page (proof, literature review, manuscript review, write-up), opened as a notebook tab. */
+  /** The worker's page, opened as a notebook tab: its job's (PAGE_MODES), or its own when it has no job page. */
   page: NotebookPage
   result: { label: string; variant: Variant; outputId: string | null }
   /** The document a write-up, summary or literature review produced (its card's downloads), once saved. */
   documents: { job: string | null; outputs: NonNullable<TranscriptItem['outputs']> } | null
+  /** What its result is worth once it has ended (limitOf). */
+  limit?: string
 }
 
 /** The conversation's workers as last saved, with what their live events have said since: their latest activity and what
@@ -113,6 +114,14 @@ export function liveAgents(chat: Chat, activity: Activity[], stages: Record<stri
 export const heldBack = (agent: Pick<Agent, 'status' | 'error'>) => agent.status === 'failed' && agent.error?.code === 'condition_pending'
 const HELD_BACK = 'Written, but not saved: your newer message makes its file wait for a reviewed proof'
 
+/** What a worker's result is worth, as its page says it: nothing when nothing was written, or when the reader it speaks
+ * of read nothing. */
+function limitOf(mode: string, written: boolean, proof?: ProofListItem, job?: ResearchListItem) {
+  const nothing = proof ? proof.version === 2 && !proof.reviewed
+    : job ? job.status === 'needs_input' || job.verdict === 'unavailable' : mode === 'document' && !written
+  return nothing ? undefined : mode === 'writeup' && job?.reviewed ? REVIEWED : guideOf(mode)?.limit
+}
+
 export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research: ResearchListItem[] = []): AgentLane[] {
   const oldAnswers = conversationAnswers(chat)
   const agents = chat.agents || []
@@ -120,7 +129,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
   const named = (run: string) => {
     const other = agents.find((agent) => agent.run?.id === run)
     const number = other ? workerNumber(agents, other) : 0
-    return other ? 'the ' + skillName(other.mode) + (number ? ' ' + number : '') : 'earlier work'
+    return other ? 'the ' + workerName(other.mode) + (number ? ' ' + number : '') : 'earlier work'
   }
   return agents.map(agent => {
     const item = agent.card_index == null ? chat.transcript.find(card => card.role === 'route' && card.child_id === agent.id)
@@ -128,9 +137,10 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const proof = proofs.find(p => p.id === agent.job_id)
     const job = research.find(j => j.id === agent.job_id)
     const status = agent.status
+    const spent = agent.error?.code === 'worker_budget_exhausted'
     const diagnostic = agent.web_diagnostics || item?.web_diagnostics
     const report = agent.mode === 'web_research' && (status === 'failed' || status === 'finished')
-      && agent.error?.code !== 'worker_budget_exhausted'
+      && !spent
       && (!item?.native_status || ['partial', 'incomplete'].includes(item.native_status))
       && diagnostic?.retained != null ? webReport(diagnostic) : null
     const operational = status === 'failed' || status === 'stopped'
@@ -143,10 +153,10 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       : status === 'stopped' && chat.assistant_status === 'paused' && chat.assistant_resumable !== false
     // Written, but not saved: a newer message made its file wait for a proof (hub.py, check_condition). Nothing failed.
     const held = heldBack(agent)
-    if (pausedHere && agent.error?.code !== 'worker_budget_exhausted') look = { label: 'Paused', variant: 'paused' }
+    if (pausedHere && !spent) look = { label: 'Paused', variant: 'paused' }
     else if (report) look = { label: report.label, variant: report.variant }
     else if (operational && agent.error?.code) {
-      if (agent.error.code === 'worker_budget_exhausted') look = { label: 'Work limit reached', variant: 'spent' }
+      if (spent) look = { label: 'Work limit reached', variant: 'spent' }
       else if (held) look = { label: 'Not saved', variant: 'waiting' }
     } else if (status === 'finished') {
       if (proof) {
@@ -157,7 +167,6 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
       else if (agent.answer_id || (agent.card_index != null && oldAnswers.has(agent.card_index))) look.label = 'Done'
       else if (agent.mode === 'check') look.label = 'Done'
     }
-    const spent = agent.error?.code === 'worker_budget_exhausted'
     const state: RunState = status === 'finished' || (report?.variant === 'limited' && agent.answer_id) ? 'done'
       : pausedHere && !spent ? 'paused' : status === 'stopped' || (operational && spent) || held ? 'stopped' : status === 'failed' ? 'failed' : 'working'
     const steps = proof ? proofSteps(proof) : job ? (job.kind === 'writeup' ? writeupSteps(job) : researchSteps(job))
@@ -170,7 +179,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const at = stepAt(steps.steps)
     const latest = agent.timeline?.map(activityCaption).filter(Boolean).at(-1)
     // A Proof that asked for a reference check: the card names the skill at work, then what it is doing.
-    const nested = status === 'running' && agent.using ? 'Using ' + skillName(agent.using.mode) : ''
+    const nested = status === 'running' && agent.using ? 'Using ' + workerName(agent.using.mode) : ''
     const pausedStep = !run ? (at ? `Paused at “${at}”` : 'Paused with the Assistant; Resume continues it')
       : run.reason === 'interrupted' ? 'Paused when the interface stopped; Resume continues it'
       : run.reason === 'retryable_error' ? 'Paused: ' + (run.error?.message || 'the model stopped answering')
@@ -195,21 +204,18 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const cardOutput = agent.card_index != null && (item?.outputs || oldAnswers.has(agent.card_index))
     const nativeOutput = agent.job_id && (agent.mode === 'check' || proof || job) ? agent.job_id : null
     let outputId = agent.answer_id || nativeOutput || (cardOutput ? 'card-' + agent.card_index : null)
-    // A missing legacy job stays in the activity view. Only link to a native notebook that exists.
+    // A missing legacy job keeps the worker's own page: only link to a job that exists.
     const book = proof ? 'prove' : job?.kind
     const review = agent.mode === 'literature' ? literatureReviewState(job, item?.outputs) : null
     if (review && !review.readable) outputId = review.outputs.bib && agent.job_id ? agent.job_id + ':bib' : null
-    const notebook = !book || !agent.job_id ? null : review
-      ? literatureReviewLink(chat.mode, chat.id, agent.job_id, review.readable)
-      : { url: href(book, agent.job_id, null, chat.id), label: 'Open ' + skillName(agent.mode).toLowerCase() }
     const documentJob = agent.job_id || item?.job_id
     const outputs = review?.outputs || job?.outputs || item?.outputs
     // A write-up's or a review's downloads belong to its job; a Document's file has none (outputs.document).
     const documents = outputs && (documentJob || outputs.document) ? { job: documentJob || null, outputs } : null
     const page = agent.job_id && book && (PAGE_MODES as readonly string[]).includes(book) ? { mode: book as PageMode, id: agent.job_id }
       : { mode: 'worker' as const, id: agent.id }
-    return { ...agent, step, steps, state, notebook, page, webDetails: report?.details, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
-      result: { ...look, outputId }, documents }
+    return { ...agent, step, steps, state, page, webDetails: report?.details, hasPreliminary: !!job?.has_preliminary, stateLabel: look.label,
+      result: { ...look, outputId }, documents, limit: limitOf(agent.mode, !!documents, proof, job) }
   })
 }
 

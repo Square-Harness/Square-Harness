@@ -4,9 +4,9 @@
 import { activityCaption } from '../workNotice'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { activeTasks, capacityFull, concurrencyLimits, taskForJob } from '../concurrency'
-import { api, REVIEW_PIPELINE, type Artifact, type ConversationState, type JobRun, type Live, type Review, type TaskSummary, type ToolCall } from '../api'
-import { Collapse, ErrorNote, Loading, Modal } from '../components/common'
-import { BrainIcon, FileIcon } from '../components/Icons'
+import { api, REVIEW_PIPELINE, type Artifact, type ConversationState, type JobRun, type Live, type ProofDetail, type ResearchDetail, type Review, type TaskSummary, type ToolCall } from '../api'
+import { Collapse, ErrorNote, Loading, Modal, type PartName } from '../components/common'
+import { FileIcon } from '../components/Icons'
 import { pauseAllTitle, StopTurn } from '../components/JobActions'
 import { Inline, Markdown, StreamingMarkdown } from '../components/Markdown'
 import { Timer } from '../components/ModelMark'
@@ -15,7 +15,8 @@ import { issueLook, Square } from '../components/Square'
 import { bytes, count, firstLine, folderVersion } from '../format'
 import { href, useRouteValue } from '../router'
 import { applyConversationState, applyRefusal, conversationAction, onStream, useApp } from '../store'
-import { workerName } from '../modeCalls'
+import { aWorker, workerName } from '../modeCalls'
+import type { RunState } from '../workerSteps'
 
 /** Explains what happens when every chat slot is occupied. */
 export function BusyNote({ queue = false }: { queue?: boolean }) {
@@ -170,6 +171,10 @@ export function RunningFor({ owner, shownIn, title }: { owner: string | null; sh
   return <p className="muted small">Running for the Assistant in <a href={href('free', owner)}><Inline unlinked mathProse limit={80}>{title || chats?.find((chat) => chat.id === owner)?.title || 'the conversation'}</Inline></a>.</p>
 }
 
+/** Why a job paused by itself. */
+export const PauseReason = ({ state, data }: { state: RunState; data: Pick<ProofDetail | ResearchDetail, 'run' | 'stop_reason'> }) =>
+  state === 'paused' && data.run?.reason === 'retryable_error' ? <p className="muted small">{data.run.error?.message || data.stop_reason}</p> : null
+
 /** What went wrong on a skill page: an action refused, and a failed refresh, which keeps the page as it was (it may
  * be out of date). */
 export function JobErrors({ action, refresh }: { action: string; refresh: string }) {
@@ -321,8 +326,11 @@ export function useLiveStream(job: 'proof' | 'research', id: string, file: strin
   return value
 }
 
+/** A field of saved data when it is text, or an empty text. */
+export const field = (value: unknown) => typeof value === 'string' ? value : ''
+
 /** The fields of a tool result saved as JSON (a receipt). A result saved as plain text is the `output` of its receipt. */
-function receiptOf(result?: unknown): Record<string, unknown> {
+export function receiptOf(result?: unknown): Record<string, unknown> {
   let value = result
   if (typeof result === 'string') try { value = JSON.parse(result) } catch { value = result && { output: result } }
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
@@ -330,7 +338,7 @@ function receiptOf(result?: unknown): Record<string, unknown> {
 
 /** Why a step did not do what its line says, in the harness's own words: an action it refused, or a reading or a
  * program that failed (tools.py, execute). */
-function failure(receipt: Record<string, unknown>): string {
+export function failure(receipt: Record<string, unknown>): string {
   for (const error of [receipt.error, receiptOf(receipt.output).error]) if (error) {
     const reason = typeof error === 'object' ? (error as Record<string, unknown>).message : error
     return typeof reason === 'string' && reason || 'No reason was recorded.'
@@ -348,28 +356,39 @@ const COMPUTATION_ENDS: Record<string, string> = {
 }
 const NEVER_RAN = new Set(['syntax_error', 'budget_exhausted', 'cancelled', 'refused', 'invalid_arguments', 'sandbox_unavailable', 'invalid_action'])
 
-/** How a command of the desktop app ended, as saved. */
-export const commandEnd = (job: Record<string, unknown>) => job.status === 'unknown' ? 'Unknown · Check before retrying'
-  : job.status === 'blocked' ? 'Blocked' : job.status === 'finished' ? 'Finished' : job.status === 'failed' ? 'Failed'
-  : job.status === 'denied' ? 'Denied' : job.status === 'cancelled' ? 'Stopped'
-  : job.status === 'running' && job.background ? 'Started in background · Final status unavailable' : 'No final status'
-
-/** A tool call as one short line, in words: never a tool's own name or a run's id. Empty for a step that another
- * line already reports (a change of a note has its own line with Undo), and for one set aside for the user's newer
- * message: it did not take place, and the Assistant decides again. `result`: the saved tool result, read for the run
- * tools and work updates (their skill is in the receipt, not in the call). */
-export function toolLine(call: ToolCall, result?: string): string {
-  const fn = call.function || { name: '?', arguments: {} }
-  let args: Record<string, unknown> = {}
-  if (typeof fn.arguments === 'string') {
-    try { args = JSON.parse(fn.arguments) } catch { args = {} }
-  } else args = fn.arguments || {}
-  const receipt = receiptOf(result)
-  if (setAside(result)) return ''
-  const line = stepLine(fn.name, args, receipt, call.id || '')
-  const end = fn.name === 'execute_python' && COMPUTATION_ENDS[String(computation(receipt).status)] || (failure(receipt) ? 'Failed' : '')
-  return line && end ? `${line} · ${end}` : line
+/** How a command of the desktop app ended, as saved, in the words of the app's own lines (command_card.js, `labels`). */
+const COMMAND_ENDS: Record<string, string> = {
+  finished: 'Finished', failed: 'Failed', blocked: 'Blocked', denied: 'Denied', cancelled: 'Stopped', unknown: 'Unknown', running: 'Started in the background',
 }
+/** One cancelled while it waited never ran. */
+export const neverStarted = (job: Record<string, unknown>) => job.status === 'cancelled' && job.started_at_ms === null
+export const commandEnd = (job: Record<string, unknown>) => neverStarted(job) ? 'Not run' : COMMAND_ENDS[String(job.status)] || 'No final status'
+
+/** What a step did begins with one of these verbs. A step that failed did not take place, so its line keeps the plain verb:
+ * "Start the Proof · Failed". */
+const DONE = {
+  Cancel: 'Cancelled', Check: 'Checked', Compare: 'Compared', List: 'Listed', Look: 'Looked', Note: 'Noted', Open: 'Opened', Pause: 'Paused',
+  Prepare: 'Prepared', Propose: 'Proposed', Report: 'Reported', Resume: 'Resumed', Save: 'Saved', Schedule: 'Scheduled', Search: 'Searched',
+  Start: 'Started', Stop: 'Stopped', Update: 'Updated',
+}
+type Verb = keyof typeof DONE
+const verbs = (failed: boolean) => (verb: Verb) => failed ? verb : DONE[verb]
+
+/** A tool call in words, and how it ended when it did not do what they say: never a tool's own name or a run's id. No
+ * words for a step that another line already reports (a change of a note has its own line with Undo), and for one set
+ * aside for the user's newer message: it did not take place, and the Assistant decides again. `result`: the saved tool
+ * result, read for the run tools and work updates (their skill is in the receipt, not in the call). */
+export function toolStep(call: ToolCall, result?: string): [words: string, end: string] {
+  const fn = call.function || { name: '?', arguments: {} }
+  const args = receiptOf(fn.arguments), receipt = receiptOf(result)
+  if (setAside(result)) return ['', '']
+  const failed = receipt.status !== 'paused' && !!failure(receipt)
+  const line = stepLine(fn.name, args, receipt, call.id || '', verbs(failed))
+  const end = fn.name === 'execute_python' && COMPUTATION_ENDS[String(computation(receipt).status)] || (failed ? 'Failed' : '')
+  return [line, line && end]
+}
+/** The same as one short line. */
+export const toolLine = (call: ToolCall, result?: string) => toolStep(call, result).filter(Boolean).join(' · ')
 
 /** The end of the id of a work update: a run's result or pause, or a due start. */
 const UPDATE = /_(update|due)_\d+$/
@@ -378,7 +397,7 @@ export const isResult = (call: ToolCall, result?: string) => call.function?.name
   && receiptOf(result).status !== 'paused'
 
 /** A step set aside for the user's newer message: it did not take place (orchestrator.py, _skipped_result). */
-export const setAside = (result?: string) => receiptOf(result).reason === 'new_message'
+const setAside = (result?: string) => receiptOf(result).reason === 'new_message'
 /** The file a write_file step saved, as a card's outputs. */
 export function savedFile(result?: string) {
   const receipt = receiptOf(result)
@@ -386,25 +405,26 @@ export function savedFile(result?: string) {
   return typeof document === 'string' ? { document } : null
 }
 
-/** A reading of the linked folder (desktop app). */
-function repositoryLine(args: Record<string, unknown>): string {
-  const field = (key: string) => typeof args[key] === 'string' ? args[key] as string : ''
-  const place = field('directory') || 'the linked folder'
-  switch (field('operation')) {
-    case 'read': return 'Read ' + field('path')
-    case 'list': return 'Listed the files of ' + place
-    case 'search': return `Searched ${place} for “${field('text')}”`
-    case 'status': return 'Looked at what changed in the linked folder'
-    case 'compare': return `Compared ${folderVersion(field('base'))} with ${folderVersion(field('head'))}`
-    case 'history': return 'Read the history of ' + field('path')
-    case 'blame': return 'Read who last changed the lines of ' + field('path')
-    default: return 'Looked at the linked folder'
+/** A reading of the linked folder (desktop app): what it did, or was to do (`failed`), and the path or the words it is about. */
+export function repositoryStep(args: Record<string, unknown>, failed = false): [words: string, text: string] {
+  const did = verbs(failed)
+  const text = (key: string) => field(args[key])
+  const directory = text('directory'), { first_line: first, last_line: last } = args
+  const lines = first ? `${text('path')}:${first}` + (last === first ? '' : `–${last ?? ''}`) : text('path')
+  switch (text('operation')) {
+    case 'read': return ['Read', lines]
+    case 'list': return directory ? [did('List') + ' the files of', directory] : [did('List') + ' the files of the linked folder', '']
+    case 'search': return [did('Search') + ' for', `“${text('text')}”` + (directory ? ' in ' + directory : '')]
+    case 'status': return [did('Look') + ' at what changed in the linked folder', '']
+    case 'compare': return [`${did('Compare')} ${folderVersion(text('base'))} with ${folderVersion(text('head'))}`, '']
+    case 'history': return ['Read the history of', text('path')]
+    case 'blame': return ['Read who last changed', lines]
+    default: return [did('Look') + ' at the linked folder', '']
   }
 }
 
-function stepLine(name: string, args: Record<string, unknown>, receipt: Record<string, unknown>, id: string): string {
-  const field = (value: unknown) => typeof value === 'string' ? value : ''
-  const worker = (mode: unknown) => field(mode) ? workerName(field(mode)) : 'work'
+function stepLine(name: string, args: Record<string, unknown>, receipt: Record<string, unknown>, id: string, did: ReturnType<typeof verbs>): string {
+  const worker = (mode: unknown, name = workerName) => field(mode) ? name(field(mode)) : 'work'
   // A work update (a run's result, pause or due start, recorded by the controller) or a run tool of the Assistant.
   const update = UPDATE.exec(id)
   if (name === 'read_result' && update) {
@@ -416,20 +436,20 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
     return `Result of the ${worker(receipt.mode)}`
   }
   const all = field(args.run) === 'all'
-  if (name === 'start_run') return `Started the ${worker(receipt.mode)}`
-  if (name === 'propose_run') return `Proposed a ${worker(args.skill)}`
-  if (name === 'schedule_run') return field(args.run) ? 'Scheduled the proposed work' : `Scheduled a ${worker(args.skill)}`
-  if (name === 'cancel_run') return 'Cancelled planned work'
-  if (name === 'pause_run') return all ? 'Paused all the work' : 'Paused a worker'
-  if (name === 'stop_run') return all ? 'Stopped all the work' : 'Stopped a worker'
-  if (name === 'resume_run') return all ? 'Resumed the paused work' : 'Resumed a worker'
-  if (name === 'delegate') return `Started the ${worker(args.mode)}` + (field(args.effort) ? ` · ${field(args.effort)} effort` : '')
-  if (name === 'run_shell') return 'Desktop command · ' + field(args.command)
+  if (name === 'start_run') return `${did('Start')} the ${worker(receipt.mode)}`
+  if (name === 'propose_run') return `${did('Propose')} ${worker(args.skill, aWorker)}`
+  if (name === 'schedule_run') return `${did('Schedule')} ${field(args.run) ? 'the proposed work' : worker(args.skill, aWorker)}`
+  if (name === 'cancel_run') return did('Cancel') + ' planned work'
+  if (name === 'pause_run') return did('Pause') + (all ? ' all the work' : ' a worker')
+  if (name === 'stop_run') return did('Stop') + (all ? ' all the work' : ' a worker')
+  if (name === 'resume_run') return did('Resume') + (all ? ' the paused work' : ' a worker')
+  if (name === 'delegate') return `${did('Start')} the ${worker(args.mode)}` + (field(args.effort) && args.effort !== 'high' ? ` · ${field(args.effort)} effort` : '')
+  if (name === 'run_shell') return 'Ran a command'
   if (name === 'shell_status') {
     const job = receiptOf(receipt.output)
-    return 'Checked a desktop command' + (job.status === 'running' ? ' · Still running' : job.status ? ' · ' + commandEnd(job) : '')
+    return did('Check') + ' a background command' + (job.status === 'running' ? ': still running' : job.status ? ': ' + commandEnd(job).toLowerCase() : '')
   }
-  if (name === 'inspect_repository') return repositoryLine(args)
+  if (name === 'inspect_repository') return repositoryStep(args, !!failure(receipt)).filter(Boolean).join(' ')
   if (name === 'github_read') {
     const labels: Record<string, string> = {
       list_issues: 'List issues', list_prs: 'List pull requests', view_issue: 'View issue', view_pr: 'View pull request',
@@ -445,7 +465,7 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
   switch (name) {
     case 'read_result': return 'Read an earlier result again'
     case 'read_conversation': return 'Read earlier messages of this conversation'
-    case 'list_index': return 'Looked through the findings of this project'
+    case 'list_index': return did('Look') + ' through the findings of this project'
     case 'read_index': return 'Read a saved finding'
     case 'read_experiment': return 'Read a saved computation'
     case 'execute_python': return (NEVER_RAN.has(String(computation(receipt).status)) ? 'Tried' : 'Ran') + ' a computation'
@@ -454,36 +474,36 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
       : 'Ran Python on this computer'
     case 'read_skill_reference': return 'Read how to compute in the sandbox'
     case 'read_guide': return 'Read the Square Harness guide'
-    case 'design_talk': return 'Started the design of the talk'
-    case 'start_writeup': return 'Started the planned write-up'
-    case 'change_file_plan': return 'Noted what your message changes for the file'
-    case 'propose_changes': return 'Proposed edits' + (text('description') ? ': ' + short(text('description')) : '')
-    case 'update_plan': return 'Updated its list of steps'
-    case 'present_plan': return 'Proposed a plan'
-    case 'report_code_findings': return 'Reported the findings of a review'
+    case 'design_talk': return did('Start') + ' the design of the talk'
+    case 'start_writeup': return did('Start') + ' the planned write-up'
+    case 'change_file_plan': return did('Note') + ' what your message changes for the file'
+    case 'propose_changes': return did('Propose') + ' edits' + (text('description') ? ': ' + short(text('description')) : '')
+    case 'update_plan': return did('Update') + ' its list of steps'
+    case 'present_plan': return did('Propose') + ' a plan'
+    case 'report_code_findings': return did('Report') + ' the findings of a review'
     case 'read_file': return 'Read ' + (text('path') || 'a file')
     case 'write_file': {
       const file = short(text('path')) || 'a file'
       return receipt.status === 'complete' ? 'Saved ' + file : receipt.status === 'denied' ? `Did not save ${file}: you declined it`
-        : receipt.status === 'incomplete' ? `Could not check that ${file} was saved` : receipt.error ? 'Save ' + file
+        : receipt.status === 'incomplete' ? `Could not check that ${file} was saved` : receipt.error ? did('Save') + ' ' + file
         : 'Prepared ' + file + ' for your approval'
     }
-    case 'replace_text': return 'Prepared a change to ' + (short(text('path')) || 'a file') + ' for your approval'
-    case 'file_changes': return 'Compared ' + (short(text('path')) || 'a file') + ' with the version saved here'
+    case 'replace_text': return did('Prepare') + ' a change to ' + (short(text('path')) || 'a file') + ' for your approval'
+    case 'file_changes': return did('Compare') + ' ' + (short(text('path')) || 'a file') + ' with the version saved here'
     case 'inspect_office': return 'Read ' + (short(text('path')) || 'an earlier office file')
-    case 'create_office': return 'Prepared ' + (short(text('name')) || 'an office file')
-    case 'list_files': return 'Listed the files of the folder'
-    case 'search_text': return 'Searched the files for “' + short(text('query') || text('pattern'), 60) + '”'
-    case 'web_lookup': return 'Looked it up on the web: “' + short(text('request')) + '”'
+    case 'create_office': return did('Prepare') + ' ' + (short(text('name')) || 'an office file')
+    case 'list_files': return did('List') + ' the files of the folder'
+    case 'search_text': return did('Search') + ' the files for “' + short(text('query') || text('pattern'), 60) + '”'
+    case 'web_lookup': return did('Look') + ' it up on the web: “' + short(text('request')) + '”'
     case 'memory':
       // A change of a note has its own line, with Undo; reading another project's notes or an earlier conversation
       // too, with a way to open it. A change that was refused has only this one.
-      if (text('command') === 'search') return 'Searched the memory for “' + short(text('query'), 60) + '”'
-      return text('command') === 'view' ? 'Looked in the memory' : receipt.error ? 'Change a note' : ''
-    case 'open_url': return 'Opened ' + short(text('url'))
+      if (text('command') === 'search') return did('Search') + ' the memory for “' + short(text('query'), 60) + '”'
+      return text('command') === 'view' ? did('Look') + ' in the memory' : receipt.error ? 'Change a note' : ''
+    case 'open_url': return did('Open') + ' ' + short(text('url'))
     case 'read_page': case 'search_page': return 'Read a web page'
     case 'read_references': return 'Read the references of a web page'
-    case 'search_web': return 'Searched the web for “' + short(text('query'), 60) + '”'
+    case 'search_web': return did('Search') + ' the web for “' + short(text('query'), 60) + '”'
     case 'search_papers': return 'Search papers for “' + short(text('query')) + '”' + (text('provider') ? ' · ' + text('provider') : '')
     case 'lookup_identifier': return 'Look up ' + short(text('identifier'))
     case 'find_quotes': return 'Find citations to ' + short(text('title') || text('author'))
@@ -496,7 +516,7 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
     }
     case 'read_manuscript': return 'Read a pinned manuscript'
     case 'read_research_evidence': return 'Revisit ' + text('evidence_id')
-    case 'check_reference': return 'Checked a reference'
+    case 'check_reference': return did('Check') + ' a reference'
   }
   // Any other step by what it does, in words.
   const words = name.replaceAll('_', ' ')
@@ -529,15 +549,19 @@ export function stepFound(call: ToolCall, result?: string): { markdown?: string;
   return told && receipt.output !== PYTHON_DECLINED ? shown(receipt.output) : null
 }
 
-/** Bookkeeping steps whose result is internal data: the label is enough, no raw body. */
+/** Bookkeeping steps, whose result is internal data: one that matches no call is not drawn. */
 export const QUIET_TOOLS = new Set(['read_result', 'propose_run', 'start_run', 'schedule_run', 'cancel_run', 'pause_run', 'stop_run', 'resume_run', 'read_guide', 'design_talk', 'start_writeup', 'change_file_plan', 'read_conversation', 'list_index', 'read_index', 'read_experiment', 'inspect_office', 'create_office'])
 
-/** The model's reasoning, folded: a brain, its running time (`since`: when the turn began) and its length. */
-export function Thinking({ text, live, since }: { text: string; live?: boolean; since?: number }) {
-  if (!text) return null
+/** The model's thoughts with nothing to show between them, as one text. The last keeps its key when one joins it. */
+export const thoughtText = (texts: string[]) => texts.map((text, at) => <Markdown key={texts.length - at} className="thinking-text">{text}</Markdown>)
+
+/** The model's reasoning, folded: its running time (`since`: when the turn began) and its length. */
+export function Thinking({ name, text, live, since }: { name?: PartName; text: string | string[]; live?: boolean; since?: number }) {
+  const texts = [text].flat()
+  if (!texts.some(Boolean)) return null
   return (
-    <Collapse className="thinking" summary={<><BrainIcon size={15} /><span>{live ? 'Thinking' : 'Thought'} <span className="muted">{since !== undefined && <><Timer since={since} /> · </>}{count(text.length)} characters</span></span></>}>
-      <Markdown className="thinking-text">{text}</Markdown>
+    <Collapse name={name} className="thinking" summary={<span>{live ? 'Thinking' : 'Thought'} <span className="muted">{since !== undefined && <><Timer since={since} /> · </>}{count(texts.reduce((length, one) => length + one.length, 0))} characters</span></span>}>
+      {thoughtText(texts)}
     </Collapse>
   )
 }

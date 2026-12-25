@@ -160,6 +160,9 @@ pub struct Settings {
     tex: crate::tex::Choice,
     #[serde(default)]
     tex_downloads: bool,
+    /// Settings of a newer version, kept for when the user returns to it.
+    #[serde(flatten)]
+    newer: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -315,10 +318,23 @@ impl Settings {
     }
 
     pub fn load(paths: &Paths) -> Settings {
-        fs::read(paths.settings())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let bytes = fs::read(paths.settings()).unwrap_or_default();
+        if let Ok(settings) = serde_json::from_slice(&bytes) {
+            return settings;
+        }
+        // After a rollback, one value can be unknown to this version. Keep the others, above
+        // all the workspace, and leave the original where the next save cannot reach it.
+        let mut known = serde_json::Map::new();
+        if let Ok(Value::Object(saved)) = serde_json::from_slice(&bytes) {
+            let _ = write_private(&paths.data.join("settings.unreadable.json"), &bytes);
+            for (name, value) in saved {
+                known.insert(name.clone(), value);
+                if serde_json::from_value::<Settings>(Value::Object(known.clone())).is_err() {
+                    known.remove(&name);
+                }
+            }
+        }
+        serde_json::from_value(Value::Object(known)).unwrap_or_default()
     }
 
     pub fn save(&self, paths: &Paths) -> std::io::Result<()> {

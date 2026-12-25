@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { readAhead } from '../chatAhead'
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { api, ApiError, type Account, type ChatListItem, type TaskSummary, type TesterAllowance } from '../api'
 import { activeTasks, assistantStep, chatWork, commandActivity, concurrencyLimits } from '../concurrency'
 import { chatDeleteBlocked } from '../chatDeletion'
-import { ago, count, elapsed, findFolded, plural } from '../format'
+import { ago, count, day, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
 import { setPanelHidden } from '../panels'
 import { href, notebook, projectHref, type Mode, type Route } from '../router'
@@ -26,7 +26,8 @@ import { clearDrafts } from '../drafts'
 import { ScrollThumb } from './ScrollThumb'
 import { CountSquares, proofLook, researchLook, reviewStatusLook, Square } from './Square'
 import { VARIANT_NAMES, VERDICTS } from '../review'
-import { runWords, skillName } from '../agents'
+import { runWords } from '../agents'
+import { workerName } from '../modeCalls'
 
 export { BrandMark }
 
@@ -80,11 +81,12 @@ export function Sidebar({ route, account, reveal }: { route: Route; account: Acc
   // A job opened from its conversation ("Back to conversation") is that conversation's work: new work starts
   // there, so the standalone "New proof", "New review"… button is not offered beside it.
   const ofConversation = !!route.id && !!route.from && ['proof', 'research', 'writeup'].includes(info.kind)
-  // From the search, the arrows go through the conversations and back, and Enter opens the first one found.
+  // From the search, the arrows go through the conversations and back, and Enter opens the first one found. An open
+  // project lists all of its own above those.
   const walk = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const field = event.currentTarget.querySelector<HTMLInputElement>('.side-search-input')
-    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('.side-item')]
+    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('.side-item')].filter((row) => !query.trim() || !row.closest('.side-projects'))
     const at = rows.indexOf(document.activeElement as HTMLElement), searching = !!field && document.activeElement === field
     if (!searching && at < 0) return
     const next = event.key === 'ArrowDown' ? rows[at + 1] : event.key === 'ArrowUp' && at >= 0 ? rows[at - 1] || field : event.key === 'Escape' && at >= 0 && query ? field : null
@@ -223,8 +225,7 @@ function useChatSearch(query: string, revision: unknown) {
 /** `reveal`: brings the list back when it is folded or off the screen. */
 function ChatSearch({ value, onChange, reveal }: { value: string; onChange: (value: string) => void; reveal: () => void }) {
   const input = useRef<HTMLInputElement>(null)
-  const show = useRef(reveal)
-  show.current = reveal
+  const show = useEffectEvent(reveal)
   useEffect(() => {
     // Ctrl+K or Cmd+K focuses the search, as in most applications.
     const key = (event: KeyboardEvent) => {
@@ -233,7 +234,7 @@ function ChatSearch({ value, onChange, reveal }: { value: string; onChange: (val
         event.preventDefault()
         const field = input.current
         const seen = !!field && getComputedStyle(field).visibility === 'visible' && [...field.getClientRects()].some((box) => box.right > 0)
-        if (!seen) { show.current(); focusSoon('.side-search-input') }
+        if (!seen) { show(); focusSoon('.side-search-input') }
         field?.focus()
         field?.select()
       }
@@ -324,7 +325,7 @@ export function rowState(chat: ChatListItem, app: AppState, now: number) {
   // specification); another conversation's is its turn's.
   const since = app.conversationStates[chat.id]?.busy_since
   const started = since ? Date.parse(since) / 1000 : work.active?.task.started
-  const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${skillName(running[0].mode)} running`
+  const working = running.length > 1 ? `${running.length} agents running` : running.length ? `${workerName(running[0].mode)} running`
     : work.active ? 'Answering' : ''
   if (working) return { variant: 'running' as const, text: working + (started ? ', ' + elapsed(now / 1000 - started) : '') }
   if (work.queued) return { variant: 'ready' as const, text: 'Queued' }
@@ -346,16 +347,19 @@ function assistantRowState(chat: ChatListItem, app: AppState, now: number, work:
   const running = state ? state.runs.filter((run) => run.state === 'running' || run.state === 'pausing').map((run) => run.skill)
     : chat.work?.running || []
   if (running.length) return { variant: 'running' as const, text: (running.length > 1 ? `${running.length} jobs running`
-    : `${skillName(running[0])} running`) + since(state?.busy_since) }
+    : `${workerName(running[0])} running`) + since(state?.busy_since) }
   const count = (kind: 'paused' | 'scheduled' | 'waiting') => state ? state.runs.filter((run) => run.state === kind).length : chat.work?.[kind] || 0
+  if (chat.asks) return { variant: 'ready' as const, text: 'Waiting for you' }
   if (count('waiting')) return { variant: 'ready' as const, text: 'Waiting for a slot' }
-  if (count('paused')) return { variant: 'paused' as const, text: 'Paused' }
+  if (count('paused') || chat.ended === 'paused') return { variant: 'paused' as const, text: 'Paused' }
   if (count('scheduled')) return { variant: 'waiting' as const, text: 'Scheduled' }
   if (work.queued) return { variant: 'ready' as const, text: 'Queued' }
+  if (chat.ended === 'failed') return { variant: 'error' as const, text: 'Stopped by an error' }
   return null
 }
 
-/** Conversation rows: the title, then one status line, with a square only when there is a state to report. `titles`:
+/** Conversation rows: the title, then one line: the state with a square when there is one to report, else the start of
+ * the last answer; and the day, unless work goes on. `titles`:
  * the title alone (the matching conversations of a project a search found). */
 function ChatRows({ route, app, chats, query = '', nested = false, titles = false }: {
   route: Route; app: AppState; chats: (ChatListItem & { match?: string })[]; query?: string; nested?: boolean; titles?: boolean
@@ -404,11 +408,12 @@ function ChatRows({ route, app, chats, query = '', nested = false, titles = fals
                   {query && plainTitle(chat.title) ? <Highlighted text={chat.title} query={query} /> : <Inline unlinked mathProse limit={110}>{chat.title}</Inline>}</span>
                 {!titles && query && chat.match ? <span className="side-match"><Highlighted text={chat.match} query={query} /></span> : null}
                 {!titles && <span className="side-meta">
-                  {state ? <><Square variant={state.variant} size={12} label={state.variant === 'running' ? 'Working' : 'Queued'} /><span className="side-status">{state.text}</span></>
+                  {state ? <><Square variant={state.variant} size={12} /><span className="side-status">{state.text}</span></>
                     : <>
                       {chat.kind !== 'free' && <span className="side-kind" title="A conversation from an earlier version">{MODES[chat.kind].label}</span>}
                       {!(query && chat.match) && <span className="side-preview">{/^\s*(?:##\s*)?Investigation report\b/i.test(chat.preview || '') ? 'Investigation report' : chat.preview ? <Inline unlinked mathProse limit={80}>{chat.preview}</Inline> : 'No answer yet'}</span>}
                     </>}
+                  {state?.variant !== 'running' && <time className="side-time" dateTime={chat.updated_at} title={new Date(chat.updated_at).toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' })}>{day(chat.updated_at, now)}</time>}
                 </span>}
               </span>
             </a>
@@ -791,7 +796,7 @@ function WorkRow({ task, app, queued, onOpen }: { task: TaskSummary; app: AppSta
 
 /** The skills working in a conversation, by name, as its notebook's Contents counts them. */
 function runningSkills(app: AppState, chat: string | null) {
-  return (app.chats?.find((item) => item.id === chat)?.agent_statuses || []).filter((agent) => agent.status === 'running').map((agent) => skillName(agent.mode))
+  return (app.chats?.find((item) => item.id === chat)?.agent_statuses || []).filter((agent) => agent.status === 'running').map((agent) => workerName(agent.mode))
 }
 
 function ParallelWork({ onClose }: { onClose: () => void }) {
@@ -807,8 +812,8 @@ function ParallelWork({ onClose }: { onClose: () => void }) {
   // Every Assistant conversation with open runs, with its runs in a few words (7.7).
   const openWork = (app.chats || []).filter((chat) => chat.kind === 'free').map((chat) => {
     const state = app.conversationStates[chat.id]
-    const runs = state ? state.runs.filter((run) => run.state !== 'proposed').map((run) => `${skillName(run.skill)} ${runWords(run, state.runs)}`)
-      : chat.work ? [...chat.work.running.map((skill) => `${skillName(skill)} running`),
+    const runs = state ? state.runs.filter((run) => run.state !== 'proposed').map((run) => `${workerName(run.skill)} ${runWords(run, state.runs)}`)
+      : chat.work ? [...chat.work.running.map((skill) => `${workerName(skill)} running`),
         ...(chat.work.waiting ? [plural(chat.work.waiting, 'run') + ' waiting'] : []),
         ...(chat.work.paused ? [plural(chat.work.paused, 'run') + ' paused'] : []),
         ...(chat.work.scheduled ? [plural(chat.work.scheduled, 'run') + ' scheduled'] : [])] : []

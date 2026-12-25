@@ -12,12 +12,13 @@ import { candidateLook, proofResumable, Square, type Variant } from '../componen
 import { ago, bytes, count, duration, plural } from '../format'
 import { go, useRouteValue } from '../router'
 import { taskForJob } from '../concurrency'
-import { proofOf, proofSquare, proofState, proofStepsOf } from '../steps/proof'
+import { lastReview, proofOf, proofSquare, proofState, proofSteps } from '../steps/proof'
+import { DocumentDownloads } from '../components/JobDownloads'
 import { useApp, useTick } from '../store'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, LiveHead, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StopPaused, StreamBody, useCallStart, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, LiveHead, PauseReason, PauseStop, Prompt, ResumeButton, ReviewBody, ROLES, RunningFor, StopPaused, StreamBody, useCallStart, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 import { workerName } from '../modeCalls'
 import { guideOf } from '../workerGuide'
-import { endedWith, haltingAt, pausedAt, STATE_WORDS, stepAt, stoppedAt, waitingTo, type RunState } from '../workerSteps'
+import { endedWith, haltingAt, pausedAt, STATE_SQUARES, STATE_WORDS, stepAt, stoppedAt, waitingTo, type RunState } from '../workerSteps'
 
 const KINDS: Record<string, string> = {
   initial: 'initial solve', repair: 'repair', continue: 'continuation', retry: 'fresh solve',
@@ -81,9 +82,9 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   const onView = (next: ViewId) => { const value = next === 'result' ? null : next; if (embedded) embedded.onTab(value); else go('prove', id, value) }
 
   if (!data) return <JobLoading error={error} />
-  const { steps, now: doing } = proofStepsOf(data)
   // Where the proof's own record says it stands, then what its conversation's run adds: stopped by the person, or failed.
   const record = proofOf(data)
+  const { steps, now: doing } = proofSteps(record)
   const recorded = proofState(record)
   const ended = endedWith(recorded, data.run)
   const state: RunState = ours ? 'working' : ended
@@ -109,15 +110,14 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
   const now = ours && control.pausing ? haltingAt(control.stopping) : waits ? waitingTo(data.budget.tokens.used > 0)
     : state === 'paused' ? (asking ? 'Waiting for a reference it asked for. Resume looks it up.' : pausedAt(title, data.run?.reason))
     : recorded === 'paused' && state !== 'working' ? stoppedAt(title, !!saved, data.run?.reason) : doing
-  const variant: Variant = waits ? 'waiting' : state === 'working' ? 'running' : state === 'paused' ? 'paused' : state === 'stopped' ? 'spent' : state === 'failed' ? 'error'
-    : proofSquare(record)
+  const variant: Variant = waits ? 'waiting' : state === 'done' ? proofSquare(record) : STATE_SQUARES[state]
   const action = ours ? <PauseStop control={control} />
     : resumable ? <>
       <ResumeButton queued={queued} busy={busy} onResume={() => control.resume(() => api.resumeProof(data.id, true))} alone={!!shownIn && !control.run}
         what="proof" label={control.resumeLabel} conversation={control.run?.chat_title} />
       <StopPaused control={control} />
     </>
-    : data.answer ? <DownloadText text={data.answer} name="proof.md" title="The selected answer, as proof.md" /> : null
+    : data.answer ? <><DownloadText text={data.answer} name="proof.md" title="The selected answer, as proof.md" /><DocumentDownloads base={'/api/proofs/' + data.id} /></> : null
   const list = attempts(data)
   // The reader found no gap, and the harness did not take that for an answer: the page says why.
   const refused = data.status === 'uncertain' && data.reviews.filter((review) => review.candidate === data.selected_candidate).at(-1)?.controller_override
@@ -154,7 +154,7 @@ export function ProofView({ id, tab, embedded }: { id: string; tab: string | nul
           {(state === 'stopped' || state === 'failed') && recorded !== 'paused' && data.stop_reason && <p className="muted small">{data.stop_reason}</p>}
           {refused && <p className="muted small">{refused.reason}</p>}
           {state === 'failed' && <ErrorNote>{data.run?.error?.message}</ErrorNote>}
-          {state === 'paused' && data.run?.reason === 'retryable_error' && <p className="muted small">{data.run.error?.message || data.stop_reason}</p>}
+          <PauseReason state={state} data={data} />
           {/* The solver's or the reader's question, two lines of it until asked for the whole. */}
           {asking && <Request goal={asking.question} label={`The ${asking.role} asks`} more="Read all of it" />}
           {data.recovery_notice && <p className="warning-note">{data.recovery_notice}</p>}
@@ -192,7 +192,7 @@ const AlteredAnswer = ({ candidate }: { candidate: Candidate }) =>
 
 /** What the last usable review of an answer objects to, in its own words: left for the reader once the work has ended. */
 function objections(data: ProofDetail, candidate: Candidate) {
-  const review = [...data.reviews].reverse().find((item) => item.candidate === candidate.id && item.response)
+  const review = lastReview(data, candidate.id)
   return review?.response?.issues.map((issue) => <>{issue.location && <strong><Inline>{issue.location}</Inline></strong>}<Markdown>{issue.evidence}</Markdown></>)
 }
 
@@ -268,7 +268,7 @@ function ProofDetails({ data, original, queued, extendable, step, onArtifact }: 
   return <>
     <div className="sk-figures"><SkillStats job={data.id} mode="prove" bare /></div>
     <dl className="sk-kv">
-      {!data.legacy && <><dt>Effort</dt><dd>Up to {plural(data.budget.rounds.limit ?? 0, 'attempt')}; a second reader checks each finished proof</dd></>}
+      {!data.legacy && <><dt>Attempts</dt><dd>Up to {count(data.budget.rounds.limit ?? 0)}; a second reader checks each finished proof</dd></>}
       <dt>Context</dt><dd>{count(settings.ctx)} tokens</dd>
       {!data.legacy && settings.max_predict !== undefined && <><dt>Each solve</dt><dd>up to {count(outputCap(settings, settings.max_predict))} tokens</dd></>}
       {!data.legacy && settings.verify_tokens !== undefined && <><dt>Each review</dt><dd>up to {count(outputCap(settings, settings.verify_tokens))} tokens</dd></>}
@@ -295,7 +295,7 @@ const ENDS_WITH_QED = /(?:∎|□|■|◻|\\(?:qed|qedhere|blacksquare|square|Bo
 function SelectedAnswer({ data, candidate }: { data: ProofDetail; candidate: Candidate }) {
   if (data.answer === null) return <AlteredAnswer candidate={candidate} />
   const clean = candidate.review_status === 'no_issue_found'
-  const review = [...data.reviews].reverse().find((item) => item.candidate === candidate.id && item.response)
+  const review = lastReview(data, candidate.id)
   return <>
     <Request goal={data.goal} label="What was asked" more="Show all of it" />
     {clean && review?.response && <Collapse summary={`What the second reader checked${review.response.critical_dependencies?.length ? ` (${plural(review.response.critical_dependencies.length, 'step')})` : ''}`}>

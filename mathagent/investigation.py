@@ -377,8 +377,6 @@ def list_records(root):
     return records
 
 
-
-
 def _step_name(tasks, key):
     """A plan step as the reader sees it (e.g. "step 2 (Exploration)"), never its internal ID."""
     index = next((i for i, t in enumerate(tasks, 1) if t['id'] == key), None)

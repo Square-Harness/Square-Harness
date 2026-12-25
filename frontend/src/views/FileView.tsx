@@ -19,7 +19,7 @@ import { filePanelWidth, rememberFilePanelWidth } from '../panels'
 import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
 import { fileLines } from '../selections'
 import { useDraftQuotes } from '../quoteDrafts'
-import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
+import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, viewerNotes, type ResultPlace, type ViewerNote } from '../resultPlaces'
 import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, filesDeleted, href, leaveFile, openResult, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
 import { folderOf } from '../links'
@@ -42,10 +42,6 @@ window.addEventListener('beforeunload', (event) => { if (drafts.size) event.prev
 export function dropDraft(path: string) { drafts.delete(path) }
 /** Whether the file has unsaved edits, in a viewer or kept for its reopening. */
 export const hasDraft = (path: string) => drafts.has(path)
-// What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
-// the PDF, a compile that failed, a place that is only estimated), shown once there.
-type SwitchNote = { text: string }
-const switchNotes = new Map<string, SwitchNote>()
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'
 // Where the reader was in some notes when Ask opened their conversation in a new viewer (beside it, or the notes in
 // their project's folder): the block asked about and its distance from the top of the view, for the next viewer of
@@ -187,13 +183,13 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const view = useRef<HTMLDivElement>(null)
   const pdfHandle = useRef<PdfHandle | null>(null)
   const [switching, setSwitching] = useState('')
-  const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(target.path))
+  const [note, setNote] = useState<ViewerNote | undefined>(() => viewerNotes.get(target.path))
   useEffect(() => {
-    if (inFront && switchNotes.has(target.path)) {
-      setNote(switchNotes.get(target.path))
-      switchNotes.delete(target.path)
+    if (inFront && viewerNotes.has(target.path)) {
+      setNote(viewerNotes.get(target.path))
+      viewerNotes.delete(target.path)
     }
-  }, [target.path, inFront])
+  }, [target.path, target.lines?.start, target.lines?.end, inFront])
   useEffect(() => { if (shown) setNote(shown.note ? { text: shown.note } : undefined) }, [shown])
   // A write-up kept with its job: whether its copy in the folder holds an earlier version, and the copy under way.
   const [outdated, setOutdated] = useState(false)
@@ -437,13 +433,13 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         const copy = await toFolder()
         if (!copy) return
         if (!copy.compiled) {
-          switchNotes.set(copy.tex, { text: 'The copy in the folder did not compile. Compile shows the errors.' })
+          viewerNotes.set(copy.tex, { text: 'The copy in the folder did not compile. Compile shows the errors.' })
           openCopy(copy.tex)
           return
         }
         const found = await api.syncForward(copy.tex, line, false).catch(() => null)
         if (!found?.ok || !found.pdf_sha) { openCopy(copy.tex); return }
-        if (found.note) switchNotes.set(found.pdf, { text: found.note })
+        if (found.note) viewerNotes.set(found.pdf, { text: found.note })
         leaveForCopy({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) })
       } finally {
         setCompiling(false)
@@ -576,7 +572,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         setRecheck((value) => value + 1)
         return
       }
-      if (found.note) switchNotes.set(found.pdf, { text: found.note })
+      if (found.note) viewerNotes.set(found.pdf, { text: found.note })
       openViewer({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) }, { keep: true })
     } catch (reason) {
       if (!autoOpen || autoOpen()) setError((reason as Error).message)
@@ -611,7 +607,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     try {
       const found = await api.syncInverse(path, point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0)
       if (window.location.href !== location) return
-      if (found.approximate) switchNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
+      if (found.approximate) viewerNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
       openViewer({ kind: 'file', path: found.tex, lines: { start: found.line, end: found.line } }, { keep: true })
     } catch (reason) {
       setError((reason as Error).message)
@@ -925,7 +921,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           ? 'Your changes are not saved: copy your text, or put the file back.' : 'This is how it was when it was last read here.'}</p>
           : file?.kind === 'pdf' && file.pair && file.pair_outdated && <p className="warning-note file-view-switch-note" role="status">
             {file.pair.split('/').pop()}, or a file it reads, was changed after this PDF was made: compile it to see the change.</p>}
-        {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
+        {note?.text && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
           <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
         {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && <Loading />}

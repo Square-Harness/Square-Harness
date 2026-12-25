@@ -16,25 +16,34 @@
 .code-card summary:hover strong { color: var(--ink); }
 .code-card strong { flex: 1; min-width: 0; font-weight: 600; }
 .code-card b { margin-right: 4px; font-weight: 600; }
-.code-card :is(strong, p, li, .code-lists) code { padding: 0.06em 0.32em; font-size: 0.9em; background: var(--code-bg); border-radius: 4px; }
+.code-card .prose-inline { font: inherit; }
+.code-card .prose-inline code { padding: 0.06em 0.32em; font-size: 0.9em; background: var(--code-bg); border-radius: 4px; }
 .code-note { flex: none; font: var(--small); color: var(--text-2); font-variant-numeric: tabular-nums; }
+/* A step left open that is too long for the line of the title goes under it. */
+.code-steps { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
+.code-steps > strong { flex: 1 0 auto; }
 .code-squares { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 45%; }
+.code-left { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.code-card[open] .code-left { display: none; }
 .code-lists { display: flex; flex-direction: column; gap: 12px; padding: 2px 14px 14px; }
-.code-plan { margin: 0; padding: 0 14px 6px; list-style: none; counter-reset: step; }
-.code-plan > li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); counter-increment: step; }
-.code-plan > li::before {
-  content: counter(step); display: grid; place-items: center; width: 22px; height: 22px; border: 1.5px solid var(--line-strong);
-  border-radius: 4px; background: var(--paper); color: var(--text-2); font: var(--small); font-weight: 600;
+.code-plan { margin: 0; padding: 0 14px 6px; list-style: none; }
+.code-plan > li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); }
+/* A number to answer by. A finding's is in the red pen, by how serious it is. */
+.code-tile {
+  flex: none; display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 3px; border: 1.5px solid var(--line-strong);
+  border-radius: 4px; background: var(--paper); color: var(--text-2); font: var(--small); font-weight: 600; font-variant-numeric: tabular-nums;
 }
+.code-high { border-color: var(--red); background: var(--red-soft); color: var(--red); }
+.code-medium { border-color: var(--ochre); background: var(--ochre-soft); color: var(--ochre); }
 .code-card footer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; padding: 8px 14px 10px; border-top: 1px solid var(--line); }
 .code-card footer p { flex: 1 1 260px; margin: 0; color: var(--text-2); }
 .code-card footer .copy-btn { margin-inline-start: auto; }
 .code-finding { border-top: 1px solid var(--line); }
 .code-finding[open] { padding-bottom: 12px; }
-.code-finding > :is(p, code, span) { display: block; margin: 5px 14px 0 36px; }
+.code-finding > summary { gap: 12px; }
+.code-finding > :is(p, code, span) { display: block; margin: 5px 14px 0 48px; }
 .code-finding > p { color: var(--text-2); }
 .code-finding > code { font: 13px/18px var(--font-mono); color: var(--text-3); }
-.code-read { font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
 @container (max-width: 440px) {
   .code-squares { display: none; }
   .code-finding > :is(p, code, span) { margin-left: 14px; }

@@ -10,7 +10,7 @@ import { activeTasks } from '../concurrency'
 import { ErrorNote, Modal } from './common'
 import { CheckIcon, FlaskIcon, PencilIcon } from './Icons'
 
-export function Diff({ text }: { text: string }) {
+function Diff({ text }: { text: string }) {
   return (
     <pre className="diff">
       {text.split('\n').map((line, index) => {

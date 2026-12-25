@@ -17,12 +17,12 @@ import { ESTIMATED_PLACE, placeOf } from '../resultPlaces'
 import { activeTasks, taskForJob } from '../concurrency'
 import { writeupSteps } from '../steps/writeup'
 import { useApp, useTick } from '../store'
-import { guideOf } from '../workerGuide'
+import { guideOf, REVIEWED } from '../workerGuide'
 import { endedWith, haltingAt, pausedAt, STATE_WORDS, stepAt, stoppedAt, waitingTo, type RunState } from '../workerSteps'
 import { Files, Request } from './ProofView'
 import { PdfView, type PdfPoint } from '../components/PdfView'
 import { flaggedCitations, Passage, SourcesTab } from './ResearchView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, LiveHead, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StopPaused, StreamBody, Thinking, useCallStart, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, LiveHead, PauseReason, PauseStop, Prompt, ResumeButton, ROLES, RunningFor, StopPaused, StreamBody, Thinking, useCallStart, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
 
 // The sections of the earlier page, as the views that now hold them (old links keep working).
 const LEGACY: Record<string, ViewId> = { document: 'result', steps: 'details', outline: 'details', checks: 'details', compile: 'details', review: 'details', files: 'details' }
@@ -105,7 +105,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
     : state === 'working' ? (control.pausing ? haltingAt(control.stopping) : waits ? waitingTo(data.budget.tokens.used > 0) : now)
     : ready ? 'Ready to start.' : state === 'paused' ? pausedAt(at, data.run?.reason) : state === 'done' ? outcome(data, copy) : stoppedAt(at, hasText(data) || !!data.outline, data.run?.reason)
   const limit = state === 'stopped' || state === 'failed' ? data.stop_reason
-    : state !== 'done' ? undefined : worker === 'writeup' && !unreviewed(data) && data.reviews?.at(-1)?.layers?.fidelity === 'done' ? 'A model reviewed it. That is not a certificate.' : guideOf(worker)?.limit
+    : state !== 'done' ? undefined : worker === 'writeup' && data.reviewed ? REVIEWED : guideOf(worker)?.limit
   // What the author has to settle, as the reply of the conversation says it: why it is a draft (an error of the LaTeX is
   // one of these), what the material lacked, the choices left open. The planner's other remarks went to the writer.
   const left = !ended ? [] : [
@@ -144,7 +144,7 @@ export function WriteupView({ id, tab, embedded }: { id: string; tab: string | n
           {state === 'done' && data.review_offer === 'offered' && !data.running && <div className="sk-offer">
             <p className="sk-limit">A model can check its mathematics now.</p><ReviewOffer job={data.id} /></div>}
           {state === 'failed' && data.run?.error?.message && <ErrorNote>{data.run.error.message}</ErrorNote>}
-          {state === 'paused' && data.run?.reason === 'retryable_error' && <p className="muted small">{data.run.error?.message || data.stop_reason}</p>}
+          <PauseReason state={state} data={data} />
           {waiting && <>
             <ul className="issue-list">{needs.map((need, index) => <li key={index}><Need need={need} /></li>)}</ul>
             <p className="muted small">Provide it in the conversation and ask again, or write it anyway: what is missing becomes points to check.</p>

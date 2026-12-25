@@ -33,7 +33,7 @@
 @keyframes showcase-in { from { opacity: 0; transform: translateY(5px); } }
 /* A task clicked puts its example in the message box. All are dimmed, name and mark; the lit one alone is at full
    strength, its name in the text colour (Louis, 2026-12-05: preferred to one highlighted among eleven bright ones).
-   Four columns of three, and no name wraps. */
+   Two rows of four, and no name wraps. */
 .showcase-skills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 16px; margin: 8px 0 0; padding: 0; list-style: none; }
 .showcase-skill { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 0; border: 0; border-radius: var(--r-control); background: none; font: 14px/18px var(--font-ui); color: var(--text-3); text-align: left; cursor: pointer; transition: color 0.45s ease; }
 .showcase-skills:hover .showcase-skill, .showcase-skills:focus-within .showcase-skill { transition-duration: 0.15s; }

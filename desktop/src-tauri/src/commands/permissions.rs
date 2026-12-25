@@ -90,8 +90,13 @@ fn private_file(path: &Path) -> Option<fs::File> {
 
 fn binding(profile: &Path, home: &Folder, choice: Choice) -> Result<Vec<u8>, String> {
     let profile = Folder::resolve(profile)?;
-    serde_json::to_vec(&("square-desktop-command-mode-v1", profile, home, choice))
-        .map_err(|e| e.to_string())
+    serde_json::to_vec(&(
+        "square-desktop-command-mode-v1",
+        profile.key()?,
+        home.key()?,
+        choice,
+    ))
+    .map_err(|e| e.to_string())
 }
 
 fn clear(path: &Path) -> Result<(), String> {
@@ -111,16 +116,20 @@ pub(super) fn eligible(profile: &Path, root: &Folder) -> Result<(), String> {
     if data.starts_with(path) || path.starts_with(&data) {
         return Err("Choose a workspace separate from the desktop app’s private profile.".into());
     }
+    let hidden = |c: &std::path::Component| c.as_os_str().as_encoded_bytes().starts_with(b".");
+    if let Some(name) = path.components().find(hidden) {
+        return Err(format!(
+            "“{}” is a hidden folder. Square cannot use it or a folder inside it. Choose a project elsewhere.",
+            name.as_os_str().display()
+        ));
+    }
     if path.parent().is_none()
-        || path
-            .components()
-            .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
         || settings::home()
             .canonicalize()
             .map_or(true, |home| home.starts_with(path))
     {
         return Err(
-            "Choose a visible project folder other than your home or its ancestors.".into(),
+            "Choose a project folder, not your home folder or a folder that contains it.".into(),
         );
     }
     Ok(())

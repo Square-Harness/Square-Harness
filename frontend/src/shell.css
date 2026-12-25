@@ -498,6 +498,8 @@ body:has(.session-reconnect) > .modal-scrim:not(:has(.session-reconnect)) { visi
 .sq-ready .sq-box { stroke-dasharray: 1.2 2.2; }
 .sq-paused { color: var(--text-2); }
 .sq-spent { color: var(--text-3); }
+/* Something the Assistant only looked at. */
+.sq-read { color: color-mix(in srgb, var(--text-3) 55%, transparent); }
 /* Working: the square fills, empties to half, fills again, empties, then turns a quarter while empty, and starts
    over. The filling rises and falls from the bottom of the frame (its foot stays at 11.75, the full filling's edge,
    so a full square is centred); the square turns only once it is empty, so a quarter turn of the symmetric frame joins

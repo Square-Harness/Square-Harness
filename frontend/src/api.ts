@@ -345,7 +345,8 @@ export type ConversationState = {
   waiting_message?: boolean
   /** The chains of the messages whose turn has not come, held ones included. */
   queued_messages?: string[]
-  chains?: { id: string; status: string; held: boolean; runs: string[] }[]
+  /** `private`: it has read the linked folder. That permission ends with a pause, so it cannot be resumed. */
+  chains?: { id: string; status: string; held: boolean; private?: boolean; runs: string[] }[]
   inbox?: { pending: number; held: number }
   turn: { id: string | null; status: string; resumable: boolean; live: boolean; investigation: boolean }
   runs: RunSummary[]
@@ -372,10 +373,13 @@ export type CardRunState = {
   offer?: string | null; exact?: boolean
 }
 
+export type FinishedStep = { call: ToolCall; result: TranscriptItem }
 export type LiveStep =
-  | { type: 'call'; thinking: string; text: string }
-  | { type: 'code'; code_event: unknown }
-  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' | 'changes' }
+  /** A model call, with the tools it has finished in the desktop app (`done`), as the conversation will keep them. */
+  | { type: 'call'; thinking: string; text: string; done?: FinishedStep[] }
+  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' | 'reading' | 'changes'
+      /** The reading of the linked folder under way: the arguments of its call. */
+      reading?: Record<string, unknown> }
   | { type: 'experiment'; item: TranscriptItem }  // a sandbox run's files, shown as soon as they exist
 
 export type LiveTurn = { chat: string; chain?: string; kind: 'message' | 'review'; user: string; steps: LiveStep[]; mode?: 'explore' | 'free' | 'check' }
@@ -532,6 +536,8 @@ export type ProofListItem = {
   /** Each attempt's last answer: how the attempt began and what its review said. */
   attempts?: { index: number; kind: string; review_status: ReviewStatus; transport_complete: boolean }[]
   claim_outcome?: ClaimOutcome
+  /** Whether a second reader read the answer it gives. */
+  reviewed?: boolean
 }
 
 export type ProofDetail = {
@@ -620,6 +626,8 @@ export type ResearchListItem = {
   has_preliminary?: boolean
   /** A delivered write-up asks whether its review should run: 'offered' until the author answers. */
   review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
+  /** Whether a model read the mathematics of the write-up as it was delivered. */
+  reviewed?: boolean
   /** A write-up's saved style (its label), once chosen (`style_checked`); null: the usual style of the field. */
   style?: string | null
   style_checked?: boolean
@@ -750,6 +758,7 @@ export type ResearchDetail = {
   // Write-ups: the controller's gate, the outline's needs and the review rounds.
   readiness?: 'ready' | 'draft' | null
   review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
+  reviewed?: boolean
   gates?: { gate: string; message: string }[]
   needs?: { type: string; what: string; concerns: string[]; blocking: boolean }[]
   /** `layers`: what each part of the review came to: done, or why it did not run. `calls`: the model calls it made. */
@@ -801,6 +810,10 @@ export type ChatListItem = {
   created_at: string
   messages: number
   preview: string
+  /** Its last reply is a card of questions without an answer yet. */
+  asks?: boolean
+  /** How the last turn stopped, when it did not end. */
+  ended?: 'paused' | 'failed'
   math_macros?: Record<string, string>
   /** With a search (`GET /api/chats?q=`): a short excerpt around the first match. */
   match?: string
@@ -862,6 +875,8 @@ export type TranscriptItem = AgentOrigin & {
   during_step?: boolean
   /** A tool item that brought a run's end to its chain (a work update): the run's id. */
   work_update?: string
+  /** The worker whose result this message shows as written, beside the turn's reply. */
+  worker?: string
   /** On a notice: the Assistant changed this note of its memory. */
   memory?: MemoryChange
   content: string
@@ -875,6 +890,8 @@ export type TranscriptItem = AgentOrigin & {
   discarded?: boolean
   files?: string[]
   attached_files?: string[]
+  /** Those of them that came only with a passage quoted from the viewer. */
+  quote_only?: string[]
   images?: ImageRef[]
   mode?: RouteMode | 'critic' | 'clarify' | 'free'
   request?: string
@@ -898,6 +915,7 @@ export type TranscriptItem = AgentOrigin & {
   /** How a start message started its run: 'card' (Start now) or 'scheduled' (due work with no message at work). */
   start_kind?: 'card' | 'scheduled'
   required_mode?: string
+  required_effort?: string
   /** The person sent the skill's @ alone: `content` is the harness's own request, never shown as their words. */
   bare_call?: boolean
   /** A card created as a proposal or a scheduled run (stage 3). */
@@ -1003,6 +1021,8 @@ export type Chat = {
   conversation_state?: ConversationState
   /** The state of every run a transcript card names. */
   run_states?: Record<string, CardRunState>
+  /** Desktop app: what each reply that is not saved did (paused, waiting for a command, stopped or failed), by the chain of its message. */
+  unsaved_replies?: Record<string, LiveStep[]>
 }
 
 export type StreamChunk = {
@@ -1250,6 +1270,9 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
+  /** Where a place that a report links to is now (`jobs`: those whose report it is). */
+  reportPlace: (path: string, jobs: string[], lines?: { start: number; end: number }) => get<{ path: string; start?: number; end?: number; state: 'same' | 'edited' | 'removed' }>(
+    '/api/files/place?' + new URLSearchParams([['path', path], ...jobs.map((job) => ['job', job]), ...(lines ? [['start', String(lines.start)], ['end', String(lines.end)]] : [])])),
   viewFile: (path: string, page?: OfficePage) => get<ViewedFile>(
     '/api/files/view?' + new URLSearchParams({ path, ...(page && officeWindow(page)) })),
   /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */

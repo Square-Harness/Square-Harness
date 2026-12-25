@@ -5,13 +5,13 @@
 // Both are explicit user actions; the server records an addition in the job's state and report.
 // StopTurn ends the Assistant turn that is running the job.
 import { useContext, useState } from 'react'
-import { api, type AllowanceAdditions, type Budget, type TaskSummary } from '../api'
+import { api, type AllowanceAdditions, type Budget, type Chat, type TaskSummary } from '../api'
 import { count, duration } from '../format'
 import { closeGoneTabs, go } from '../router'
 import { KeptTab } from '../keptTabs'
-import { applyConversationState, getState, refreshLists } from '../store'
+import { applyConversationState, conversationAction, getState, refreshLists, useApp } from '../store'
 import { ErrorNote, Modal, NumberField } from './common'
-import { PlayIcon, StopIcon, TrashIcon } from './Icons'
+import { PauseIcon, PlayIcon, StopIcon, TrashIcon } from './Icons'
 
 type Usage = {
   tokens: Budget; seconds: Budget; rounds?: Budget; input_tokens?: Budget
@@ -131,7 +131,28 @@ function ResumeMoreDialog({ kind, id, usage, tokenStep, run, onClose }: {
 
 // Pause all and Stop all act on the whole conversation: every page that has them says how far they reach.
 export const pauseAllTitle = (conversation: string) => `Pauses every job of ${conversation} at its next checkpoint. The work is saved and can be resumed.`
-export const stopAllTitle = (conversation: string) => `Stops everything in ${conversation} for good, scheduled work included. Saved work is kept.`
+const stopAllTitle = (conversation: string) => `Stops everything in ${conversation} for good, scheduled work included. Saved work is kept.`
+
+/** Pause all or Resume all, and Stop all, in the head of a worker's page while its work is open: they act on the whole
+ * conversation, as the buttons beside its message box do. `stopNote`: what else Stop does here. */
+export function ConversationControls({ chat, paused, title, stopNote = '', onError }: {
+  chat: Chat; paused: boolean; title: string; stopNote?: string; onError: (message: string) => void
+}) {
+  const state = useApp().conversationStates[chat.id] ?? chat.conversation_state
+  if (!state) return null
+  const { pause_all, resume_all, stop_all } = state.controls
+  const act = (action: 'pause' | 'resume' | 'stop') => {
+    onError('')
+    conversationAction(chat.id, action, state.version).catch((reason: Error) => onError(reason.message))
+  }
+  return <>
+    {paused ? resume_all && <button type="button" className="btn btn-primary" title={`Resumes every paused job of ${title}`} onClick={() => act('resume')}>
+      <PlayIcon size={16} /> Resume all</button>
+      : <button type="button" className="btn" disabled={!pause_all} title={pauseAllTitle(title)} onClick={() => act('pause')}><PauseIcon size={16} /> Pause all</button>}
+    {(!paused || stop_all) && <button type="button" className="btn btn-delete" disabled={!stop_all} title={stopAllTitle(title) + stopNote} onClick={() => act('stop')}>
+      <StopIcon size={16} /> Stop all</button>}
+  </>
+}
 
 /** Beside Pause on the page of a job the Assistant is running: stop the Assistant's turn for good.
     A job started on its own page has no turn to close, so it only pauses. A job a conversation owns: Stop all of that

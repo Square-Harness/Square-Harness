@@ -43,7 +43,9 @@ def tool():
                   'Move to an absent path using to. Read working lines first with inspect_repository. '
                   'Read the entire file for a replacement, patch, move or deletion. '
                   'Plans and reviews are export only.',
-                  {'description': text, 'operations': {'type': 'array', 'items': operation},
+                  {'description': {**text, 'description': 'What the edits do, in a short line of plain text. '
+                                   'The user reads it as their title.'},
+                   'operations': {'type': 'array', 'items': operation},
                    'apply': {'type': 'boolean', 'description': 'Request application under desktop permissions.'}},
                   ['description', 'operations'])
 
@@ -92,13 +94,13 @@ def _versions(reader, operations):
 
 
 def _existing(reader, paths):
-    # Status is advisory. Never infer a clean checkout from a partial projection.
+    """The files with changes not committed yet, the user's or those of an earlier edit.
+
+    Advisory: a file left out is not known to be clean, since Git may have told only a part, or nothing."""
     try:
-        labels = ('staged', 'unstaged', 'untracked', 'conflicted')
-        return {item['path']: ', '.join(label for label in labels if item[label])
-                for item in reader.git.change_labels(paths)}
+        return {item['path'] for item in reader.git.change_labels(paths)}
     except (GitError, OSError, FilesError):
-        return {p: 'Git status unavailable' for p in paths}
+        return set()
 
 
 @dataclass
@@ -108,13 +110,15 @@ class Draft:
     epoch: str
     scope: dict
     proposal: Proposal
-    existing: dict
+    existing: set
     writable: bool
     before: dict
     origin: square_review.Origin
     warning: str = ''
+    failure: str = ''
     reader: object = None
     preflight: bool = False
+    discarded: bool = False
     resolved: threading.Event = field(default_factory=threading.Event)
     result: dict | None = None
 
@@ -122,11 +126,11 @@ class Draft:
         candidate = self.proposal.select(selection)
         rows = candidate.view['files']
         for row in rows:
-            row['existing'] = self.existing.get(row['path'], '')
-        return dict(**candidate.view, turn_id=self.turn, status='proposed', digest=candidate.digest,
-                    waiting=self.reader is not None, preflight=self.preflight,
-                    warning=self.warning,
-                    paths=list(candidate.files), writable=self.writable, can_undo=False,
+            row['existing'] = row['path'] in self.existing
+        return dict(**candidate.view, turn_id=self.turn, status='declined' if self.discarded else 'proposed',
+                    digest=candidate.digest, waiting=self.reader is not None, preflight=self.preflight,
+                    warning=self.warning, paths=list(candidate.files), writable=self.writable, can_undo=False,
+                    moves=[[op.path, op.to] for op in self.proposal.operations if op.to],
                     additions=sum(r['additions'] for r in rows), deletions=sum(r['deletions'] for r in rows))
 
 
@@ -158,9 +162,21 @@ _BUILD_INPUTS = frozenset({
 })
 
 
-def _review_path(path):
-    parts = path.casefold().split('/')
-    return any(part.startswith('.') for part in parts) or parts[-1] in _BUILD_INPUTS
+def _care(op):
+    """Why the user reviews this operation even where routine edits apply on their own. Empty for a routine one."""
+    if op.kind == 'delete':
+        return f'it deletes {op.path}'
+    for path in filter(None, (op.path, op.to)):
+        *folders, name = path.casefold().split('/')
+        if any(part.startswith('.') for part in (*folders, name)):
+            return f'{path} is hidden'
+        if name in _BUILD_INPUTS:
+            return f'{path} sets up a build or an installation'
+    if op.before and op.before[1] & 0o111:
+        return f'{op.path} is a program'
+    if op.before and not op.before[1] & 0o200:
+        return f'{op.path} is read-only'
+    return ''
 
 
 def _automatic(scope, draft, review_reason):
@@ -171,18 +187,17 @@ def _automatic(scope, draft, review_reason):
     if scope['mode'] != 'auto' or not scope['allow_edits']:
         return False
     for op in draft.proposal.operations:
-        if (op.kind == 'delete' or _review_path(op.path) or (op.to and _review_path(op.to))
-                or (op.before and (op.before[1] & 0o111 or not op.before[1] & 0o200))):
-            draft.warning = 'Review this deletion, hidden path, build configuration, read-only file or executable.'
+        if care := _care(op):
+            draft.warning = f'This is not a routine edit: {care}.'
             return False
     return True
 
 
 def _display_status(record):
-    # A fully committed edit can later be superseded, by Square or by
+    # An edit that landed whole, undone in part or not, can later be superseded, by Square or by
     # the user. Leave the journal's stricter conflict and undo logic intact.
     if (record['status'] == 'needs_recovery' and not record.get('recovery_path')
-            and all(f['status'] in ('applied', 'conflict') and f['can_undo'] for f in record['files'])):
+            and all(f['status'] == 'undone' or f['can_undo'] and f['status'] != 'unknown' for f in record['files'])):
         return 'changed'
     return record['status']
 
@@ -200,17 +215,25 @@ def _receipt(record):
     if record.get('recovery_path'):
         view['warning'] = 'A file may need manual recovery. Retained copy at ' + record['recovery_path']
     elif view['status'] == 'changed':
-        view['warning'] = 'The working files have changed since this edit.'
+        changed = [f['path'] for f in record['files'] if f['status'] == 'conflict']
+        view['warning'] = f'{", ".join(changed)} {"has" if len(changed) == 1 else "have"} changed since this edit.'
     elif record['status'] == 'needs_recovery':
         view['warning'] = 'Some files changed or could not be verified. Check each outcome before continuing.'
     return view
 
 
 def _message(record):
-    status = record['status']
+    if record.get('reason'):
+        return ('Nothing was undone. ' if record['status'] == 'applied' else 'No changes were applied. ') + record['reason']
     return {'applied': 'Applied the selected changes.', 'undone': 'Changes undone.',
-            'unchanged': 'No changes were applied.', 'partial': 'Some changes remain applied.'}.get(
-                status, 'Some paths need recovery. Review the file outcomes in Changes.')
+            'unchanged': 'No changes were applied.', 'partial': 'Some changes remain applied.',
+            'changed': 'Done. Some files have changed since this edit.'}.get(
+                _display_status(record), 'Some files need recovery. The edit says what happened to each.')
+
+
+def _outcome(record):
+    """What the card is told: `reason` when nothing was written, since the line of the edit cannot say why."""
+    return {'message': _message(record), **({'reason': record['reason']} if record.get('reason') else {})}
 
 
 class Changes:
@@ -252,10 +275,10 @@ class Changes:
             if live:
                 live.authorize()
 
-        identity = [scope['storage'], chat, scope['root'], scope['identity']]
-        key = sha256(json.dumps(identity).encode()).hexdigest()
+        # The identity holds a device number, which can change at a restart. The key does not.
+        key = sha256(json.dumps([scope['storage'], chat, scope['root'], scope['folder']]).encode()).hexdigest()
         return Journal(Path(scope['profile']) / ('changes-' + key), Path(scope['root']),
-                       tuple(scope['identity']), verify, before_write=before_write)
+                       tuple(scope['identity']), verify, folder=scope['folder'], before_write=before_write)
 
     def _check(self, draft, scope):
         if draft.epoch != scope['epoch'] or draft.scope['binding'] != scope['binding']:
@@ -280,7 +303,7 @@ class Changes:
             if image is not None:
                 _, stamp = reader.working_reads[path][0]
                 snap = before[path]
-                if (tuple(snap['identity']), snap['changed'], snap['modified']) != (stamp[0], stamp[3], stamp[4]):
+                if (snap['identity'], snap['changed'], snap['modified']) != (stamp[0][1], stamp[3], stamp[4]):
                     raise FilesError('stale')
         proposal = propose(args['description'], args['operations'], images, reader._source('working'),
                            task_id=command.turn_id)
@@ -292,7 +315,7 @@ class Changes:
         with self.lock:
             self._check(draft, scope)
             if operation_id in self.pending or operation_id in self.origins:
-                raise ValueError('Already proposed. Check Changes.')
+                raise ValueError('These edits were already proposed.')
             if args.get('apply') and draft.writable:
                 # Only a live interactive call has a consumer for the decision.
                 if waiting is not None:
@@ -311,7 +334,8 @@ class Changes:
                 raise
         if draft.reader is not None:
             return self._wait(command, operation_id, draft, waiting)
-        return dict(id=operation_id, status='proposed', paths=view['paths'], message='Preview available in Changes.')
+        return dict(id=operation_id, status='proposed', paths=view['paths'],
+                    message='The user can read these edits in the conversation. No file was changed.')
 
     def _wait(self, command, key, draft, waiting):
         # Release the inference slot and the card lock. Only the original
@@ -326,7 +350,7 @@ class Changes:
                         if draft.resolved.is_set():
                             break
                         if self.pending.get(key) is not draft:
-                            raise ValueError('The proposal is no longer active. Check Changes.')
+                            raise ValueError('This proposal is no longer active.')
                         draft.reader.authorize()
                         self._check(draft, self._request(draft.chat, 'change_scope'))
                 return draft.result
@@ -340,6 +364,16 @@ class Changes:
     def _apply(self, scope, key, draft, candidate, live=None):
         if not draft.writable:
             raise ValueError('This Code request permits preview and export only.')
+        try:
+            return self._write(scope, key, draft, candidate, live)
+        except (OSError, ValueError) as exc:
+            # The card is drawn again after this event, so the proposal has to carry the reason.
+            draft.failure = draft.warning = getattr(exc, 'strerror', None) or str(exc)
+            raise
+        finally:
+            self._notify_outcome(draft.chat)
+
+    def _write(self, scope, key, draft, candidate, live):
         _buffers(scope, candidate.files)
         def verify_path(path):
             if git.ignored([path]):
@@ -348,31 +382,29 @@ class Changes:
         journal = self._journal(draft.chat, scope, draft, live or draft.reader, verify_path)
         changes = candidate.ordered_operations
         owners = {option: op.path for op in changes for option in op.options()}
+        offered = sum(len(op.options()) for op in draft.proposal.operations)
         meta = dict(description=draft.proposal.description, turn_id=draft.turn,
                     dependencies={op.path: sorted({owners[dep] for dep in op.depends_on})
                                   for op in changes if op.depends_on},
                     moves=[[op.path, op.to] for op in changes if op.to],
                     kinds={p: op.kind for op in changes for p in (op.path, op.to) if p},
-                    digest=candidate.digest, automatic=live is not None,
+                    digest=candidate.digest, automatic=live is not None, parts=[len(candidate.selected_ids), offered],
                     additions=sum(r['additions'] for r in candidate.view['files']),
                     deletions=sum(r['deletions'] for r in candidate.view['files']))
         git = Git(journal.root, journal.files.allows, lambda: None, identity=journal.identity,
                   page_size=1, read_working=None)
         if git.ignored(candidate.files):
             raise ValueError('The ignore rules now exclude a selected file.')
-        try:
-            record = journal.apply(key, {p: draft.before[p] for p in candidate.files}, candidate.files, meta)
-            draft.origin.proof = draft.origin.receipt_digest(record)
-            self.origins[key] = draft.origin
-            draft.result = dict(id=key, status=record['status'], message=_message(record), files=record['files'])
-            if candidate.digest != draft.proposal.select().digest:
-                draft.result.update(partial_selection=True,
-                                    message='Only the selected changes were approved. Reinspect before continuing. '
-                                            'Do not reapply omitted edits.')
-            self.pending.pop(key, None)
-            draft.resolved.set()
-        finally:
-            self._notify_outcome(draft.chat)
+        record = journal.apply(key, {p: draft.before[p] for p in candidate.files}, candidate.files, meta)
+        draft.origin.proof = draft.origin.receipt_digest(record)
+        self.origins[key] = draft.origin
+        draft.result = dict(id=key, status=record['status'], message=_message(record), files=record['files'])
+        if candidate.digest != draft.proposal.select().digest:
+            draft.result.update(partial_selection=True,
+                                message='Only the selected changes were approved. Reinspect before continuing. '
+                                        'Do not reapply omitted edits.')
+        self.pending.pop(key, None)
+        draft.resolved.set()
         return record
 
     def history(self, reader, turns):
@@ -436,8 +468,57 @@ class Changes:
             except OSError:
                 raise ValueError('Unable to verify the change. Check the linked folder.') from None
             if self._request(chat, 'change_scope')['epoch'] != scope['epoch']:
-                raise ValueError('The linked folder changed. Refresh Changes.')
+                raise ValueError('The linked folder changed. Open the edits again.')
             return result
+
+    def _reply(self, chat, scope, verb, turn, digest):
+        """The edits of one reply as one: each file once, and a single undo."""
+        journal = self._journal(chat, scope)
+        records = [r for r in reversed(journal.list()) if r['metadata']['turn_id'] == turn
+                   and any(f['undone'] or f['can_undo'] for f in r['files'])]
+        if not records:
+            raise ValueError('These edits are no longer available.')
+        keys = [r['operation_id'] for r in records]
+        if verb == 'undo':
+            _buffers(scope, {f['path'] for r in records for f in r['files']})
+            try:
+                reason, begun = journal.undo_all(keys, digest)
+            finally:
+                self._notify_outcome(chat)
+            if reason is None:
+                return {'message': 'Changes undone.'}
+            return {'message': ('Only some edits were undone. ' if begun else 'Nothing was undone. ') + reason, 'reason': reason}
+        view = dict(id=turn, turn_id=turn, writable=False, warning='',
+                    can_undo=any(f['can_undo'] for r in records for f in r['files']),
+                    status='applied' if any(f['can_undo'] for r in records for f in r['files']) else 'undone')
+        if verb == 'preview':
+            files, changed, between, undone = journal.preview_all(keys)
+            for row in files:
+                row['undone'] = row['path'] in undone
+            if changed:
+                view['warning'] = f'{", ".join(changed)} {"has" if len(changed) == 1 else "have"} changed since these edits. '
+            if between:
+                view['warning'] += (f'{", ".join(between)} {"was" if len(between) == 1 else "were"} also changed by something '
+                                    'else between these edits. That text is shown here too, and an undo leaves it.')
+            view['warning'] = view['warning'].strip()
+        elif verb == 'preview_undo':
+            inverse = journal.preview_undo_all(keys)
+            files = inverse['files']
+            view['digest'] = inverse['digest']
+            if kept := inverse['kept']:
+                stay = 'stays as it is: it was' if len(kept) == 1 else 'stay as they are: they were'
+                view['warning'] = f'{", ".join(kept)} {stay} changed again later.'
+            elif inverse['drift']:
+                view['warning'] = 'These files have changed since these edits. What changed later stays.'
+        else:
+            raise ValueError('Unknown request.')
+        # A file moved more than once has moved from its first name to its last.
+        origin, kinds = {}, {row['path']: row['kind'] for row in files}
+        for record in records:
+            for src, dst in record['metadata'].get('moves', ()):
+                origin[dst] = origin.pop(src, src)
+        view['moves'] = [[src, dst] for dst, src in origin.items() if {kinds.get(src), kinds.get(dst)} == {'create', 'delete'}]
+        return dict(view, files=files, paths=[row['path'] for row in files])
 
     def _action(self, chat, scope, request):
         verb = request['verb']
@@ -478,6 +559,8 @@ class Changes:
                 summary.pop('files')
                 changes.append(dict(id=key, **summary))
             return {'changes': changes}
+        if 'turn' in request:
+            return self._reply(chat, scope, verb, request['turn'], request.get('digest'))
         key = request['id']
         draft = self.pending.get(key)
         if draft is None:
@@ -499,20 +582,24 @@ class Changes:
                         if row['kind'] != 'move':
                             row.update(additions=diff['additions'], deletions=diff['deletions'])
                 view['checks'] = square_review.checks(self.client, chat, scope, origin, record)
-                view['retry_review'] = bool(origin and origin.retry and origin.matches(chat, scope))
+                view['can_review'] = square_review.shareable(chat, scope, origin, record)
+                view['retry_review'] = view['can_review'] and origin.retry
                 return view
             record = journal.inspect(key)
             view = _receipt(record)
             if verb == 'apply' and record['metadata']['digest'] == request.get('digest'):
-                return {'message': _message(record)}
+                return _outcome(record)
             if verb in ('preview_undo', 'undo'):
                 paths = request.get('paths')
                 hunks = request.get('hunks')
                 if verb == 'preview_undo':
                     inverse = journal.preview_undo(key, paths, hunks=hunks)
                     view.update(inverse)
-                    if inverse['drift']:
-                        view['warning'] = 'This inverse keeps later independent edits. Check the preview.'
+                    if kept := inverse['kept']:
+                        stay = 'stays as it is' if len(kept) == 1 else 'stay as they are'
+                        view['warning'] = f'{", ".join(kept)} {stay}: the same text was changed again later.'
+                    elif inverse['drift']:
+                        view['warning'] = 'These files have changed since this edit. What changed later stays.'
                     return view
                 if not request.get('digest') or not paths or not hunks:
                     raise ValueError('Review the undo preview before continuing.')
@@ -521,7 +608,7 @@ class Changes:
                     outcome = journal.undo(key, paths, digest=request['digest'], hunks=hunks)
                 finally:
                     self._notify_outcome(chat)
-                return {'message': _message(outcome)}
+                return _outcome(outcome)
             raise ValueError('This proposal already has a receipt.')
         if chat != draft.chat:
             raise ValueError('The requested proposal is no longer available.')
@@ -538,12 +625,21 @@ class Changes:
                 draft.warning = str(exc)
                 self._request(chat, 'change_event')
                 return {'message': draft.warning}
-            return {'message': _message(self._apply(scope, key, draft, draft.proposal.select(), draft.reader))}
+            return _outcome(self._apply(scope, key, draft, draft.proposal.select(), draft.reader))
         if verb == 'preview':
             return dict(id=key, **draft.preview(request.get('selected')))
+        if draft.discarded:
+            raise ValueError('You discarded this proposal. Ask for it again.')
         if verb == 'discard':
-            del self.pending[key]
-            draft.result = dict(id=key, status='declined', message='The user declined these edits. Do not retry them.')
+            if draft.reader is None:
+                # The reply ended with the proposal open: only its line can say what became of it.
+                draft.discarded, draft.warning, draft.existing = True, '', set()
+            else:
+                del self.pending[key]
+            message = ('The user declined these edits. Do not retry them.' if not draft.failure else
+                       f'Applying these edits failed. {draft.failure} The user then dismissed them. '
+                       'Inspect the files before continuing.')
+            draft.result = dict(id=key, status='declined', message=message)
             draft.resolved.set()
             self._notify_outcome(chat)
             return {'message': 'Proposal discarded.'}
@@ -555,5 +651,5 @@ class Changes:
         if verb == 'export':
             return {'patch': candidate.patch.decode('utf-8')}
         if verb == 'apply':
-            return {'message': _message(self._apply(scope, key, draft, candidate))}
+            return _outcome(self._apply(scope, key, draft, candidate))
         raise ValueError('This selection is available for preview and export only.')

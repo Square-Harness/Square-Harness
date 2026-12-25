@@ -113,14 +113,14 @@ function workingSteps(lane: Lane): WorkerSteps {
   const tool = latestTool(timeline)
   switch (mode) {
     case 'explore': case 'explain': {
-      const answer = mode === 'explain' ? 'Write the explanation' : 'Write its answer'
-      if (used) return freeSteps(lane, answer)
-      const writing = stage === 'writing'
+      const words = mode === 'explain'
+        ? { answer: 'Write the explanation', both: 'Think it through and write the explanation', thinking: 'Thinking it through.', writing: 'Writing the explanation.' }
+        : { answer: 'Write its answer', both: 'Think it through and write its answer', thinking: 'Thinking the question through.', writing: 'Writing its answer.' }
+      if (used) return freeSteps(lane, words.answer)
       // Only live work says whether it thinks or writes (`stage`): paused, the two are one step.
-      if (lane.status !== 'running') return { steps: [{ title: mode === 'explain' ? 'Think it through and write the explanation' : 'Think it through and write its answer', kind: 'now' }],
-        now: mode === 'explain' ? 'Thinking it through.' : 'Thinking the question through.' }
-      return { steps: stepsAt([{ title: 'Think it through' }, { title: answer, doing: UNSETTLED }], writing ? 1 : 0),
-        now: mode === 'explain' ? (writing ? 'Writing the explanation.' : 'Thinking it through.') : writing ? 'Writing its answer.' : 'Thinking the question through.' }
+      if (lane.status !== 'running') return { steps: [{ title: words.both, kind: 'now' }], now: words.thinking }
+      const writing = stage === 'writing'
+      return { steps: stepsAt([{ title: 'Think it through' }, { title: words.answer, doing: UNSETTLED }], writing ? 1 : 0), now: writing ? words.writing : words.thinking }
     }
     case 'check': return freeSteps(lane, 'Answer, with the exact place')
     case 'web_research': return freeSteps(lane, 'Answer, with links to the pages it opened', { web: 'Search' })

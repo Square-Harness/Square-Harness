@@ -345,6 +345,22 @@ export function normalizeMathBlocks(sources: string[], mathProse = false): strin
   return parts.map((list) => list.map((part, index) => (index % 2 ? part : resolveReferences(part, state.labels))).join(''))
 }
 
+/** One line in which only its formulas and its code (`…`) are set and the rest is shown as typed, `__init__`, `*.py` or
+ * a link: Markdown for a renderer that prepares nothing more. */
+export function literalLine(source: string): string {
+  const typed = (text: string) => text.replace(/[!-/:-@[-`{-~]/g, '\\$&')
+  return source.replace(/\s+/g, ' ').trim().split(/(`[^`]+`)/).map((part, index) => {
+    if (index % 2) return part
+    const text = part.replace(/\\\((.+?)\\\)/g, (_match, body: string) => `$${body.trim()}$`)
+    let out = '', last = 0
+    for (const span of mathSpans(text)) {
+      out += typed(text.slice(last, span.index)) + inlineMath(span.body, span.display)
+      last = span.end
+    }
+    return resolveReferences(out + typed(text.slice(last)), new Map())
+  }).join('')
+}
+
 // -- citations such as [M1:L3-L6] or [doc-0123abcd:L12-L28] -----------------------
 
 const CITE = /\[((?:doc-[A-Za-z0-9_-]+|S[\w-]+|[MPT]\d+)(?::L\d+(?:-L?\d+)?)?)\]/g

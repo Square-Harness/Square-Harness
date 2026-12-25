@@ -13,7 +13,7 @@ import { openProject, ProjectEditor, ProjectFiles } from '../components/Projects
 import { PersonalizationSettings } from '../components/Personalization'
 import { rowState } from '../components/Shell'
 import { Square } from '../components/Square'
-import { ago } from '../format'
+import { day } from '../format'
 import { reducedMotion } from '../pageMotion'
 import { href } from '../router'
 import { refreshLists, useApp, useNow } from '../store'
@@ -166,7 +166,7 @@ export function ProjectLists({ project }: { project: Project }) {
               <span className="project-row-status">{state ? <><Square variant={state.variant} size={12} /><span>{state.text}</span></>
                 : <span>{chat.preview ? <Inline unlinked mathProse limit={90}>{chat.preview}</Inline> : 'No answer yet'}</span>}</span>
             </span>
-            <time className="project-row-time" dateTime={chat.updated_at}>{ago(chat.updated_at)}</time>
+            <time className="project-row-time" dateTime={chat.updated_at}>{day(chat.updated_at, now)}</time>
           </a>
           </MathMacrosProvider>
         </li>

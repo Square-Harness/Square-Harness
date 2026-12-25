@@ -625,7 +625,10 @@ Confirm the context and output limits in tokens with the provider.
 
 **Test model** sends up to seven synthetic requests which may incur charges.
 Square needs chat, streaming with usage, structured routing and a tool round
-trip. Some steps also require forced or named tool calls. Inspect the results and
+trip. Some steps also require forced or named tool calls. Each request can take
+up to ten minutes on a slow local model. **Back** cancels the test. A context
+below about 26,000 tokens is refused. Below about 40,000, the Assistant can take
+one action per message, too few for a linked folder. Inspect the results and
 confirm the destination before opening the workspace. The selected provider
 can receive existing chat history, files and tool output.
 To change the model, use **Workspace → Model Provider… → OpenAI-compatible**
@@ -691,7 +694,9 @@ When asked to help with an installed app:
   memory); this is expected.
 - **Linked folder inspection.** For local Git history, comparisons and
   Git ignore checks, install Git at `/usr/bin/git` on Linux or use the
-  Apple Command Line Tools or Xcode on macOS. The reader uses a local
+  Apple Command Line Tools or Xcode on macOS. The `.deb` installs it. A folder
+  with ignore rules cannot be read without Git, because Square must not send
+  the files that those rules exclude. The reader uses a local
   projection. External Git directories, including linked worktrees,
   cannot supply Git evidence. Missing Git metadata or unsupported layouts
   can limit the results. No GitHub account or network fetch is required.
@@ -707,8 +712,8 @@ When asked to help with an installed app:
   the bundled Python environment.
 - **Reversible edits.** Linked text edits require a filesystem supporting
   atomic exchange and exclusive creation. Use regular UTF-8 files.
-  Symlinks, hard links and unsupported permissions or extended metadata
-  can prevent edits. Square creates new files readable and writable only
+  Symlinks, hard links, access control lists and unsupported permissions
+  can prevent edits. An edit keeps the file's extended attributes. Square creates new files readable and writable only
   by their owner. Allow disk space for private checkpoints in the
   desktop profile. These include file contents and survive restarts.
   Protect them along with the rest of the profile.

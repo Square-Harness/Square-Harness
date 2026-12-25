@@ -85,7 +85,7 @@ def _math_inline(state, silent):
         opening = '$'
     end = _math_end(state.src, start, state.posMax, opening)
     if end is None:
-        if opening != '$' and not silent:
+        if opening != '$' and not silent and not state.env.get('export'):
             raise ValueError(f'Close the Markdown math delimiter {opening} with {_DELIMITERS[opening]}.')
         return False
     if not silent:
@@ -119,6 +119,8 @@ def _display_block(state, first, last, silent):
             break
         stop += 1
     if stop == last:
+        if state.env.get('export'):
+            return False  # an unclosed formula is printed as it is written
         raise ValueError(f'Close the displayed formula on line {first + 1} with {close}.')
     token = state.push('math', '', 0)
     token.content = state.getLines(first, stop + 1, state.blkIndent, False).strip()
@@ -188,7 +190,7 @@ def _table(state, first, last, silent):
                         row.pop(0)
                     if row and not row[-1]:
                         row.pop()
-                    if len(row) > width:
+                    if len(row) > width and not state.env.get('export'):  # the page shows as many as its header has
                         raise ValueError(f'Table row {t.map[0] + 1} has more cells than its header.')
         return matched
     finally:
@@ -255,13 +257,20 @@ def _deep_container(node):
     return len(ancestors) >= 6 or (node.type != 'blockquote' and ancestors.count(node.type) >= 4)
 
 
-def convert_markdown(text, *, legacy=False):
-    """Return the body, standalone document, and optional reason to omit a host PDF preview."""
+def convert_markdown(text, *, legacy=False, export=False):
+    """Return the body, standalone document, and optional reason to omit a host PDF preview.
+
+    `export`: a text of the app (a proof, a review) saved as LaTeX. What a supplied document is refused for is then
+    printed as it is written (HTML, a chart's data) or as its words (an image, a link to a file), and formulas take
+    LaTeX's own display delimiters. The third value is then the commands of its formulas that are not in common use.
+    Conversions that were delivered keep their bytes: they never set it."""
     if not text.strip():
         raise ValueError('The attached Markdown document is empty.')
     if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', text):
         raise ValueError('Remove the binary control characters from the Markdown document.')
-    if re.match(r'\A---[ \t]*\n.+?\n(?:---|\.\.\.)[ \t]*(?:\n|$)', text, re.S) and re.match(
+    if export:
+        text = re.sub(r'(?m)^([ \t>]*)\[(?=\^)', r'\1\\[', text)  # a footnote's text is printed where it stands
+    elif re.match(r'\A---[ \t]*\n.+?\n(?:---|\.\.\.)[ \t]*(?:\n|$)', text, re.S) and re.match(
             r'\A---[ \t]*\n[\w-]+:', text):
         raise ValueError('Move YAML metadata into the Markdown body before converting it.')
     parser = MarkdownIt('commonmark').enable(['table', 'strikethrough'])
@@ -271,13 +280,14 @@ def convert_markdown(text, *, legacy=False):
     marker = next((chr(ch) for ch in range(0xE000, 0xF900) if chr(ch) not in text), None)
     if marker is None:
         raise ValueError('The document uses every table placeholder character.')
-    env = {'pipe_marker': marker}
+    env = {'pipe_marker': marker, 'export': export}
     tree = SyntaxTreeNode(parser.parse(text, env))
     if any(label.startswith('^') for label in env.get('references', {})):
         raise ValueError('Move Markdown footnotes into the body before converting this document.')
     first = tree.children[0] if tree.children else None
     title = first if first and first.type == 'heading' and first.tag == 'h1' else None
     preview_note = None
+    commands = {}
 
     def children(node):
         return ''.join(render(child) for child in node.children)
@@ -313,6 +323,12 @@ def convert_markdown(text, *, legacy=False):
                 # Blank Markdown lines inside a display are whitespace, not TeX paragraph breaks.
                 formula = re.sub(r'\n(?:[ \t]*\n)+', '\n', formula)
             preview_note = preview_note or _preview_note(formula, delimiter)
+            if export:
+                commands.update(dict.fromkeys(re.findall(r'\\([A-Za-z]+)', formula)))
+            if export and delimiter in ('$$', r'\['):
+                inner = formula[2:-2].strip()
+                # KaTeX, which shows the text in the app, accepts align and its like inside a display. LaTeX does not.
+                formula = inner if _display_env(inner) else '\\[\n' + inner + '\n\\]'
             return formula + ('\n\n' if node.map is not None else '')
         if kind == 'heading':
             headings = ('section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph', 'subparagraph')
@@ -351,7 +367,7 @@ def convert_markdown(text, *, legacy=False):
             return '\\begin{' + env + '}\n' + ''.join(items) + '\\end{' + env + '}\n\n'
         if kind == 'code_inline':
             return r'\texttt{' + literal(node.content, code=True) + '}'
-        if kind == 'fence' and node.info.strip() == 'chart':
+        if kind == 'fence' and node.info.strip() == 'chart' and not export:
             raise ValueError('The Markdown contains an interactive chart. Request an illustrated write-up for its figure.')
         if kind in ('code_block', 'fence'):
             # Explicitly escaped text also handles a literal "\end{verbatim}" in the code.
@@ -363,7 +379,9 @@ def convert_markdown(text, *, legacy=False):
             return '\\begin{quote}\\ttfamily\\raggedright\n' + code + '\\end{quote}\n\n'
         if kind == 'link':
             url = str(node.attrs['href'])
-            if url.startswith('#') or node.attrs.get('title'):
+            if export and not url.lower().startswith(('http://', 'https://', 'mailto:')):
+                return children(node)  # a file of the folder, or a place in the app: nothing a PDF can open
+            if not export and (url.startswith('#') or node.attrs.get('title')):
                 raise ValueError('Use an external link without a tooltip for this Markdown conversion.')
             url = quote(url, safe=":/?#[]@!$&'()*+,;=%~_-").replace('%', r'\%').replace('#', r'\#')
             return r'\href{' + url + '}{' + children(node) + '}'
@@ -376,10 +394,16 @@ def convert_markdown(text, *, legacy=False):
                 cols.append('>{' + align + r'\arraybackslash}p{\dimexpr\linewidth/' +
                             str(len(rows[0].children)) + r'-2\tabcolsep\relax}')
             contents = [' & '.join(children(cell) for cell in row.children) + r' \\' for row in rows]
+            if export:  # a row that starts with [ is no optional argument of the \\ before it
+                contents = ['{}' + row if row.startswith('[') else row for row in contents]
             contents.insert(1, r'\hline')
             return '\\begin{longtable}{' + ''.join(cols) + '}\n' + '\n'.join(contents) + '\n\\end{longtable}\n\n'
+        if kind == 'image' and export:
+            return literal(node.content)
         if kind == 'image':
             raise ValueError('The Markdown contains an image. Supply its image files for an illustrated write-up.')
+        if kind in ('html_inline', 'html_block') and export:
+            return literal(node.content) + ('\n\n' if kind == 'html_block' else '')
         if kind in ('html_inline', 'html_block'):
             raise ValueError('Convert embedded HTML to Markdown before requesting a formatting-only conversion.')
         raise ValueError(f'The Markdown element {kind} requires an editorial write-up.')
@@ -393,4 +417,6 @@ def convert_markdown(text, *, legacy=False):
     body = content.rstrip() + '\n' if content else ''
     extra = '\\usepackage[normalem]{ulem}\n' if any(node.type == 's' for node in tree.walk()) else ''
     document = _PREAMBLE + extra + '\\begin{document}\n' + (front + content).rstrip() + '\n\\end{document}\n'
+    if export:
+        return body, document, [name for name in commands if name not in _preview_commands() and name not in ('begin', 'end')]
     return body, document, preview_note

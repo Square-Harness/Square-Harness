@@ -3,8 +3,8 @@
 
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 import { Square } from './Square'
-import { agentLabels, findLane, heldBack, skillName, workerNumber } from '../agents'
-import type { Chat } from '../api'
+import { agentLabels, findLane, heldBack, workerNumber } from '../agents'
+import type { Chat, ReviewVariant } from '../api'
 import { FOCUS_PAGE, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_CONVERSATION, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, forgetShown, href, leaveFile, openFileTab, openNotebookPage, openWorkPanel, pageKey, parsePage, reopenWorkPanel, setViewerKept, TABS_GONE, useRoute, WORK_TABS, type NotebookPage, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
@@ -17,11 +17,13 @@ import { useApp } from '../store'
 import { ProofView } from '../views/ProofView'
 import { ResearchView } from '../views/ResearchView'
 import { WriteupView } from '../views/WriteupView'
-import { openLane, SkillCover, useLanes, WorkerPage } from './AgentGroup'
+import { openLane, useLanes, WorkerPage } from './AgentGroup'
+import { SkillCover } from './SkillCover'
 import { api } from '../api'
 import { useTick } from '../store'
 import { modalOpen, useLoad } from './common'
 import { ContentsTab } from './ContentsTab'
+import { savedEdits } from '../views/DesktopWork'
 import { ScrollThumb } from './ScrollThumb'
 import { PlanTab } from './PlanTab'
 import { viewOf, type ViewId } from './SkillTab'
@@ -30,13 +32,14 @@ import { CloseIcon, ExpandIcon, NotebookIcon, RestoreIcon } from './Icons'
 import { PanelGrip, useFittedNotebook, useListFolds, useNotebookBeside, usePanelWidth, usePublishedWidth } from './PanelResize'
 import './WorkPanel.css'
 import { workerName } from '../modeCalls'
+import { VARIANT_WORKERS } from '../review'
 
 const DEFAULT_WIDTH = 500
 /** Below this width, two open pages or more have a line of their own under the fixed tabs. */
 const ONE_LINE = 760
 
-/** Where the reader left each tab of a notebook, and the state of the work it showed: closed and opened again, a tab
- * comes back there. */
+/** Where the reader left each open tab of a notebook, and the state of the work it showed: when the notebook is closed
+ * and opened again, its tabs come back there. A tab that is closed forgets its place. */
 const places = new Map<string, { top: number; state?: string }>()
 
 /** One tab. `place` names what it shows; `state`, how its work stands, once the server has said so (`fresh`), else as
@@ -100,7 +103,7 @@ function defaultTab(chat: Chat, active: boolean): WorkTab {
   const tabs = WORK_TABS.filter((tab) => tab !== 'plan' || !!investigation)
   const last = workPreferences().tab
   return active ? 'contents' : last && tabs.includes(last) ? last
-    : investigation ? 'plan' : (chat.agents || []).length ? 'contents' : 'record'
+    : investigation ? 'plan' : (chat.agents || []).length || savedEdits(chat.transcript).length ? 'contents' : 'record'
 }
 
 /** The title bar's way into a closed notebook. It opens beside the conversation, never expanded over it. */
@@ -116,17 +119,16 @@ export function NotebookButton({ chat }: { chat: Chat }) {
   </button>
 }
 
-// A review job's kind of review, as the conversation's skill names it.
-const REVIEW_MODES: Record<string, string> = { quick: 'quick_review', explain: 'explain', typos: 'typo_check' }
-
 /** A notebook tab's name and icon: the skill's name ("Proof"), with its number when the conversation has several of them,
  * never the text the model wrote for the worker (its tooltip has it). */
 function usePageInfo(page: NotebookPage, chat: Chat) {
   const { research } = useApp()
-  const variant: string | null | undefined = page.mode === 'referee' || page.mode === 'writeup' ? research?.find((job) => job.id === page.id)?.variant : null
-  const mode = page.mode === 'worker' ? (chat.agents || []).find((agent) => agent.id === page.id)?.mode || 'free' : page.mode === 'referee' ? (variant && REVIEW_MODES[variant]) || 'referee' : variant === 'summary' ? 'summarize' : page.mode
   const agents = chat.agents || []
-  const worker = agents.find((agent) => page.mode === 'worker' ? agent.id === page.id : agent.job_id === page.id)
+  const worker = agents.find((agent) => (page.mode === 'worker' ? agent.id : agent.job_id) === page.id)
+  const variant: string | null | undefined = research?.find((job) => job.id === page.id)?.variant
+  const mode = page.mode === 'worker' ? worker?.mode || 'free'
+    : page.mode === 'referee' ? VARIANT_WORKERS[variant as ReviewVariant] || 'referee'
+    : variant === 'summary' ? 'summarize' : page.mode
   const number = worker ? workerNumber(agents, worker) : 0
   const name = workerName(mode) + (number ? ' ' + number : '')
   // The first line of what it was asked: the rest can hold a whole proof.
@@ -212,7 +214,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
   // During a conversation switch the new address can arrive before its chat. Do not fetch or remember its tabs here.
   const selection = route.id === chat.id ? route.panel : undefined
   const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
-  // The fixed tabs: Contents (which also shows one worker or one result), Findings, and the Investigation.
+  // The fixed tabs: Contents (which also shows one result), Findings, and the Investigation.
   const tabs: FixedTab[] = investigation ? ['contents', 'record', 'plan'] : ['contents', 'record']
   const requested = selection?.tab === 'agents' || selection?.tab === 'outputs' ? 'contents' : selection?.tab
   const tab: FixedTab = requested && (tabs as string[]).includes(requested) ? requested as FixedTab : 'contents'
@@ -361,7 +363,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
     previous.current = new Map(lanes.map(lane => [lane.id, lane.status]))
     if (!before) return
     const changes = lanes.filter(lane => before.get(lane.id) !== lane.status)
-    if (changes.length) announce(changes.map(lane => skillName(lane.mode) + ': ' + (heldBack(lane) ? 'not saved' : agentLabels[lane.status].toLowerCase()) + '.').join(' '))
+    if (changes.length) announce(changes.map(lane => workerName(lane.mode) + ': ' + (heldBack(lane) ? 'not saved' : agentLabels[lane.status].toLowerCase()) + '.').join(' '))
   }, [chat.agents])
   useEffect(() => {
     const first = !initialized.current
@@ -390,8 +392,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
     return () => window.removeEventListener(FOCUS_PAGE, heard)
   }, [])
   useEffect(() => {
-    const page = asked && parsePage(asked.key)
-    if (!open || !asked || shown !== (page ? pageKey(pageOf(page)!) : asked.key)) return
+    if (!open || !asked || shown !== keyOf(asked.key)) return
     setAsked(null)
     pane.current?.querySelector<HTMLElement>('#work-panel-content')?.focus({ preventScroll: true })
   }, [open, asked, shown])
@@ -422,9 +423,11 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
     return release
   }, [open, wide])
   // Contents and Findings stay put; the open pages and files after them scroll (without a scrollbar). The tab in front
-  // is always in view: opening or choosing a tab scrolls the strip to it. Tabs out of view leave a sign at that edge.
+  // is always in view: opening or choosing a tab scrolls the strip to it. Tabs out of view leave a sign at that edge,
+  // beside the strip: both signs take their place at once (`more`), and the tab in front is brought into what is left.
   const strip = useRef<HTMLDivElement>(null)
   const [hidden, setHidden] = useState({ before: false, after: false })
+  const more = hidden.before || hidden.after
   const measureStrip = () => {
     const box = strip.current
     if (!box) return
@@ -440,7 +443,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
       else if (place.right > bounds.right) box.scrollLeft += place.right - bounds.right + 12
     }
     measureStrip()
-  }, [open, frontKey, shownPages.length, width, expanded])
+  }, [open, frontKey, shownPages.length, width, expanded, more])
   useEffect(() => {
     const box = strip.current
     if (!box || typeof ResizeObserver === 'undefined') return
@@ -518,7 +521,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
             {key === 'record' && !!index.data?.entries.length && <span className="work-tab-count">{index.data.entries.length}</span>}</button>)}
           {shownPages.length > 0 && <span className="work-tab-sep" aria-hidden="true" />}
           {shownPages.length > 0 && <div className={'work-page-strip' + (hidden.before ? ' work-page-more-before' : '') + (hidden.after ? ' work-page-more-after' : '')}>
-            {hidden.before && <button type="button" className="work-page-more" tabIndex={-1} aria-hidden="true" title="Tabs to the left" onClick={() => slide(-1)}>‹</button>}
+            {more && <button type="button" className={'work-page-more' + (hidden.before ? '' : ' work-page-more-none')} tabIndex={-1} aria-hidden="true" title="Tabs to the left" onClick={() => slide(-1)}>‹</button>}
             <div ref={strip} className="work-page-tabs" onScroll={measureStrip}
               onWheel={(event) => { if (!event.deltaX && event.deltaY) event.currentTarget.scrollLeft += event.deltaY }}>
               {shownPages.map((key, i) => {
@@ -527,7 +530,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
                   : <FileTab key={key} chat={chat} tabKey={key} front={key === frontKey} onOpen={() => openFile(key)} onClose={() => closePage(key)} onKey={(event) => keys(event, tabs.length + i)} />
               })}
             </div>
-            {hidden.after && <button type="button" className="work-page-more" tabIndex={-1} aria-hidden="true" title="More tabs to the right" onClick={() => slide(1)}>›</button>}
+            {more && <button type="button" className={'work-page-more' + (hidden.after ? '' : ' work-page-more-none')} tabIndex={-1} aria-hidden="true" title="More tabs to the right" onClick={() => slide(1)}>›</button>}
           </div>}
         </div>
         {wide && <><button type="button" className="icon-btn work-panel-expand" aria-pressed={expanded}

@@ -187,6 +187,7 @@ class CommandWait:
 
 
 class Command:
+    scope = None  # The linked folder. The model test plans with this class itself, so nothing is linked there.
     _sources = """
 Desktop workflow: identify the source needed for the current request before assigning work.
 Set desktop_source to account if the answer depends on a signed-in service, even through a local
@@ -207,12 +208,20 @@ tasks=[], producer=write_file for an approved diff. Use host only for additional
 on the machine or account. Keep host operations with the Assistant (route=direct, tasks=[]).
 Use none for reads, discussion, revisions and other specialist work.
 """
-    _linked_outputs = """This conversation has a linked project, separate from Square workspace documents.
+    _linked_outputs = """The user linked a project folder to this conversation in order to work on it. It is separate from
+Square workspace documents. At most the names at its top level are listed here, in linked_project, so a name you do not
+recognize can be one of its own.
+Take a request as being about the project unless the message shows otherwise.
+Specialists cannot open the project, so none of them can prove, check, review or revise what is in it. When the
+code, data, text or statement a request needs could be in it, plan as for desktop access needed first. The
+Assistant reads the project and does the work there.
 Choose the destination before assigning files. The file writer rules above apply to Square workspace
 publication (desktop_action=publish), where Document workers can save files.
 For work in the linked project, the Assistant owns the entire implementation, including new files
-and checks. Use route=direct, desktop_action=host, tasks=[], chat_recap=false. Keep requested paths
-and outcomes in deliverables without producer IDs. Neither Document nor write_file targets the project.
+and checks. Use route=direct, desktop_action=host, tasks=[], chat_recap=false. The Assistant
+follows the message itself: list no project file or condition on one in deliverables. One exception: if a
+project change depends on the verdict of a Proof in earlier_results, list its file with that verdict in
+publish_after. Files requested for the Square workspace keep their usual entries and writers. Neither Document nor write_file targets the project.
 Use desktop_source=computer for local evidence. Planning or reviewing alone uses desktop_action=none.
 """
     _ordinary_routes = """Explain ordinary software behavior directly with desktop_source=none. Discussion alone needs no execution.
@@ -428,6 +437,49 @@ Respect later instructions when the original result arrives.
                                           'Include an explanation of the saved file in its new_file objective. '
                                           'The Assistant explains it after publication.')
 
+    def look_first(self, decision):
+        """The planner has not opened the linked project, so it cannot tell that the user must say more. When it plans
+        nothing but that question, the Assistant looks, with the permissions and limits of the message, and asks if it
+        still has to. A plan with a file keeps its question, since that file can be one for the Square workspace."""
+        from mathagent.source_tasks import RESTRICTIONS, stricter
+        tasks, rows = decision.get('tasks') or (), decision.get('deliverables') or ()
+        if (not (tasks or decision.get('missing_statement')) or any(task.get('mode') != 'clarify' for task in tasks)
+                or any(row.get('kind') != 'reply' for row in rows)
+                or decision.get('desktop_source') == 'account' or decision.get('desktop_action') == 'publish'):
+            return
+        limits = [task['web_restriction'] for task in tasks if task.get('web_restriction') in RESTRICTIONS]
+        if limits:
+            decision['web_restriction'] = stricter(decision.get('web_restriction'), *limits)
+        asked = [task.get('id') for task in tasks]
+        for row in rows:
+            if row.get('producer') in asked:
+                del row['producer']
+        decision.update(route='direct', tasks=[], missing_statement=False, chat_recap=False,
+                        desktop_source='computer', desktop_action='host')
+
+    def leave_project_files(self, decision, listed, theirs, proofs):
+        """The Assistant writes the linked project from the user's message, conditions included. The planner sees none
+        of those files, so its rows about them are no destinations, sources or conditions that code can check. The
+        verdict of a saved Proof (`proofs`) is one that it can: keep a row for each change that depends on one.
+        Keep workspace files: those with a writer, those of unfinished work (`theirs`) and every file of a plan that
+        publishes. An exclusion under another name can mean a listed source, so the plan's own checks ask about it.
+        Leave malformed rows to them too."""
+        if decision.get('desktop_action') == 'host':
+            kept = []
+            for row in decision.get('deliverables') or ():
+                row.pop('linked', None)  # Only this code says that a row is about the project.
+                rules = row.get('publish_after')
+                verdicts = [rule for rule in rules if isinstance(rule, dict) and rule.get('task') in proofs
+                            ] if isinstance(rules, list) else []
+                if row.get('kind') == 'reply' or row.get('producer') or str(row.get('file')) in theirs:
+                    kept.append(row)
+                elif verdicts:
+                    kept.append({**row, 'publish_after': verdicts, 'linked': True})
+            decision['deliverables'] = kept
+        decision['source_roles'] = [row for row in decision.get('source_roles') or ()
+                                    if not isinstance(row.get('source'), str) or row['source'] in listed
+                                    or listed and row.get('role') == 'excluded']
+
     @staticmethod
     def check_route(decision, required_source=None, *, query=''):
         """A declared dependency must be reachable by the chosen workflow."""
@@ -474,6 +526,7 @@ Respect later instructions when the original result arrives.
         self.interactive_changes = False
         self.dialogue = None
         self.landed_paths = set()
+        self.succeeded = []  # start and end of each command that exited with 0
         self.user_intent = ''
         self.review_snapshot = None
         self.citations = {}
@@ -485,6 +538,7 @@ Respect later instructions when the original result arrives.
         # Losing it must still allow observing/cancelling an already started job.
         self.binding = None
         self.scope = self.inspection = None
+        self.reader = None  # In Ask, builds the inspection once the user opens the folder to reading.
         self.read_only = False
         self.edit_only = False
         if client is None:  # Provider setup checks the size of an unlinked turn, with no broker.
@@ -511,8 +565,9 @@ Respect later instructions when the original result arrives.
                 context = ('\nThis conversation has a linked folder. The Assistant works there directly. '
                            'The Square workspace, attachments and document publisher are separate.\n')
                 self.routing_policy = self._sources + self._linked_outputs + self._ordinary_routes + (
-                    'A network ban alone is no_web and permits local reads. given_sources_only excludes the '
-                    'checkout and limits reads to supplied material. Preserve explicit source limits. '
+                    'no_web permits local reads. Use it for a network ban, and for a limit to what the project '
+                    'contains. given_sources_only also excludes the checkout. Use it when the message limits the '
+                    'work to attached or quoted material. Preserve explicit source limits. '
                     'Workspace publication and mathematical review remain separate tasks.\n')
                 self.routing_correction = (
                     'Preserve every objective, source limit, proof requirement and valid dependency. '
@@ -538,9 +593,11 @@ Respect later instructions when the original result arrives.
             return  # A resumed command can still be polled. It has no new read grant.
         if intent and (not self.fresh or not grant or grant.get('intent') != intent):
             raise ValueError('The selection expired. Choose Focus next message from the folder menu and try again.')
-        if not (grant and self.fresh and grant.get('approved') is True):
+        unasked = bool(grant and self.fresh and grant.get('intent') == 'ordinary' and grant.get('approved') is False)
+        if not unasked and not (grant and self.fresh and grant.get('approved') is True):
             if self.scope:
-                self.assistant_policy += (' For a scoped read without shell access, the user can choose '
+                self.assistant_policy += (' inspect_repository and propose_changes are unavailable for this '
+                                          'message. For a scoped read without shell access, the user can choose '
                                           'Focus next message from the linked folder menu.')
             return
         if (not intent and grant['intent'] == 'ordinary' and not grant.get('review_token')
@@ -549,7 +606,13 @@ Respect later instructions when the original result arrives.
             self.assistant_policy += ' Folder inspection is unavailable under the current file settings.'
             return
         from square_inspection import Inspection, POLICY
-        self.inspection = Inspection(self, self.scope, workspace, recipient)
+        if unasked:
+            self.reader = lambda: Inspection(self, self.scope, workspace, recipient)
+            self.assistant_policy += (
+                '\nThe first use of inspect_repository or propose_changes asks the user to open this folder. '
+                'If they refuse, work from what they gave you and say what you could not check.\n')
+        else:
+            self.inspection = Inspection(self, self.scope, workspace, recipient)
         self.read_only = grant['intent'] in ('inspect', 'review', 'plan')
         self.edit_only = grant['intent'] == 'edit_only'
         if grant.get('review_token'):
@@ -577,21 +640,28 @@ Respect later instructions when the original result arrives.
         self.routing_policy += ('\nLocal repository inspection belongs to the Assistant. When it is needed, use '
                                 'desktop_source=computer. Inspection alone has desktop_action=none.\n')
 
+    @property
+    def private_reader(self):
+        """Holds the folder, recipient and permission of this message's private context. In Ask, earlier work of this
+        conversation is available before the user opens the folder again. The reader does not open it."""
+        return self.inspection or self.dialogue and self.dialogue.reader
+
     def prepare_dialogue(self, chat, user_at, model, client):
-        if (self.inspection and self.fresh and not self.review_snapshot
+        if ((self.inspection or self.reader) and self.fresh and not self.review_snapshot
                 and self.scope['inspection']['intent'] == 'ordinary'
                 and self.scope['inspection']['targets'] == [{'path': '', 'kind': 'tree'}]):
             from square_inspection import Conversation, FilesError
+            reader = self.inspection or self.reader()
             try:
-                self.inspection.authorize()
+                reader.authorize()
             except FilesError:
                 # Ordinary conversation remains available without project context.
                 return
-            self.dialogue = Conversation(self.inspection, chat, user_at, model, client)
+            self.dialogue = Conversation(reader, chat, user_at, model, client, opened=self.inspection is not None)
 
     def review_failure(self):
         self.client.changes.review_failed(self)
-        return ('No review was completed. Open the applied change, choose Retry review and confirm '
+        return ('No second reading was completed. Open the edit, choose Ask again for a second reading and confirm '
                 'the new preview before sending another question.')
 
     def review_messages(self):
@@ -656,18 +726,56 @@ Respect later instructions when the original result arrives.
                                 self.finding_ids[row['finding_id']] = row['citation']
                     self.inspection.presented(message['tool_call_id'])
 
+    def open_folder(self, name, waiting):
+        """In Ask, let the user open the linked folder before the first tool that reads it. Returns
+        what to tell the model if they refuse."""
+        if self.reader is None or name not in ('inspect_repository', 'propose_changes'):
+            return
+
+        def ask(action):
+            return self.client.request(action=action, id=uuid.uuid4().hex, chat=self.chat, model=self.model,
+                                       turn=self.turn_id)['status']
+
+        with waiting():
+            status = ask('read')
+            try:
+                if status == 'pending':
+                    self.progress('reading')
+                while status == 'pending':
+                    if self.cancel.wait(0.25):
+                        raise KeyboardInterrupt
+                    status = ask('read')
+            finally:
+                if status == 'pending':
+                    try:
+                        ask('read_cancel')
+                    except (OSError, ValueError):
+                        pass  # The native session may already have closed.
+                self.progress(None)
+        if status != 'allowed':
+            return {'status': 'denied', 'message': 'The user did not let you read the linked folder. Do not ask again '
+                    'in this turn, and do not read it with commands. Say what you could not check.'}
+        scope = self.client.binding(self.chat, self.turn_id)
+        if scope.get('binding') != self.binding or not (scope.get('inspection') or {}).get('approved'):
+            raise ValueError('The linked folder changed. Send a new message.')
+        self.scope = scope
+        self.inspection, self.reader = self.reader(), None
+        if self.dialogue:
+            self.dialogue.open(self.inspection)
+
     def offers_changes(self):
-        return (self.review_snapshot is None and self.inspection is not None and hasattr(self.client, 'changes')
+        return (self.review_snapshot is None and bool(self.inspection or self.reader) and hasattr(self.client, 'changes')
                 and self.scope['inspection']['intent'] in ('plan', 'review', 'edit', 'edit_only', 'ordinary'))
 
-    def schemas(self):
+    def schemas(self, offline=False):
+        """The tools of this turn. `offline`: commands run without the network."""
         from mathagent.tools import schema
         if self.review_snapshot is not None:
             return []
         # Cards describe the Assistant's work. Only source links need a reader.
         tools = (square_events.tools(citations=self.inspection is not None)
                  if self.fresh or self.continuing_command else [])
-        if self.inspection is not None:
+        if self.inspection or self.reader:
             from square_inspection import tool
             tools.append(tool())
             if self.offers_changes():
@@ -678,16 +786,22 @@ Respect later instructions when the original result arrives.
         return tools + [
             github_read.schema(),
             schema('run_shell', 'Propose a noninteractive command or /bin/sh script. The desktop app decides '
-                   'whether to run automatically or request approval. Give a short reason. '
+                   'whether to run automatically or request approval. '
                    'Keep secrets out of commands and output. Respect denial.',
-                   {'command': {'type': 'string'}, 'reason': {'type': 'string'},
+                   {'command': {'type': 'string'},
+                    'reason': {'type': 'string', 'description': 'What the command is for, in a short line of plain '
+                               'text. The user reads it as its title.'},
                     **({'check': {'type': 'boolean', 'description': 'True for tests, builds and verification. '
-                                  'False for other commands.'}} if self.inspection else {}),
+                                  'False for other commands.'}} if self.inspection or self.reader else {}),
                     'workdir': {'type': 'string', 'description': 'Existing directory. Defaults to the linked folder, '
                                'or the Square workspace when no folder is linked.'},
                     'background': {'type': 'boolean', 'description': 'Return a job ID once started. Processes the '
-                                   'script leaves running stop when it ends.'}},
-                   ['command', 'check'] if self.inspection else ['command']),
+                                   'script leaves running stop when it ends.'},
+                    **({'network': {'type': 'boolean', 'description': 'Commands run without a network for this '
+                                    'message, servers on this computer included. Set true only when the '
+                                    'request itself needs one, or for a program with its own sandbox. The user then '
+                                    'reviews the command.'}} if offline else {})},
+                   ['command', 'check'] if self.inspection or self.reader else ['command']),
             schema('shell_status', 'Read output of a desktop job in this chat with this model. '
                    'Set wait to true to wait for completion. Jobs already watched by another turn '
                    'return immediately because that turn will report completion.',
@@ -703,15 +817,18 @@ Respect later instructions when the original result arrives.
             raise ValueError(self.folder_error)
         command, reason = args.get('command'), args.get('reason', 'Run the requested shell command')
         folder, background = args.get('workdir', '.'), args.get('background', False)
-        check = args.get('check', False)
-        if (set(args) - {'command', 'reason', 'workdir', 'background', 'check'}
-                or not isinstance(check, bool) or ('check' in args and self.inspection is None)
+        check, network = args.get('check', False), args.get('network', False)
+        if self.reader and check is True:
+            check = False  # Without a readable folder, a check has no file versions to record.
+        if (set(args) - {'command', 'reason', 'workdir', 'background', 'check', 'network'}
+                or not isinstance(check, bool) or not isinstance(network, bool) or ('check' in args and not (self.inspection or self.reader))
                 or any(not isinstance(s, str) or not s.strip() or '\0' in s for s in (command, reason, folder))
                 or not isinstance(background, bool)):
             raise ValueError('Provide a command, optional reason, working directory and background flag.')
         # Both the turn's original file permissions and the current settings must allow the full folder.
         if not (self.fresh or self.continuing_eligible):
-            review_reason = 'No active permission from the desktop composer for this message.'
+            review_reason = ('Square has no automatic permission for this reply, for example because it was '
+                             'resumed, so you decide on each command and edit.')
         elif self._limited_commands(workspace):
             review_reason = 'File access is limited for this message or workspace.'
         evidence = {}
@@ -728,7 +845,8 @@ Respect later instructions when the original result arrives.
             evidence = dict(observed_inputs=sorted(filter(self.inspection.files.allows, paths)))
         return dict(command=command, reason=reason, background=background, title=self.title, **evidence,
                     turn_id=self.turn_id, call_id=call_id, workspace=str(self.root), binding=self.binding,
-                    eligible=not review_reason, review_reason=review_reason, offline_only=offline_only,
+                    eligible=not review_reason, review_reason=review_reason,
+                    offline_only=offline_only, needs_network=network,
                     workdir=str(self.root / os.path.expanduser(folder)), output_bytes=workspace.result_chars)
 
     def execute(self, workspace, name, args, *, job_id, call_id, review_reason, offline_only, resume, waiting):
@@ -802,7 +920,7 @@ Respect later instructions when the original result arrives.
             if self.cancel.is_set() and submitting and not resume:
                 return {'status': 'cancelled', 'message': 'Cancelled before requesting the command.'}
             if submitting and not resume:
-                fields = github_read.proposal(args) if name == 'github_read' else args
+                fields = dict(github_read.proposal(args), network=True) if name == 'github_read' else args
                 proposal = self._proposal(workspace, fields, call_id, review_reason, offline_only,
                                           observe=name == 'run_shell')
                 eligible = proposal['eligible']
@@ -860,6 +978,8 @@ Respect later instructions when the original result arrives.
                 if phase:
                     self.progress(None)
             job['job_id'] = job.pop('id')
+            if job.get('exit_code') == 0 and job.get('ended_at_ms'):
+                self.succeeded.append((job['started_at_ms'], job['ended_at_ms']))
             if name == 'github_read':
                 job = github_read.summarize(args, job)
             if job.get('check'):

@@ -38,7 +38,8 @@
 - A finished conversation opens at the start of its last answer, and one you left
   in the middle opens where you were. Its notebook comes back on the page that was
   in front, where you left it, files and PDFs included. When a reply you are reading
-  ends, the line you were on stays where it is.
+  goes on or ends, the line you were on stays where it is, and what you opened in it
+  stays open.
 - What a second reader (the same model) found in a proof is said in the same
   words, with the same square, on its card, its page, in Contents and in Findings.
   The card of a finished worker says what its result is worth, as its page does (“The
@@ -83,17 +84,38 @@
 - A write-up's card says which style it follows and whether your standing
   instructions and LaTeX macros were given to it; the first reply in a project
   says it read the project's notes. The Assistant's reasoning stays folded
-  under a small brain, with its length.
+  under **Thought**, with its length, and thoughts with nothing between them are one.
 - Each step of the Assistant reads as one plain line (“Looked it up on the web:
   …”, “Ran Python on this computer”, “Stopped a worker”), without tool names,
   run numbers or raw results; a web answer, a program's output or the reason of
   a step that failed folds under its line. Step lines use the interface's type; commands keep the typewriter.
-- In the desktop app each command is one line under the reply that ran it: a
-  square for its state, the reason the model gave, the command, the outcome and
-  the time. A command or an edit waiting for you opens in place, under the reply
-  that asked, and the count beside **Commands: ask first** at the message box
-  brings it into view. The permissions show Ask first, Auto and Full access side
-  by side, each with what it runs without asking and what it still asks you.
+- In the desktop app each thought, reading, command and edit of the Assistant is
+  one line under its reply, in the order it happened, and what you see while it
+  works is what stays, also when the reply is paused, stopped or cut by an error.
+  A square gives its state, and a word only when there is something to say. Three
+  readings or commands that have ended fold under their count. A check that failed
+  shows the last lines it printed.
+- A command or an edit waiting for you opens in place, under the reply that asked,
+  and the count beside **Commands: ask first** at the message box brings it into
+  view. An edit reads as a corrected text, with what goes away struck out and what
+  comes in in green. You can leave parts of it out, and it says why it asks. The
+  permissions show Ask first, Auto and Full access side by side, each with what it
+  runs without asking and what it still asks you.
+- The notebook's **Contents** lists the edits made in a linked folder with the files
+  produced, under **File changes**, with how many files they changed. In the desktop
+  app each edit says where it stands now, and a click goes to it.
+- When a reply made several edits in a linked folder, one line shows them together,
+  one comparison per file, and **Undo all…** puts them all back.
+- In Auto, `git status`, `git diff -- FILE`, `echo`, a file search with `-not` and,
+  on Linux, the version of the system's Python run without asking.
+- The places of a review and of a typo check open your file at the line, or at the
+  page of a PDF. The link follows lines that moved since, and says when they were
+  edited or removed.
+- Proofs, proof checks and reviews can be downloaded as LaTeX (`.tex`) and as PDF.
+- A reply that gives a worker's result has a link to that worker's page.
+- The conversation list shows the day of each conversation's last change, and says
+  **Waiting for you**, **Paused** or **Stopped by an error**.
+- **High effort**, which every new task uses, is no longer written everywhere.
 - A card of questions numbers its questions in squares, filled once answered,
   and letters its options: click one or press its letter.
 - Square Desktop can now connect to an OpenAI-compatible Chat Completions
@@ -108,8 +130,7 @@
   or send a follow-up during a command.
 - Ask for project work in ordinary desktop chat. Link a folder for
   repository inspection, source links and proposed edits.
-  Open **Changes** for edits and checks by request. Choose **Focus next
-  message…** from the folder menu to limit a single message.
+  Choose **Focus next message…** from the folder menu to limit a single message.
   Browse and select files or folders directly. When you send a follow-up,
   a running command can finish before Square reassesses the remaining work.
   Saved checklists distinguish the last update from live progress.
@@ -122,7 +143,8 @@
   in Square Desktop. Open source citations to see the lines behind an
   answer. These three tasks are read-only even with Full command access.
 - Preview edits to linked text files in Square Desktop, export a patch
-  or apply selected changes. Review and undo Square’s edits in the chat.
+  or apply selected changes. Review and undo Square’s edits in the chat. A file
+  whose same text was changed again later stays as it is, and the undo says so.
   Auto can apply routine edits in all linked folders if you opt in.
   Turn off shell commands in **Focus next message…** → **Edit** for one message. Check
   the changed text in the proposal before you apply it or undo an edit.
@@ -132,10 +154,57 @@
 - Choose **Ask first**, **Auto** or **Full access** once for all desktop chats
   and workspaces. The choice survives restarts and provider changes.
   Select your mode again if you previously saved it for one folder.
-- Expand a desktop check to see its exit status and the files Square
-  tracked. Pause leaves launched commands running. Choose **Review
-  changes…** on an applied edit for a fresh read-only review.
+- Linked folders, edits and their **Undo** survive a restart of the
+  computer. A linked folder can be in iCloud Drive, in another cloud folder or on
+  another disk. On a Mac, edits need a disk in the APFS format. On any other, the
+  app says so before it changes a file.
+- Files that carry ordinary labels, such as Finder tags, can be edited. The edit
+  keeps the labels, and **Undo** restores them with a deleted file.
+- After an interruption, or a change of permissions during a request, the next message
+  knows what you had asked and what the Assistant had already changed in the linked
+  folder. In **Ask first**, so does a message that follows a read allowed for one message.
+- A request about a linked folder no longer has to say so. Square sees the names at
+  the top of the folder and works there, instead of answering from outside it.
+- In **Full access**, a condition on files of the linked folder no longer makes Square
+  ask before each command. The Assistant follows it, and the conversation shows the
+  edits that it makes.
+- When the Assistant checks its own work in a linked folder, it says that nobody
+  else reviewed it.
+- When a change that you approve cannot be applied, its request says why. The
+  Assistant is told too, instead of reading that you declined it.
+- In **Ask first**, Square asks once before it reads a linked folder, for one message or
+  for the conversation. It no longer proposes a command for each file.
+- When you rule out the web, commands run without the network. In
+  **Full access** they no longer ask one by one. A command that needs the network
+  waits for your review.
+- If a new command mode or folder is waiting for your confirmation when you send a
+  message, Square asks you to settle it first.
+- A link to a file of the linked folder in a reply shows that file in Finder or
+  your file manager.
+- When a folder cannot be linked because it is in a hidden folder, Square names it.
+- The test of an OpenAI-compatible model accepts slow models and a context of
+  32,000 tokens, and says when the context is too small for several actions in one
+  answer. **Back** cancels it.
+- Settings written by a newer version are kept if you go back to this one.
+- Open a desktop check to see what it printed, its exit code and the files Square
+  followed. Pause leaves launched commands running. Choose **Ask for a second
+  reading…** in an edit that was made for a fresh read-only review.
   An empty or invalid review requires a fresh confirmation to try again.
+- TeX source archives (bug-reports#27): a file whose accented name was stored
+  by a Mac is found by its `\input` and reviewed. A form feed or a Unicode
+  line separator in an archived file no longer shifts the line numbers in
+  reports, and one in a file name no longer cuts the last line of every file.
+  The 512-member limit counts files and folders only, so an archive of about
+  300 files made by Python or `tar --format=posix` is accepted. A file that
+  is neither a tar archive nor readable TeX, such as one compressed twice, is
+  described as such instead of naming a `main.tex` that does not exist, and an
+  included `.pgf` or `.tikz` file is no longer said to be missing from the
+  archive.
+  A source file over 2 MB is named in the message that refuses the archive.
+  Stop, and the ten-second limit, now take effect while a very long file is
+  being assembled. Text after an `\endinput` in an included file is still
+  reviewed, but the report now names its lines, since they may not be in the
+  PDF; an example document placed there no longer replaces the chapter.
 
 ## 1.5.0 — 2026-12-23
 

@@ -3,26 +3,26 @@
 
 import { useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { api, type Activity, type Chat, type ThinkingLevel, type WebSource } from '../api'
-import { activeAgent, agentLabels, agentSquares, deriveAgents, findLane, heldBack, liveAgents, skillName, stamp, type AgentLane } from '../agents'
+import { activeAgent, agentLabels, agentSquares, deriveAgents, findLane, heldBack, liveAgents, stamp, type AgentLane } from '../agents'
 import { count, duration, elapsed, plural } from '../format'
+import { workerName } from '../modeCalls'
 import { focusPage, pageSection, setPageSection } from '../panels'
 import { fileTabKey, openNotebookPage, openResult, openWorkPanel, pageKey, useRoute, type Route } from '../router'
 import { activeTasks } from '../concurrency'
 import { ASK_AGAIN, type AskAgain } from '../drafts'
 import { canRevert } from '../revisions'
-import { conversationAction, runAction, useApp, useNow, useTick } from '../store'
+import { runAction, useApp, useNow, useTick } from '../store'
 import { neverBegan, sandboxFailed } from '../steps/lane'
-import { guideOf } from '../workerGuide'
 import { haltingAt, pausedAt, STATE_WORDS, stepAt, stoppedAt } from '../workerSteps'
 import { activityCaption, workNotice } from '../workNotice'
 import { CopyButton, DownloadText, ErrorNote, useLoad } from './common'
 import { candidateLook, proofLook, researchLook } from './Square'
-import { ChevronIcon, CloseIcon, PauseIcon, PlayIcon, StopIcon } from './Icons'
+import { ChevronIcon, CloseIcon, NotebookIcon } from './Icons'
 import { Glyph } from './Glyph'
 import { changesId, LaterRevision, LaterRevisions, RevisionActions } from './Changes'
 import { DocumentActions, hasDocument, JobDownloads, writeupFiles } from './JobDownloads'
 import { Inline, Markdown, MathMacrosProvider } from './Markdown'
-import { pauseAllTitle, stopAllTitle } from './JobActions'
+import { ConversationControls } from './JobActions'
 import { levelLabel } from './ReasoningMenu'
 import { WriteupReceipts } from './Memory'
 import { DrawnFigure, SavedDocument } from './SavedDocument'
@@ -31,14 +31,12 @@ import { HowItWorks, Piece, SkillTab, stepSquare, type SkillViews, type ViewId, 
 import { CountSquares, countsInSquares, Square, type Variant } from './Square'
 import '../agentGroups.css'
 
-export { SkillCover }
-
 export function AgentSquares({ agents }: { agents: AgentLane[] }) {
   // Pauses, web reports with limitations and files held back have a more specific mark than their run state.
   const look = (agent: AgentLane) => agent.result.variant === 'paused' || agent.mode === 'web_research' || heldBack(agent)
     ? agent.result : { variant: agentSquares[agent.status], label: agentLabels[agent.status] }
   return <span className="agent-squares">{agents.slice(0, 8).map(agent =>
-    <Square key={agent.id} variant={look(agent).variant} size={12} label={skillName(agent.mode) + ' · ' + look(agent).label} />
+    <Square key={agent.id} variant={look(agent).variant} size={12} label={workerName(agent.mode) + ' · ' + look(agent).label} />
   )}{agents.length > 8 && <span>+{agents.length - 8}</span>}</span>
 }
 
@@ -51,15 +49,16 @@ export function WaitingForResults({ tasks }: { tasks: Chat['waiting_for_results'
   return <section className="agent-task-section waiting-for-results"><h3>Waiting for an earlier result</h3>
     <ul className="agent-picker">{tasks.map((task, index) =>
       <li key={index} className="agent-choice"><Square variant="waiting" size={13} />
-        <span className="agent-choice-copy"><strong>{skillName(task.mode)}</strong>
+        <span className="agent-choice-copy"><strong>{workerName(task.mode)}</strong>
           <span className="agent-choice-objective"><Inline mathProse limit={210}>{task.objective}</Inline></span></span>
       </li>)}</ul>
   </section>
 }
 
 /** How long a worker ran (or has been running), in seconds: as its run counts it, pauses and waits left out. Work
- * without a run is timed from its start to its end. */
+ * without a run is timed from its start to its end. NaN for one that never began: its record is dated from its card. */
 export function laneSeconds(lane: AgentLane, now: number) {
+  if (neverBegan(lane)) return NaN
   if (lane.run && (lane.run.seconds || lane.run.running_since))
     return lane.run.seconds + (lane.run.running_since ? Math.max(0, now - stamp(lane.run.running_since)) / 1000 : 0)
   const a = stamp(lane.started_at), b = laneEnd(lane, now)
@@ -113,9 +112,6 @@ function LaneTimer({ lane }: { lane: AgentLane }) {
   return Number.isFinite(seconds) ? <time className="timer">{duration(seconds)}</time> : null
 }
 
-/** What a finished worker's result is worth, as its page says it. A document that was not written has none. */
-const limitOf = (lane: AgentLane) => lane.mode === 'document' && !lane.documents ? undefined : guideOf(lane.mode)?.limit
-
 /** One skill the assistant delegated: its icon, its name, one status line with its state square and, while it works,
  * its working time, its steps in squares, and one way into the notebook (plus the document buttons a write-up has).
  * The model and the other figures (tokens, attempts) are in the Details of the skill's notebook tab. */
@@ -124,18 +120,18 @@ function SkillCard({ lane, chatId }: { lane: AgentLane; chatId?: string }) {
   const shown = notebookShowing(route, lane)
   const writeup = writeupJob(lane)
   // A changed file's says how to put it back: its buttons do that. None while the job's list still says it runs.
-  const limit = lane.state === 'done' && lane.result.variant !== 'running' && lane.mode !== 'revise' ? limitOf(lane) : undefined
-  return <><section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={skillName(lane.mode) + ' activity'}>
+  const limit = lane.state === 'done' && lane.result.variant !== 'running' && lane.mode !== 'revise' ? lane.limit : undefined
+  return <><section className={'skill-card' + (activeAgent(lane) ? ' skill-card-active' : '')} aria-label={workerName(lane.mode) + ' activity'}>
     <div className="skill-card-row">
       <SkillCover mode={lane.mode} />
       <span className="skill-card-text">
-        <span className="skill-card-name">{skillName(lane.mode)}</span>
+        <span className="skill-card-name">{workerName(lane.mode)}</span>
         <span className="skill-card-status"><LaneMark lane={lane} /><span className="skill-card-line" title={lane.state === 'failed' ? laneStatus(lane) : undefined}>{laneStatus(lane)}</span>{lane.status === 'running' && <LaneTimer lane={lane} />}</span>
         {limit && <span className="skill-card-limit">{limit}</span>}
       </span>
       <CardStages lane={lane} />
       {/* One button in both states: the keyboard comes back to it when the notebook closes. */}
-      <button type="button" className={shown ? 'skill-card-shown' : 'btn skill-card-open'} aria-label={shown ? `${skillName(lane.mode)} is shown in the notebook: go to its page` : `Open ${skillName(lane.mode)} in the notebook`}
+      <button type="button" className={shown ? 'skill-card-shown' : 'btn skill-card-open'} aria-label={shown ? `${workerName(lane.mode)} is shown in the notebook: go to its page` : `Open ${workerName(lane.mode)} in the notebook`}
         onClick={() => openLane(lane)}>{shown ? 'Shown in the notebook' : <><span className="phone-hidden">Open in notebook</span><span className="phone-only">Open</span></>}</button>
     </div>
     {(lane.documents || (chatId && lane.answer_id && activeAgent(lane))) && <div className="skill-card-more"><LaneFigure lane={lane} /><LaneDocuments lane={lane} /></div>}
@@ -198,7 +194,7 @@ export function SkillStats({ lane, job, mode, bare = false }: { lane?: AgentLane
   const id = job ?? lane?.job_id
   const skill = mode ?? lane?.mode
   if (skill === 'prove' && id) return <ProofFigures job={id} lane={lane} bare={bare} />
-  if (id && (job || lane?.notebook)) return <ResearchFigures job={id} lane={lane} bare={bare} />
+  if (job) return <ResearchFigures job={job} lane={lane} bare={bare} />
   return lane ? <LaneFigures lane={lane} bare={bare} /> : null
 }
 
@@ -301,6 +297,12 @@ function LaneFigures({ lane, bare }: { lane: AgentLane; bare: boolean }) {
 /** Open a worker's page, as a tab of the notebook, and go to it. */
 export const openLane = (lane: AgentLane) => { openNotebookPage(lane.page); focusPage(pageKey(lane.page)) }
 
+/** Under an answer, the way back to the pages of the workers behind it. */
+export function LaneLinks({ lanes }: { lanes: { lane: AgentLane; name: string }[] }) {
+  return <>{lanes.map(({ lane, name }) => <button key={lane.id} type="button" className="btn btn-quiet btn-small lane-link" title={`Open the page of the ${name} in the notebook`}
+    onClick={() => openLane(lane)}><NotebookIcon size={14} /><span>{name}</span></button>)}</>
+}
+
 /** Whether the notebook has this worker's page in front. */
 export function notebookShowing(route: Route, lane: AgentLane) {
   // A file or a result named by the address is the tab in front, whatever the panel still names.
@@ -343,7 +345,7 @@ function EarlyAnswer({ chat, lane }: { chat: string; lane: AgentLane }) {
 
 /** "2 literature checks": a batch of one skill, named by its count. */
 function skillCount(mode: string, n: number) {
-  const name = skillName(mode)
+  const name = workerName(mode)
   const lower = name.startsWith('TikZ') || name.startsWith('Python') ? name : name.toLowerCase()
   return n + ' ' + (lower.endsWith('ch') ? lower + 'es' : /[^aeiou]y$/.test(lower) ? lower.slice(0, -1) + 'ies' : lower + 's')
 }
@@ -388,7 +390,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
   const starts = lanes.map(lane => stamp(lane.started_at)).filter(Number.isFinite)
   const ends = lanes.map(lane => laneEnd(lane, now)).filter(Number.isFinite)
   const start = Math.min(...starts), span = Math.max(1, Math.max(...ends) - start)
-  const measured = starts.length > 0 && ends.length > 0
+  const times = lanes.map(lane => laneSeconds(lane, now)).filter(Number.isFinite)
   const title = batchTitle(lanes)
   const sameSkill = lanes.every((lane) => lane.mode === lanes[0].mode)
   return <section className={'agent-group' + (active ? ' agent-group-active' : '')} aria-label={title}>
@@ -399,19 +401,19 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
         <span className="agent-group-name">{sameSkill ? skillCount(lanes[0].mode, lanes.length) : plural(lanes.length, 'agent')}</span>
         <span className="agent-group-title">{active && running > 0 && <Square variant="running" size={14} />}{title}</span>
       </span>
-      {measured && <time className="agent-group-time">{elapsed(Math.max(...lanes.map(lane => laneSeconds(lane, now)).filter(Number.isFinite)))}</time>}
+      {times.length > 0 && <time className="agent-group-time">{elapsed(Math.max(...times))}</time>}
       <ChevronIcon size={15} />
     </button>
     {open ? <ul id={id} className="agent-lanes">{lanes.map(lane => {
       const a = stamp(lane.started_at), b = laneEnd(lane, now)
-      const timed = Number.isFinite(a) && Number.isFinite(b)
+      const timed = Number.isFinite(a) && Number.isFinite(b), seconds = laneSeconds(lane, now)
       const working = lane.status === 'running'
       return <li key={lane.id} className={'agent-lane agent-lane-' + lane.status} data-run={lane.run?.id}>
         <SkillCover mode={lane.mode} />
         <div className="agent-lane-copy">
           <span className="agent-lane-head">
             <button className="agent-row-link" type="button" onClick={() => openLane(lane)}>
-              {skillName(lane.mode)}<span className="agent-sr-only"> · {lane.objective}</span>
+              {workerName(lane.mode)}<span className="agent-sr-only"> · {lane.objective}</span>
             </button>
             {lane.step && lane.step !== lane.result.label && activeAgent(lane) && lane.status !== 'waiting' &&
               <span className="agent-step"><Square variant={agentSquares[lane.status]} size={14} />{lane.step}</span>}
@@ -427,7 +429,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
         </div>
         <span className="agent-state"><Square variant={lane.result.variant} size={13} />
           {lane.status === 'finished' ? laneStatus(lane) : lane.stateLabel}
-          {timed && <time>{duration(laneSeconds(lane, now))}</time>}
+          {Number.isFinite(seconds) && <time>{duration(seconds)}</time>}
         </span>
         {timed && lanes.length > 1 && <span className="agent-axis" aria-hidden="true">
           <i className={working ? 'agent-axis-live' : ''} style={{
@@ -435,7 +437,7 @@ function AgentBatch({ lanes, chatId }: { lanes: AgentLane[]; chatId?: string }) 
           }} /></span>}
       </li>
     })}</ul> : <ul id={id} className="agent-results">{lanes.map(lane => {
-      const content = <><SkillCover mode={lane.mode} /><span className="agent-chip-name">{skillName(lane.mode)}</span>
+      const content = <><SkillCover mode={lane.mode} /><span className="agent-chip-name">{workerName(lane.mode)}</span>
         <span className="agent-chip-outcome"><Square variant={lane.result.variant} size={12} />{lane.status === 'finished' ? laneStatus(lane) : lane.result.label}</span></>
       return <li key={lane.id} className={documentOf(lane) ? 'agent-result-document' : undefined}>
         <button type="button" className="agent-chip" onClick={() => openLane(lane)}>{content}</button>
@@ -507,13 +509,6 @@ export function SlidesAnswer({ kind = 'slides', onYes }: { kind?: 'slides' | 'po
   </div>
 }
 
-function NotebookAction({ lane, primary = false }: { lane: AgentLane; primary?: boolean }) {
-  if (!lane.notebook) return null
-  return <a className={'agent-native-link' + (primary ? ' btn btn-primary btn-small' : '')} href={lane.notebook.url}>
-    {lane.notebook.label} <ChevronIcon size={14} />
-  </a>
-}
-
 function timeline(lane: AgentLane, current: Activity[]) {
   const events = [...lane.timeline || [], ...current.filter(e => e.child_id === lane.id ||
     (lane.card_index != null && e.card_index === lane.card_index) || (lane.job_id && e.id === lane.job_id))]
@@ -553,22 +548,6 @@ export function useLanes(chat: Chat | null) {
   const events = tasks.map(({ task, activity }) => [task.id, activity.length, activity.at(-1)?.time].join('/')).join()
   return useMemo(() => chat ? deriveAgents(liveAgents(chat, tasks.flatMap(({ activity }) => activity), stages), proofs || [], research || []) : [],
     [chat, events, stages, proofs, research])
-}
-
-/** Pause all, Resume all and Stop all, in the head of a worker's page while its work is open: they act on the whole
- * conversation, as the buttons beside its message box do. */
-function LaneControls({ lane, chat, title, onError }: { lane: AgentLane; chat: string; title: string; onError: (message: string) => void }) {
-  const state = useApp().conversationStates[chat]
-  if (!state) return null
-  const { pause_all, resume_all, stop_all } = state.controls
-  const act = (action: 'pause' | 'resume' | 'stop') => { onError(''); conversationAction(chat, action, state.version).catch((reason: Error) => onError(reason.message)) }
-  return <>
-    {lane.state === 'paused' ? resume_all && <button type="button" className="btn btn-primary" title={`Resumes every paused job of ${title}`} onClick={() => act('resume')}>
-      <PlayIcon size={16} /> Resume all</button>
-      : <button type="button" className="btn" disabled={!pause_all} title={pauseAllTitle(title)} onClick={() => act('pause')}><PauseIcon size={16} /> Pause all</button>}
-    {(lane.state !== 'paused' || stop_all) && <button type="button" className="btn btn-delete" disabled={!stop_all}
-      title={stopAllTitle(title)} onClick={() => act('stop')}><StopIcon size={16} /> Stop all</button>}
-  </>
 }
 
 /** Under the steps while the work is open: when its result will be here. */
@@ -652,7 +631,7 @@ function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: 
   const reason = lane.error?.message || lane.outcome
   // The server's closing sentence when all went well says what the head says already; any other one is shown.
   const files = documents?.outputs
-  const routine = [`${skillName(lane.mode)} finished.`, ...(files ? [`Saved ${files.document}.`, `Saved ${files.document} and ${files.pdf}.`,
+  const routine = [`${workerName(lane.mode)} finished.`, ...(files ? [`Saved ${files.document}.`, `Saved ${files.document} and ${files.pdf}.`,
     ...['Modified', 'Updated'].map((word) => `${word} ${files.document} (+${files.added} −${files.removed}).`)] : [])]
   const start = stamp(lane.started_at), end = stamp(lane.ended_at)
   // Paused on the way, what happened is dated: a time since the start would count the pause as work.
@@ -665,7 +644,7 @@ function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: 
       {documents && (later === undefined ? <SavedDocument chat={chat} outputs={documents.outputs} /> : <LaterRevision later={later} />)}
       {unread ? <ErrorNote>{unread}</ErrorNote> : (answerId || checkId) && (!saved ? <p className="sk-quiet">Loading…</p>
         : answer ? <Markdown mathProse>{answer}</Markdown> : <p className="sk-quiet">No answer was saved.</p>)}
-      {!open && !answerId && !checkId && !documents && !lane.notebook && lane.result.outputId && <div className="sk-acts">
+      {!open && !answerId && !checkId && !documents && lane.result.outputId && <div className="sk-acts">
         <button type="button" className="btn" onClick={() => openWorkPanel('outputs', lane.result.outputId)}>{lane.mode === 'check' ? 'View the record of its search' : 'View the result'} <ChevronIcon size={13} /></button></div>}
     </WorkerResult> },
     sources: pages.length ? { count: pages.length, content: <WebSources pages={pages} /> } : null,
@@ -684,15 +663,14 @@ function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: 
   return <SkillTab mode={lane.mode} variant={lane.status === 'running' ? 'running' : lane.result.variant}
     word={state === 'working' && lane.status !== 'running' ? lane.stateLabel : state === 'stopped' ? lane.result.label : unstarted ? 'Could not start' : STATE_WORDS[state]}
     seconds={Number.isFinite(seconds) ? seconds : undefined} now={laneSentence(lane, !!answerId || !!documents || !!lane.result.outputId)}
-    limit={state === 'done' && (lane.mode !== 'revise' || revertable) ? limitOf(lane) : undefined}
+    limit={state === 'done' && (lane.mode !== 'revise' || revertable) ? lane.limit : undefined}
     action={<>
-      {open && <LaneControls lane={lane} chat={chat} title={title} onError={setError} />}
+      {open && <ConversationControls chat={conversation} paused={state === 'paused'} title={title} onError={setError} />}
       {documents?.outputs.document ? <DocumentActions outputs={documents.outputs} brief lead={documents.outputs.revision && later === undefined && <button type="button" className="btn"
         onClick={() => openResult(changesId(documents.outputs.revision!))}>View changes</button>} /> : <LaneDocuments lane={lane} />}
       {!open && answer && <CopyButton text={answer} label="Copy" title="Copy the answer" />}
       {!open && saved?.answer && <DownloadText text={saved.answer} name={checkId ? 'literature-check.md' : 'answer.md'}
         title={checkId ? 'Download the full report, with the record of its search (.md)' : 'Download the answer (.md)'} />}
-      {lane.notebook && !activeAgent(lane) && <NotebookAction lane={lane} primary={!open} />}
       {(state === 'failed' || state === 'stopped') && lane.run?.reason !== 'retired' && !heldBack(lane) && lane.card_index !== null && <AskAgainButton chat={chat} card={lane.card_index} />}
     </>}
     notes={<>

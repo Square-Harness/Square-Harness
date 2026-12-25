@@ -215,7 +215,6 @@ export function ResearchNew({ kind }: { kind: Kind }) {
           <span className="in-margin" />
           <div>
             {d && !review && <div className="effort">
-              <span className="field-label">High effort</span>
               <p className="field-hint effort-summary">{describeLimits('literature', { seconds: minutes === null ? undefined : minutes * 60, requests, tokens })}.</p>
             </div>}
             {manuscript && <p className="field-hint">{variant === 'typos' ? 'A typo check' : 'A review'} has a fixed checking depth.</p>}

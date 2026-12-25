@@ -7,7 +7,7 @@ import type { Candidate, ReviewIssue } from '../api'
 
 export type Variant =
   | 'reviewed' | 'gap' | 'refuted' | 'uncertain' | 'complete'
-  | 'running' | 'paused' | 'spent' | 'error' | 'ready' | 'partial' | 'limited' | 'waiting' | 'halted'
+  | 'running' | 'paused' | 'spent' | 'error' | 'ready' | 'partial' | 'limited' | 'waiting' | 'halted' | 'read'
 
 const BOX = { x: 2.75, y: 2.75, width: 10.5, height: 10.5, rx: 1 }
 
@@ -23,7 +23,7 @@ export function Square({ variant, size = 14, label }: { variant: Variant; size?:
     <svg className={`sq sq-${variant}`} width={size} height={size} viewBox="0 0 16 16" style={phase}
       role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
       {label && <title>{label}</title>}
-      {variant === 'complete' ? (
+      {variant === 'complete' || variant === 'read' ? (
         <rect {...BOX} className="sq-fill" />
       ) : variant === 'running' ? (
         // Frame and filling turn as one group, and the filling grows by its height, not by a transform: a browser

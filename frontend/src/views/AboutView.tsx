@@ -22,12 +22,12 @@ export function DoneBy({ by }: { by: Doer[] }) {
   </Fragment>)}</>
 }
 
-/** The marks of the cards, the pages and the lists (Square.tsx), each with what it says. */
+/** The marks of the cards, the pages, the lists and the lines of a reply (Square.tsx), each with what it says. */
 const SQUARES: [Variant, string][] = [
   ['running', 'At work'], ['waiting', 'Waiting for its turn'], ['paused', 'Paused: Resume continues it'], ['ready', 'Not started'],
   ['complete', 'Finished'], ['reviewed', 'Checked by a model, which found nothing wrong'], ['gap', 'Checked: a gap or an objection was found'],
   ['refuted', 'The statement is refuted'], ['uncertain', 'Checked, and not settled'], ['partial', 'Finished in part: the page says what is missing'], ['limited', 'A partial result'],
-  ['spent', 'Stopped, or not needed'], ['error', 'Stopped by an error'], ['halted', 'A calculation that failed, or a search that could not verify its report'],
+  ['spent', 'Stopped, or not needed'], ['read', 'Only read by the Assistant'], ['error', 'Stopped by an error'], ['halted', 'A calculation that failed, or a search that could not verify its report'],
 ]
 
 /** The words of a search, each to be found in an example (or in what is said of the workers of its task). */

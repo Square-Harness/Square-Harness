@@ -5,6 +5,7 @@
 // workers derives them from its own record: steps/proof.ts, steps/research.ts (reviews and literature),
 // steps/writeup.ts, steps/lane.ts (workers without a job of their own).
 import type { ReactNode } from 'react'
+import type { Variant } from './components/Square'
 
 /** `next`: not started. `skipped`: it was not needed, or was not run. `gap`: done, with a gap: one it found, or work it
  * did not finish. */
@@ -20,6 +21,9 @@ export type WorkerSteps = { steps: Step[]; now: string; free?: boolean }
 export const STATE_WORDS: Record<RunState, string> = {
   working: 'Working', paused: 'Paused', stopped: 'Stopped', failed: 'Stopped by an error', done: 'Done',
 }
+
+/** The square of work that is not done. Done, each worker has its own. */
+export const STATE_SQUARES: Record<Exclude<RunState, 'done'>, Variant> = { working: 'running', paused: 'paused', stopped: 'spent', failed: 'error' }
 
 /** Steps in their three lists, each list only when it has a step. */
 export function stepGroups(steps: Step[], state: RunState, waiting = false): { label: string; rows: Step[] }[] {

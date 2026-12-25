@@ -7,7 +7,7 @@ import { plural } from '../format'
 import { stepsAt, type WorkerSteps } from '../workerSteps'
 
 /** What the steps are read from: the page has all of it, a conversation's card only what the job list gives. */
-export type WriteupRecord = {
+type WriteupRecord = {
   status: string; phase: string; variant?: string | null; progress?: WorkProgress | null; conversion_source?: string | null
   review_pending?: boolean; review_offer?: string | null; review_round?: number; revisions?: number | null
   document?: string; outline?: { sections: unknown[] } | null

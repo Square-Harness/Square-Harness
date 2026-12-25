@@ -84,9 +84,21 @@ fn restore(profile: &Path, storage: &Folder, chat: &str) -> Result<Option<Record
     {
         return Err(());
     }
-    let saved: Record = serde_json::from_reader(file).map_err(|_| ())?;
-    if &saved.storage != storage || saved.chat != chat || saved.revision.parse::<u128>().is_err() {
+    let mut saved: Record = serde_json::from_reader(file).map_err(|_| ())?;
+    if saved.storage.key() != storage.key()
+        || saved.chat != chat
+        || saved.revision.parse::<u128>().is_err()
+    {
         return Err(());
+    }
+    // Follow the same folder to its current mount. A replaced one keeps its saved identity and
+    // fails the checks on every use.
+    if let Some(folder) = &mut saved.folder {
+        if let Ok(now) = Folder::resolve(&folder.path) {
+            if now.key() == folder.key() {
+                *folder = now;
+            }
+        }
     }
     Ok(Some(saved))
 }
@@ -128,15 +140,22 @@ fn check(profile: &Path, storage: &Folder, folder: &Folder) -> Result<(), String
         "/System",
         "/Library",
     ];
+    let library = settings::home()
+        .canonicalize()
+        .map_err(|_| RECONNECT)?
+        .join("Library");
+    // The user's own files on a removable disk or in a cloud folder: Linux mounts disks under
+    // /run/media/<user>/<disk>, and macOS keeps cloud folders under Library.
+    let inside = |parent: &Path, levels: usize| {
+        path.strip_prefix(parent)
+            .is_ok_and(|rest| rest.components().count() > levels)
+    };
     if broad_roots.iter().any(|dir| path == Path::new(dir))
-        || system.iter().any(|dir| path.starts_with(dir))
+        || (system.iter().any(|dir| path.starts_with(dir)) && !inside(Path::new("/run/media"), 2))
         || (cfg!(target_os = "macos")
-            && path.starts_with(
-                settings::home()
-                    .canonicalize()
-                    .map_err(|_| RECONNECT)?
-                    .join("Library"),
-            ))
+            && path.starts_with(&library)
+            && !inside(&library.join("CloudStorage"), 1)
+            && !inside(&library.join("Mobile Documents/com~apple~CloudDocs"), 0))
     {
         return Err("Choose a project folder outside system and private application data.".into());
     }
@@ -301,6 +320,41 @@ impl Commands {
         }
         scope.root.open()?;
         Ok(scope.root.path)
+    }
+
+    /// The item that a reply names, in the linked folder, and whether the Square workspace has one
+    /// at the same place. The page supplies a relative name only, and nothing is opened or read.
+    pub fn linked_item(
+        &self,
+        chat: &str,
+        epoch: &str,
+        name: &str,
+    ) -> Result<(Option<PathBuf>, bool), String> {
+        let folder = self.linked_directory(chat, epoch)?;
+        let storage = self.inner.lock().unwrap().root.clone();
+        // A reply can end a file name with a line: `src/main.py:12` or `src/main.py:12-20`.
+        let mut bare = name;
+        while let Some((file, line)) = bare.rsplit_once(':') {
+            if !line.chars().all(|c| c.is_ascii_digit() || c == '-') {
+                break;
+            }
+            bare = file;
+        }
+        let inside = |root: &Path, name: &str| {
+            let relative = Path::new(name);
+            let plain = relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+            (visible(name, false) && plain)
+                .then(|| root.join(relative).canonicalize().ok())
+                .flatten()
+                .filter(|path| path.starts_with(root))
+        };
+        let find = |root: &Path| inside(root, name).or_else(|| inside(root, bare));
+        Ok((
+            find(&folder),
+            storage.is_some_and(|root| find(&root.path).is_some()),
+        ))
     }
 
     pub fn picker_start(&self, chat: &str, epoch: &str) -> Result<PathBuf, String> {

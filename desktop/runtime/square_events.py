@@ -22,18 +22,20 @@ def tools(*, citations=True):
                'title': text, 'location': text, 'impact': text, 'correction': text}
     if citations:
         finding['citation'] = {**text, 'description': 'Copy a finding_id from inspect_repository or omit.'}
+    # What the cards of the page can draw (Literal in Markdown.tsx).
+    typeset = ' The card typesets formulas between dollar signs and code, paths and names between backticks.'
 
     return [
         schema('update_plan', 'Progress card for your own work. Replace the whole checklist as you '
-               'work. At most one step in progress. This is your assessment, not evidence of execution.',
+               'work. At most one step in progress. This is your assessment, not evidence of execution.' + typeset,
                {'steps': rows({'step': text, 'status': {'type': 'string', 'enum': list(STATUS)}},
                               ['step', 'status'])}, ['steps']),
         schema('present_plan', 'Plan card. Give the user the actual proposed steps once ready for discussion. '
-               'Use update_plan for your work process. Does not authorize changes.',
+               'Use update_plan for your work process. Does not authorize changes.' + typeset,
                {'title': text, 'steps': {'type': 'array', 'items': text}, 'validation': text}, ['title', 'steps']),
         schema('report_code_findings', 'Display the Review card in Square for any subject, including prose. '
                'Include evidence in impact. '
-               'Use an empty list for no findings.',
+               'Use an empty list for no findings.' + typeset,
                {'findings': rows(finding, ['severity', 'title', 'impact', 'correction'])}, ['findings']),
     ]
 
@@ -57,7 +59,7 @@ def location(ref):
 
 def presentation(name, args, citations, finding_ids=None):
     def label(text):
-        # Cards are plain text. A copied plan must make sense without session-only handles.
+        # Cards open no link. A copied plan must make sense without session-only handles.
         return re.sub(r'#square-source-[0-9a-f]{32}\b', lambda m: location(citations[m[0]])
                       if m[0] in citations else 'source unavailable', text)
 

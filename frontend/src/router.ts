@@ -268,8 +268,8 @@ export function notebook(mode: Route['mode']): Mode {
 /** Citations keep the current conversation or job visible beside the source, and so does whatever replaces a viewer
  * already open beside a job (the switch between a LaTeX source and its PDF). */
 export function viewerHref(route: Route, target: ViewerTarget) {
-  if (CHAT_MODES.includes(route.mode) || (route.id && (target.lines || target.kind === 'document' || route.viewer))) {
-    return href(route.mode, route.id, route.tab, route.from, route.panel, target, target.lines ? route.result : undefined, route.project)
+  if (CHAT_MODES.includes(route.mode) || (route.id && (target.lines || target.place || target.kind === 'document' || route.viewer))) {
+    return href(route.mode, route.id, route.tab, route.from, route.panel, target, target.lines || target.place ? route.result : undefined, route.project)
   }
   const params = new URLSearchParams()
   if (route.mode === 'file' && route.from) params.set('from', route.from)

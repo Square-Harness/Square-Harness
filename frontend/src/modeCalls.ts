@@ -20,6 +20,8 @@ const NAMES: Record<string, string> = {
 }
 /** A worker's name; an unknown mode is spelt out, and no mode is the Assistant. */
 export const workerName = (mode: string) => NAMES[mode] || mode.replace(/_/g, ' ') || 'Assistant'
+/** The same with its article, for a sentence: a Proof, an Exploration. `a`: 'A' where it begins the sentence. */
+export const aWorker = (mode: string, a = 'a') => a + ('AEIOU'.includes(workerName(mode)[0]) ? 'n ' : ' ') + workerName(mode)
 export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidden?: true }[] = ([
   { mode: 'prove', summary: 'Prove a statement, review the proof, and repair objections.' },
   { mode: 'check', summary: 'Find or verify a reference for a known result.' },

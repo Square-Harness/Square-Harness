@@ -1860,7 +1860,8 @@ def revert_block(root, chat_id, rev_id, block, expected):
     digest (`partial_sha`), for the PDF compiled after it (Hub._recompile_revision), and whether the file held only
     this revision's own versions (`partial_own`): Revert all then discards nobody's edits. Putting back the last block that
     differs reverts the whole revision, with the PDF before it. Returns (record, text, back): the file's text now, for
-    a LaTeX file to recompile, and the text before the revision with the range of its lines that were put back."""
+    a LaTeX file to recompile, and the text before the revision with the range of its lines that were put back
+    (None when the whole revision was reverted)."""
     record = load(root, chat_id, rev_id)
     if record.get('kind') != 'revise':
         raise ValueError('This version is not a revision')

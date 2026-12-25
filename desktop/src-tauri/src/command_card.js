@@ -22,8 +22,8 @@
   // The interface's status square (frontend Square.tsx and its rules in shell.css), drawn here because the page's
   // styles stop at a shadow root. A working square fills and turns on the page's shared cycle of 4.2 s.
   const BOX = { x:2.75, y:2.75, width:10.5, height:10.5, rx:1 }
-  function square(look) {
-    const svg = shape('svg', { width:14, height:14, viewBox:'0 0 16 16', 'aria-hidden':'true' }, 'sq sq-' + look)
+  function square(look, size = 14) {
+    const svg = shape('svg', { width:size, height:size, viewBox:'0 0 16 16', 'aria-hidden':'true' }, 'sq sq-' + look)
     if (look === 'running') {
       svg.style.setProperty('--sq-phase', -(Date.now() % 4200) + 'ms')
       const turn = shape('g', {}, 'sq-turn')
@@ -31,12 +31,26 @@
       svg.append(turn)
       return svg
     }
-    svg.append(shape('rect', BOX, look === 'complete' || look === 'full' ? 'sq-fill' : 'sq-box'))
+    svg.append(shape('rect', BOX, ['complete', 'full', 'read'].includes(look) ? 'sq-fill' : 'sq-box'))
     if (look === 'partial') svg.append(shape('rect', { x:2.75, y:8.5, width:10.5, height:4.75 }, 'sq-fill'))
     if (look === 'error') svg.append(shape('path', { d:'M8 5v3.6M8 10.6v.4' }, 'sq-mark'))
     if (look === 'spent') svg.append(shape('path', { d:'M5.2 8h5.6' }, 'sq-mark'))
     if (look === 'uncertain') svg.append(shape('path', { d:'M6.2 6.6a1.8 1.8 0 1 1 2.7 1.5c-.6.35-.9.6-.9 1.2M8 11v.3' }, 'sq-mark'))
     return svg
+  }
+  const plural = (count, word) => count + ' ' + word + (count === 1 ? '' : 's')
+  // The app refuses with a text, the change broker with an Error.
+  const told = error => error?.message || String(error)
+  // Times as the interface writes them (frontend format.ts and ChatView.tsx).
+  function duration(ms) {
+    const seconds = Math.round(ms / 1000), minutes = Math.floor(seconds / 60)
+    return seconds < 1 ? '<1 s' : seconds < 60 ? seconds + ' s' : minutes < 60 ? minutes + ' min ' + seconds % 60 + ' s'
+      : Math.floor(minutes / 60) + ' h ' + minutes % 60 + ' min'
+  }
+  function moment(ms) {
+    const at = new Date(ms), time = { hour:'2-digit', minute:'2-digit' }
+    return at.toDateString() === new Date().toDateString() ? at.toLocaleTimeString('en-GB', time)
+      : at.toLocaleString('en-GB', { day:'numeric', month:'short', ...time })
   }
   const controls = `
     * { box-sizing:border-box; }
@@ -58,9 +72,9 @@
     .sq-ready .sq-box { stroke-dasharray:1.2 2.2; }
     .sq-waiting { color:var(--ochre); }
     .sq-error, .sq-full { color:var(--red); }
-    .sq-spent { color:var(--text-3); }
+    .sq-spent, .sq-uncertain { color:var(--text-3); }
     .sq-empty { color:var(--text-2); }
-    .sq-uncertain { color:var(--text-3); }
+    .sq-read { color:color-mix(in srgb, var(--text-3) 55%, transparent); }
     .sq-uncertain .sq-box { stroke-dasharray:2.2 2; }
     .sq-pulse { fill:currentColor; animation:sq-pulse 4.2s ease-in-out var(--sq-phase, 0s) infinite; }
     .sq-turn { transform-box:view-box; transform-origin:8px 8px; animation:sq-turn 4.2s ease-in-out var(--sq-phase, 0s) infinite; }
@@ -68,159 +82,215 @@
     @keyframes sq-turn { 0%, 86% { transform:rotate(0deg); } 100% { transform:rotate(90deg); } }
     @media (prefers-reduced-motion: reduce) { .sq-pulse, .sq-turn { animation:none; } }
     [hidden] { display:none !important; }
-    .change { padding:0 2px; border:0; background:none; color:var(--ink); font:var(--small); font-weight:600;
-      text-decoration:underline; text-underline-offset:2px; }
-    .delta { display:inline-flex; gap:6px; font:var(--small); font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .spoken { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; user-select:none; }
+    /* An action written as a link. */
+    .quiet, .quiet:enabled:hover { padding:0; border:0; background:none; color:var(--ink); font:var(--small); font-weight:600;
+      text-decoration:underline; text-decoration-color:color-mix(in srgb, currentColor 45%, transparent); text-underline-offset:3px; }
+    .quiet:enabled:hover { text-decoration-color:currentColor; }
     .plus { color:var(--green-text); }
     .minus { color:var(--red); }
+    .error { color:var(--red); }
+    .controls { display:flex; flex-wrap:wrap; gap:7px; margin-left:auto; }
+    /* A box to tick is drawn here: some systems draw their own in white on a dark page. */
+    input[type=checkbox], [role=checkbox]::before { appearance:none; display:grid; place-content:center; flex:none; width:15px; height:15px;
+      margin:0; border:1px solid var(--line-strong); border-radius:4px; color:var(--on-ink); font:700 12px/1 var(--font-ui); cursor:pointer; }
+    [role=checkbox]::before { content:''; }
+    input:is(:checked, :indeterminate), [aria-checked=true]::before { border-color:var(--ink); background:var(--ink); }
+    input:checked::before, [aria-checked=true]::before { content:'✓'; }
+    input:indeterminate::before { content:''; width:7px; height:2px; background:currentColor; }
   `
-  // One line of work, a command or an edit: its square, what it is for, what it ran or changed, the outcome, the time.
+  // One line of work: its square, what it is for, what it ran or changed, how it ended or what can be done about it, its
+  // time or its size, and the mark that it opens. The interface draws saved readings, commands and edits on the same
+  // columns (WorkLine.css, .work-line). --inset puts the squares of a reply on one axis with those of its cards.
   const lineStyle = `
-    .line { display:grid; grid-template-columns:14px minmax(0, max-content) minmax(0, 1fr) auto auto; align-items:center;
-      column-gap:9px; width:100%; min-height:26px; padding:0; border:0; background:none; color:var(--text-2);
-      font:var(--small); text-align:left; cursor:pointer; list-style:none; }
+    .line { display:grid; grid-template-columns:14px minmax(0, max-content) minmax(0, 1fr) auto minmax(5ch, auto) 10px; align-items:center;
+      column-gap:10px; width:100%; min-height:27px; padding:0 var(--inset, 15px); border:0; border-radius:var(--r-control); background:none;
+      color:var(--text-2); font:var(--small); font-weight:400; text-align:left; cursor:pointer; list-style:none; }
+    .line::-webkit-details-marker { display:none; }
+    .line::after { content:'›'; grid-column:6; color:var(--text-3); font:17px/1 var(--font-ui); text-align:center; transition:transform .15s ease; }
+    [open] > .line::after, .line[aria-expanded=true]::after { transform:rotate(90deg); }
     .line:enabled:hover { color:var(--text-2); }
     .line .purpose { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; unicode-bidi:isolate; color:var(--text); }
-    .line:hover .purpose { text-decoration:underline; text-decoration-color:var(--line-strong); text-underline-offset:3px; }
+    .line:hover .purpose { color:var(--ink); }
     .line code { overflow:hidden; white-space:pre; text-overflow:ellipsis; color:var(--text-3); }
-    .line .state { white-space:nowrap; }
+    [open] > .line .purpose { white-space:pre-wrap; overflow-wrap:anywhere; }
+    /* A command given without a reason takes its place, as code. */
+    .line .purpose:empty { display:none; }
+    .line .purpose:empty + code { grid-column:2 / 4; color:var(--text); }
+    [open] > .line .purpose:not(:empty) + .shown-below { visibility:hidden; }
+    .line .mark { display:flex; }
+    .line .state { display:flex; align-items:center; gap:10px; white-space:nowrap; }
+    /* A long file name gives way, never what is said of it. */
+    .why .file { display:inline-block; max-width:min(24ch, 18cqi); overflow:hidden; text-overflow:ellipsis; unicode-bidi:isolate; vertical-align:bottom; }
+    .line .measure { display:flex; justify-content:flex-end; gap:6px; color:var(--text-3); white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .line .strip { display:flex; align-items:center; gap:4px; overflow:hidden; }
+    .line .at-work { color:var(--ink); }
+    .check { cursor:default; }
+    .check::after { content:none; }
+    @media (prefers-reduced-motion: reduce) { .line::after { transition:none; } }
+    /* What a line opens starts under its words. */
+    .details { margin:3px var(--inset, 15px) 12px calc(var(--inset, 15px) + 24px); }
+    .details, .stack { display:grid; grid-template-columns:minmax(0, 1fr); gap:8px; }
+    .stack { --inset:0px; }
+    .stack:empty { display:none; }
+    /* :where() leaves .error and .caution their own colour. */
+    :where(.details, .request-body) p { margin:0; color:var(--text-2); white-space:pre-wrap; }
+    .details p code { color:var(--text-2); }
+    /* The exact text of a command, of what it printed or of a change: always on plain paper. */
+    .sheet { min-width:0; border:1px solid var(--line); border-radius:var(--r-control); background:var(--paper); color:var(--text); overflow:hidden; }
+    .sheet pre { margin:0; padding:8px 12px; }
+    .sheet pre + pre { border-top:1px solid var(--line); }
+    /* A word of a shell script is never cut at its hyphens, and is drawn in the order of its characters. */
+    .script span { display:inline-block; max-width:100%; unicode-bidi:isolate-override; }
+    .details .script { max-height:34vh; overflow:auto; overscroll-behavior:contain; }
+    .printed { max-height:60vh; overflow:auto; overscroll-behavior:contain; color:var(--text-2); }
+    .more-lines, .more-lines:enabled:hover { display:block; width:100%; padding:4px 12px; border:0; border-radius:0; background:var(--code-bg);
+      color:var(--ink); font:var(--small); font-weight:600; text-align:left; }
+    @container chat (max-width:480px) {
+      .line, .details { --inset:0px; }
+      /* What a line says once it is open leaves its room to the words. A check of an edit does not open: it takes two rows. */
+      .line:not(.check) .why { display:none; }
+      .check .state { grid-area:2 / 2 / auto / -1; }
+    }
   `
-  // A command or an edit waiting for the user, drawn in place under the reply that asked for it (or above the composer when no
-  // reply shows it). Every rule is under .request, so that it looks the same in either shadow root.
+  // A command or an edit waiting for the user, in place under the reply that asked for it (or above the message box when no
+  // reply shows it). Its paper is opaque, so that its foot can stay in view over a long text.
   const askStyle = `
-    .request { margin:4px 0 10px; padding:12px 14px; border:1px solid color-mix(in srgb, var(--ochre) 35%, transparent);
-      border-radius:var(--r-card); background:var(--ochre-soft); color:var(--text); font:var(--small); overflow-wrap:anywhere; }
+    .request { --ask:linear-gradient(var(--ochre-soft), var(--ochre-soft)), var(--paper); margin:5px 0 12px; padding:11px 14px 0;
+      border:1px solid color-mix(in srgb, var(--ochre) 35%, transparent); border-radius:var(--r-card); background:var(--ask);
+      color:var(--text); font:var(--small); overflow-wrap:anywhere; scroll-margin:8px; }
     .request:focus { outline:none; }
     .request:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
-    .request .request-line { display:grid; grid-template-columns:14px minmax(0, 1fr) auto; align-items:center; column-gap:9px; }
-    .request .purpose { margin:0; overflow:visible; font:var(--writing); color:var(--text); white-space:pre-wrap; }
-    .request .state { color:var(--ochre); font-weight:700; white-space:nowrap; }
-    .request .request-body { display:grid; gap:8px; margin:6px 0 0 23px; }
-    .request .command { margin:0; padding:9px 12px; border:1px solid var(--line);
-      border-radius:var(--r-control); background:var(--paper); color:var(--text); }
-    .request p { margin:0; color:var(--text-2); white-space:pre-wrap; }
-    .request code { color:var(--text-2); }
-    .request footer { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; margin:2px 0 0; padding:0; border:0; }
-    .request .risk { flex:1 1 240px; color:var(--text-3); }
-    .request .controls { display:flex; gap:7px; margin-left:auto; }
+    .request-line { display:grid; grid-template-columns:14px minmax(0, 1fr) auto; column-gap:10px; }
+    .request-line .sq { margin-top:7px; }
+    .request-line .purpose { margin:0; font:var(--writing); color:var(--text); white-space:pre-wrap; }
+    .request-line .state { color:var(--ochre); font-weight:700; line-height:28px; white-space:nowrap; }
+    .request-body { display:grid; grid-template-columns:minmax(0, 1fr); gap:8px; margin:5px 0 0 24px; }
+    .request-body .quiet { margin-left:8px; }
+    .request-body p code { color:var(--text-2); overflow-wrap:anywhere; }
+    /* The answers of a long request stay in view, where they leave room for its text. */
+    @media (min-height:600px) { .tall .request-foot { position:sticky; bottom:0; z-index:1; } }
+    .request-foot { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px;
+      margin-top:11px; margin-inline:-14px; padding:9px 14px 11px 38px; border-radius:0 0 var(--r-card) var(--r-card); background:var(--ask);
+      border-top:1px solid color-mix(in srgb, var(--ochre) 22%, transparent); }
+    .request-foot .said { flex:1 1 240px; color:var(--text-2); }
+    :is(.request-foot, .actions) .error { flex:1 0 100%; }
+    :is(.request-foot, .actions) .error:empty { display:none; }
+    @container chat (max-width:480px) { .request-body { margin-left:0; } .request-foot { padding-left:14px; } }
   `
-  // Edits, waiting in the conversation or opened from it.
+  // A change to files, waiting or made: a list of files, and each text as a corrected manuscript, with the line numbers in
+  // the margin, old lines struck and new ones after them.
   const changeStyle = `
-    input[type=checkbox] { margin:0; accent-color:var(--ink); width:15px; height:15px; }
-    .edit-consent, .changes label { display:flex; align-items:center; gap:8px; font-weight:600; cursor:pointer; padding:6px 0; }
-    .caution, .request .caution { color:var(--ochre); }
-    .changes .file { margin-top:10px; border:1px solid var(--line); border-radius:var(--r-control); background:var(--paper); overflow:hidden; }
-    .file-title { display:flex; flex-wrap:wrap; gap:5px 10px; align-items:baseline; background:var(--paper-2); padding:6px 10px; }
-    .file-title .state { font:var(--label); color:var(--text-2); }
-    .file-title code { min-width:0; flex:1 1 150px; overflow-wrap:anywhere; }
-    .file .status { padding:4px 10px; color:var(--text-2); }
-    .file label { margin:0 10px; }
-    .changes pre { color:var(--text); white-space:pre; margin:0; padding:0; border-radius:0; overflow:auto; }
-    .changes pre span { display:block; min-width:max-content; padding:0 9px; }
-    .changes pre .plus { background:var(--green-soft); }
-    .changes pre .minus { background:var(--red-soft); }
-    .changes pre .context { color:var(--text-2); }
-    .changes .off pre { opacity:.58; }
-    .changes .line { margin-top:6px; }
-    .changes .turn { padding-top:10px; }
-    .changes .turn + .turn { border-top:1px solid var(--line); margin-top:12px; }
-    .turn-title { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; font:var(--label); }
-    .turn-title time { margin-left:auto; color:var(--text-3); font:var(--small); }
-    .changes .activity code { display:block; white-space:pre-wrap; overflow-wrap:anywhere; }
-    .changes .jump { display:flex; gap:10px; overflow:auto; padding:3px; }
-    .changes .jump button { flex:none; max-width:80%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .changes .snapshot { margin:9px 0; padding:8px 0; border-radius:var(--r-control); background:var(--code-bg); }
-    .changes .asked { white-space:pre-wrap; margin:9px 0; color:var(--text); }
-    .changes details summary { cursor:pointer; padding:6px 0; color:var(--ink); }
-    .changes .check-line { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; margin:5px 0; padding:6px 9px;
-      border-left:3px solid var(--ink); background:var(--ink-soft); border-radius:4px; }
-    .changes .check-line small { color:var(--text-3); overflow-wrap:anywhere; }
-    .changes .check-line.stale { border-color:var(--ochre); background:var(--paper-2); }
-    .changes .check-line .why { flex-basis:100%; }
-    .changes .check-line summary { color:var(--text-2); padding:0; }
-    .changes .check-line details { flex-basis:100%; }
-    .changes .diff-mark { color:inherit; font-weight:700; border-radius:2px;
-      background:color-mix(in srgb, currentColor 20%, transparent); }
-    .changes .snapshot-label { margin-top:10px; font:var(--label); color:var(--text-2); }
-    .changes .export { width:100%; min-height:100px; color:var(--text); font:13px/18px var(--font-mono);
-      border:1px solid var(--line); background:var(--code-bg); border-radius:var(--r-control); }
-    .awaiting .diff { max-height:min(56vh, 560px); overflow:auto; overscroll-behavior:contain; }
-    .awaiting .file:first-child { margin-top:0; }
-    .awaiting .why { color:var(--text-2); }
-    .awaiting .error { color:var(--red); }
+    .caution { color:var(--ochre); }
+    .file + .file { border-top:1px solid var(--line); }
+    .file-line { display:flex; align-items:center; gap:10px; min-height:34px; padding:5px 12px; cursor:pointer; list-style:none; }
+    .file-line::-webkit-details-marker { display:none; }
+    .file-line::after { content:'›'; flex:none; width:10px; color:var(--text-3); font:17px/1 var(--font-ui); text-align:center; }
+    .file[open] > .file-line::after { transform:rotate(90deg); }
+    .file-line code { flex:0 1 auto; min-width:0; color:var(--text); overflow-wrap:anywhere; }
+    .note { flex:1 1 auto; color:var(--text-2); }
+    .note.minus { color:var(--red); }
+    .file-line .size { flex:none; display:flex; gap:6px; margin-left:auto; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    /* A lone file has no line to fold: it is named in full above its text. */
+    .which { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 10px; }
+    .which .size { display:inline-flex; gap:6px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .file[open] > .file-line { border-bottom:1px solid var(--line); }
+    .place + .place { border-top:1px dashed var(--line-strong); }
+    .place > label { display:flex; align-items:center; gap:9px; padding:6px 12px 2px; color:var(--text); font-weight:600; cursor:pointer; }
+    .off .text { opacity:.5; }
+    .text { padding:5px 0; font:13px/19px var(--font-mono); font-variant-ligatures:none; tab-size:4; direction:ltr; }
+    .text > div { display:grid; grid-template-columns:calc(var(--digits) * 1ch + 20px) 20px minmax(0, 1fr); padding-right:12px; }
+    .text i { padding-right:8px; color:var(--text-3); font-style:normal; text-align:right; user-select:none; }
+    .text i + i { padding:0; text-align:center; }
+    .text span { white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:isolate-override; }
+    .text .gone { background:var(--red-soft); box-shadow:inset 2px 0 0 var(--red); }
+    .text .come { background:var(--green-soft); box-shadow:inset 2px 0 0 var(--green); }
+    .text .corrected { box-shadow:inset 2px 0 0 var(--ink); }
+    .text .gone i { color:var(--red); }
+    .text .come i { color:var(--green-text); }
+    .text .corrected i { color:var(--ink); }
+    .text .gone del { text-decoration:line-through; text-decoration-color:color-mix(in srgb, var(--red) 60%, transparent); }
+    .text .corrected del { border-radius:2px; background:color-mix(in srgb, var(--red) 13%, transparent); text-decoration:line-through 1.5px var(--red); }
+    .text .come ins { text-decoration:none; }
+    .text .corrected ins { border-radius:2px; background:color-mix(in srgb, var(--green) 14%, transparent); text-decoration:none;
+      box-shadow:inset 0 -2px 0 color-mix(in srgb, var(--green) 75%, transparent); }
+    .text .corrected del + ins { margin-left:3px; }
+    .text .far, .text .far:enabled:hover { padding:0 7px; border:0; border-radius:4px; background:var(--ink-soft); color:var(--ink); font:inherit; }
+    .text small { grid-column:3; color:var(--text-3); font:var(--label); }
+    .text .gap { margin:5px 12px; border-top:1px dashed var(--line-strong); }
+    .nothing { padding:7px 12px; }
+    /* The undo of an edit has its own buttons. */
+    [data-view=undo] > .line .undo { display:none; }
+    .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+    .actions:not(:has(button, .error:not(:empty))) { display:none; }
+    /* The question under a long edit stays in view, like that of a long request, and so does why it was refused. */
+    @media (min-height:600px) { .tall .actions:has(.approve, .error:not(:empty)) { position:sticky; bottom:0; z-index:1; margin-block:-10px -8px; padding-block:16px 8px;
+      background:linear-gradient(transparent, var(--paper) 12px); } }
+    .actions .said { flex:1 1 240px; }
+    .exact > summary { display:flex; align-items:center; gap:7px; padding:3px 0; color:var(--ink); cursor:pointer; list-style:none; }
+    .exact > summary::-webkit-details-marker { display:none; }
+    .exact > summary::after { content:'›'; width:10px; color:var(--text-3); font:17px/1 var(--font-ui); text-align:center; }
+    .exact[open] > summary::after { transform:rotate(90deg); }
+    .exact > div { display:grid; gap:3px; padding:2px 0 4px 14px; }
+    .heading { margin-top:4px; color:var(--text-2); font:var(--label); font-weight:650; }
+    .export { width:100%; min-height:110px; padding:8px 12px; color:var(--text); font:13px/18px var(--font-mono);
+      border:1px solid var(--line); background:var(--paper); border-radius:var(--r-control); }
   `
   const styles = controls + lineStyle + askStyle + changeStyle + `
     :host { display:block; flex:none; min-height:0; max-height:46vh; margin:0 auto; overflow:auto;
       width:min(var(--measure), 100% - 48px); overscroll-behavior:contain;
       font:var(--small); color:var(--text); overflow-wrap:anywhere; }
-    article { background:var(--sheet); border:1px solid var(--line); border-radius:var(--r-card);
-      padding:12px 14px; margin-top:6px; box-shadow:var(--shadow-sm); }
-    header, footer, .controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
-    header { color:var(--text-2); font:var(--label); }
-    strong { display:flex; align-items:center; gap:8px; font:var(--ui); font-weight:650; color:var(--text); }
-    strong::before { content:'>_'; font:700 13px/22px ui-monospace, monospace; color:var(--ink);
-      width:26px; border-radius:5px; background:var(--ink-soft); text-align:center; }
-    header span { margin-left:auto; }
-    p { margin:6px 0; white-space:pre-wrap; }
-    code { flex:1 1 160px; min-width:0; }
-    footer { border-top:1px solid var(--line); margin-top:10px; padding-top:10px; }
-    .controls { margin-left:auto; gap:7px; }
-    .error { color:var(--red); }
-    .why { flex:1 1 270px; color:var(--text-2); }
-    :host([configuring]) { max-height:min(65vh, max(46vh, 100vh - 260px)); }
-    @media (max-height:640px) {
-      :host([configuring]), :host([reviewing]) { max-height:65vh; }
-      .picker, .request { margin-top:4px; padding-block:6px; }
-      .picker footer { margin-top:6px; padding-top:6px; }
-      .picker p, .picker .modes { margin-block:4px; }
-    }
-    .picker header code { flex:1 1 auto; text-align:right; }
-    .picker.changes strong::before { content:'±'; }
-    .picker.changes header { gap:8px; }
-    /* A panel taller than its place scrolls: its buttons stay in view. */
-    .picker footer { position:sticky; bottom:0; background:var(--sheet); }
-    .picker.changes footer { padding-bottom:8px; }
-    /* A request no reply shows stays above the composer, its decision always in view. */
-    .reviews .awaiting .diff { max-height:min(24vh, 260px); }
-    .reviews .awaiting footer { position:sticky; bottom:0; background:var(--ochre-soft); }
-    .link strong::before { content:none; }
-    .link .path { display:block; font-size:14px; padding:9px 10px; margin:9px 0 6px;
-      border-radius:var(--r-control); background:var(--code-bg); }
-    .link .why { font:var(--label); }
-    .link .change { padding-left:0; }
-    .link summary { cursor:pointer; font:var(--small); color:var(--text-2); }
+    :host([configuring]) { max-height:min(70vh, max(46vh, 100vh - 230px)); }
+    @media (max-height:640px) { :host([configuring]), :host([reviewing]) { max-height:70vh; } }
+    article { margin-top:6px; background:var(--sheet); border:1px solid var(--line); border-radius:var(--r-card); box-shadow:var(--shadow-sm); }
+    p { margin:0; }
+    code { min-width:0; }
+    .why { color:var(--text-2); }
+    .notice { padding:4px 15px; }
+    /* A panel above the message box: a head with the one way out, a body, and a foot that holds the button and every sentence
+       that button commits to. The panel scrolls when its place is short; the head and the foot stay. In the smallest window
+       the foot covers half of it: what takes the keyboard comes above. */
+    :host([configuring]) { scroll-padding:46px 0 50%; }
+    .picker { --inset:0px; display:flex; flex-direction:column; }
+    .picker > header { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:12px; min-height:46px; padding:7px 8px 7px 14px;
+      border-bottom:1px solid var(--line); border-radius:var(--r-card) var(--r-card) 0 0; background:var(--sheet); }
+    .picker h2 { flex:none; margin:0; font:var(--ui); font-weight:650; color:var(--text); }
+    .picker > header .note { flex:1; min-width:0; overflow:hidden; color:var(--text-2); text-align:right; text-overflow:ellipsis; white-space:nowrap; }
+    .close, .close:enabled:hover { flex:none; width:32px; height:32px; padding:0; border-color:transparent; background:none; color:var(--text-2); font:20px/1 var(--font-ui); }
+    .close:enabled:hover { background:var(--hover); color:var(--text); }
+    .body { display:grid; gap:10px; padding:12px 14px; }
+    .picker > footer:not(:has(button)) { display:none; }
+    .picker > footer { position:sticky; bottom:0; display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:9px 14px;
+      border-top:1px solid var(--line); border-radius:0 0 var(--r-card) var(--r-card); background:var(--sheet); }
+    .picker > footer .said { flex:1 1 280px; color:var(--text); }
+    .path { font:13px/18px var(--font-mono); color:var(--text-2); }
     /* Keep a permission change away from a pending Run once button. */
-    .reviews:not(:empty) + div .controls { order:-1; margin-left:0; }
-    .columns { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; margin:10px 0; }
-    .columns button { display:flex; flex-direction:column; align-items:stretch; gap:2px; padding:10px 12px 12px;
-      background:transparent; color:var(--text-2); font:var(--small); text-align:left; }
-    .columns button:enabled:hover { color:var(--text-2); }
+    .reviews:not(:empty) + div .picker > footer .controls { order:-1; margin-left:0; }
+    .columns { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; }
+    .columns button { display:flex; flex-direction:column; align-items:stretch; gap:3px; padding:10px 12px 12px;
+      background:transparent; color:var(--text); font:var(--small); text-align:left; }
+    .columns button:enabled:hover { color:var(--text); }
     .columns button[aria-disabled=true] { opacity:.55; cursor:default; border-color:var(--line); }
-    .columns b { display:flex; align-items:center; gap:8px; margin-bottom:4px; font:var(--ui); font-weight:650; color:var(--text); }
+    .columns b { display:flex; align-items:center; gap:8px; margin-bottom:3px; font:var(--ui); font-weight:650; }
     .columns .full b { color:var(--red); }
-    .columns .reach { display:flex; flex-direction:column; gap:2px; }
+    .reach { display:grid; gap:2px; }
+    .reach .heading { margin:0; }
+    .reach span + .heading { margin-top:6px; }
     .columns button[aria-pressed=true] { border-color:var(--ink); background:var(--ink-soft); box-shadow:inset 0 0 0 1px var(--ink); }
     .columns button.full[aria-pressed=true] { border-color:var(--red); background:var(--red-soft); box-shadow:inset 0 0 0 1px var(--red); }
-    .columns .heading { margin-top:6px; font:var(--label); font-weight:650; color:var(--text-3); }
-    .columns ul { margin:0; padding-left:16px; }
-    .columns p { margin:0; }
-    .consent { margin:0 0 8px; }
-    .consent p { margin:0 0 0 23px; }
-    .scope { margin:0; font:var(--ui); color:var(--text); }
-    .share { margin:4px 0 0; color:var(--text-2); }
-    .modes { display:flex; background:var(--paper-2); border-radius:var(--r-control); padding:3px; margin:9px 0; }
-    .modes button { flex:1; padding:4px; background:transparent; color:var(--text-2); border:0; }
+    .exact ul { margin:0; padding-left:18px; }
+    .consent label { display:flex; align-items:center; gap:9px; font-weight:600; cursor:pointer; }
+    .consent p { margin-left:24px; color:var(--text-2); }
+    .modes { display:flex; flex-wrap:wrap; background:var(--paper-2); border-radius:var(--r-control); padding:3px; }
+    .modes button { flex:1; min-height:30px; padding:4px; background:transparent; color:var(--text-2); border:0; }
+    .modes button[aria-pressed=false]:hover { color:var(--text); background:var(--hover); }
     .modes [aria-pressed=true] { color:var(--ink); background:var(--sheet); box-shadow:var(--shadow-sm); }
-    .code .modes { flex-wrap:wrap; }
-    .code .summary { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:8px 0; }
-    .code .summary p { margin:0; flex:1 1 200px; }
-    .code .summary small { font:var(--label); color:var(--ink); }
-    .code .modes button { min-height:30px; }
-    .code .modes button[aria-pressed=false]:hover { color:var(--text); background:var(--hover); }
-    .picker.link .location { font:var(--small); color:var(--text-2); overflow:hidden; text-overflow:ellipsis;
-      white-space:nowrap; min-width:0; max-width:42%; }
-    .picker.link .location + .change { margin-left:auto; }
-    .code label { display:flex; align-items:center; gap:7px; cursor:pointer; padding:4px 0; }
+    .code label { display:flex; align-items:center; gap:8px; cursor:pointer; }
+    .folder-actions { display:flex; flex-wrap:wrap; gap:7px; }
+    .folder-actions button { font-weight:500; }
+    .body > .row { --inset:0px; }
+    .reminder { display:flex; align-items:center; gap:10px 14px; padding:9px 14px; }
+    .reminder p { flex:1; }
     .scope-tools, .path-list, .path-nav, .entry { display:flex; gap:6px; align-items:center; }
     .scope-tools { justify-content:space-between; flex-wrap:wrap; }
     .scope-tools button, .path-list button, .path-nav button, .entry button {
@@ -229,9 +299,8 @@
     .scope-tools button { color:var(--ink); font-weight:600; }
     .scope-tools button:hover, .entry button:hover, .path-nav button:hover { background:var(--hover); }
     .scope-tools .browse { background:var(--ink-soft); }
-    .browse::after, .nest::after { content:''; margin:0 3px 0 auto; width:6px; height:6px; flex:none;
-      border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
-    .browse[aria-expanded=true]::after { transform:rotate(45deg); }
+    .browse::after, .nest::after { content:'›'; margin-left:auto; color:var(--text-3); font:17px/1 var(--font-ui); }
+    .browse[aria-expanded=true]::after { transform:rotate(90deg); }
     .dir::before { content:''; flex:none; width:16px; height:14px; background:var(--ink);
       clip-path:polygon(0 7%,38% 7%,51% 24%,100% 24%,100% 96%,0 96%,0 7%,10% 18%,10% 84%,90% 84%,90% 35%,46% 35%,34% 18%,10% 18%); }
     .path-list { flex-wrap:wrap; max-height:12vh; overflow:auto; }
@@ -250,44 +319,34 @@
     .entry:has([aria-checked=true]) { background:var(--ink-soft); }
     .entry button { min-height:31px; }
     .entry button:last-child { flex:1; }
-    .entry button[role=checkbox]::before { content:''; width:14px; height:14px; flex:none;
-      border:1px solid var(--line-strong); border-radius:4px; }
-    .entry button[aria-checked=true]::before { content:'✓'; background:var(--ink); color:var(--on-ink);
-      border-color:var(--ink); font:700 12px/14px var(--font-ui); text-align:center; }
     .entry small { font:var(--label); color:var(--text-2); }
     .entry button[role=checkbox] small { margin-left:auto; }
     .code [aria-disabled=true] { opacity:.5; cursor:default; }
-    .picker.code [hidden] { display:none; }
-    @container chat (max-width:640px) {
-      :host { width:calc(100% - 24px); }
-      article { padding:10px; }
-      footer { gap:8px; }
-      .columns { grid-template-columns:minmax(0, 1fr); }
-    }
+    @container chat (max-width:620px) { :host { width:calc(100% - 24px); } }
+    @container chat (max-width:540px) { .columns { grid-template-columns:minmax(0, 1fr); } }
   `
   const modeStyle = controls + `
     :host { display:inline-flex; flex:none; flex-wrap:wrap; align-items:center; gap:4px; }
     button { display:flex; align-items:center; gap:6px; height:32px; padding:0 8px; font-weight:400;
       background:transparent; color:var(--text-2); border-color:transparent; }
     button:enabled:hover { background:var(--hover); border-color:transparent; }
-    button[aria-expanded=true] { color:var(--ink); background:var(--ink-soft); }
-    .code::before, .link-code::before { content:'‹›'; font:600 16px/1 var(--font-mono); }
-    .view-changes::before { content:'±'; color:var(--ink); font:600 16px/1 var(--font-mono); }
-    .code.selected { color:var(--ink); background:var(--ink-soft); border-radius:var(--r-control) 0 0 var(--r-control); }
-    .reset { margin-left:-4px; background:var(--ink-soft); color:var(--ink); border-radius:0 var(--r-control) var(--r-control) 0; padding:0 6px; font-size:17px; }
+    button[aria-expanded=true]:not(.full) { color:var(--ink); background:var(--ink-soft); }
+    .glyph { color:var(--ink); font:600 14px/1 var(--font-mono); }
+    .code, .code:enabled:hover { max-width:260px; padding-right:6px; color:var(--ink); background:var(--ink-soft); border-radius:var(--r-control) 0 0 var(--r-control); }
+    .code span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .reset, .reset:enabled:hover { margin-left:-4px; padding:0 8px; background:var(--ink-soft); color:var(--ink); border-radius:0 var(--r-control) var(--r-control) 0; font-size:17px; }
     .mode { padding:0 10px; border-color:var(--line); background:var(--sheet); color:var(--text); }
     .mode:enabled:hover { border-color:var(--line-strong); background:var(--sheet); }
-    .glyph { font:600 13px/1 var(--font-mono); color:var(--text-2); }
-    .mode[aria-expanded=true], .auto, .auto:enabled:hover { color:var(--ink); background:var(--ink-soft); }
-    .auto .glyph { color:var(--ink); }
+    .mode .glyph { color:var(--text-2); font-size:13px; }
+    .mode[aria-expanded=true]:not(.full), .auto, .auto:enabled:hover { color:var(--ink); background:var(--ink-soft); }
+    .auto .glyph { color:inherit; }
     .full, .full:enabled:hover { color:var(--red); background:var(--red-soft); border-color:color-mix(in srgb, var(--red) 40%, transparent); }
-    .full .glyph { color:var(--red); }
+    .full .glyph { color:inherit; }
     .short { display:none; }
-    .wait { min-width:26px; height:26px; padding:0 8px; justify-content:center; border-radius:999px;
+    .wait, .wait:enabled:hover { min-width:26px; height:26px; padding:0 10px; justify-content:center; border-radius:999px;
       background:var(--ochre-soft); color:var(--ochre); font:var(--small); font-weight:700; }
-    .wait:enabled:hover { color:var(--ochre); background:var(--ochre-soft); box-shadow:inset 0 0 0 1px var(--ochre); }
+    .wait:enabled:hover { box-shadow:inset 0 0 0 1px var(--ochre); }
     @container chat (max-width:720px) { .long { display:none; } .short { display:inline; } }
-    @container chat (max-width:580px) { .code::before, .link-code::before, .view-changes::before { content:none; } }
     @media (max-width:760px) { button { height:44px; } .wait { height:44px; border-radius:var(--r-control); } }
   `
   const folderStyle = controls + `
@@ -306,50 +365,70 @@
     button[aria-expanded=true] { background:var(--hover); color:var(--ink); }
     .missing { color:var(--ochre); }
     @media (max-width:760px) { button { height:44px; } .manage { width:32px; } }
-    @container chat (max-width:580px) {
-      button { padding:0 5px; }
-      .linked .reveal::before { content:none; }
-      .workspace span { display:none; }
-    }
+    @container chat (max-width:580px) { button { padding:0 5px; } .linked .name::before { content:none; } }
   `
   const traceStyle = controls + lineStyle + askStyle + changeStyle + `
-    :host { display:block; min-width:0; color:var(--text-2); font:var(--small); overflow-wrap:anywhere; }
+    :host { display:block; min-width:0; color:var(--text); font:var(--small); overflow-wrap:anywhere; }
     :host([hidden]), :host([folded]), .row[folded] { display:none; }
-    :host([collapsed]) ::slotted(.thinking) { display:none; }
-    .row { display:flex; align-items:flex-start; gap:9px; }
-    details { flex:1; min-width:0; }
-    summary::-webkit-details-marker { display:none; }
-    .mark { display:flex; }
-    .running .state { color:var(--ink); }
-    .pending .state, .warning { color:var(--ochre); }
-    .failed .state, .blocked .state { color:var(--red); }
-    .time { min-width:4ch; color:var(--text-3); text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
-    .stop, .open { flex:none; margin-top:1px; background:transparent; font:var(--small); padding:1px 8px; }
-    .stop { color:var(--red); }
-    .details { display:grid; gap:6px; margin:4px 0 10px 23px; }
-    .details pre { margin:0; padding:8px 11px; border-radius:var(--r-control); background:var(--code-bg); color:var(--text); }
-    .meta { margin:0; color:var(--text-2); }
-    .meta code { color:var(--text-2); }
-    .output { max-height:24vh; overflow:auto; overscroll-behavior:contain; }
-    /* Commands that ended, folded under their count. */
-    .history .state { color:var(--red); }
-    .history::after { content:'›'; color:var(--text-3); font:600 16px/1 var(--font-mono); }
-    .history[aria-expanded=true]::after { transform:rotate(90deg); }
+    .row { scroll-margin-top:12px; }
+    :host([collapsed]) ::slotted(:is([folded], .thinking:not(.thinking-live, [open]))) { display:none !important; }
+    /* The lines of an opened count stand under its words. */
+    :host([opened]) ::slotted(*), .row[within] { margin-inline-start:24px !important; }
+    /* The last lines a failed check printed, without opening it. */
+    .tail { margin:1px var(--inset, 15px) 8px calc(var(--inset, 15px) + 24px); padding-left:10px; border-left:2px solid color-mix(in srgb, var(--red) 45%, transparent); color:var(--text-2); }
+  `
+  // The edits listed in the notebook, in the rows of its Contents (WorkPanel.css, .contents-row).
+  const listStyle = controls + `
+    :host { display:block; }
+    :host([hidden]) { display:none; }
+    button, button:enabled:hover { display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:6px 4px 6px 0; border:0;
+      border-bottom:1px solid var(--line); border-radius:0; background:none; color:var(--text); font:var(--ui); text-align:left; }
+    button:enabled:hover { background:var(--hover); }
+    button::after { content:'›'; flex:none; width:10px; color:var(--text-3); font:17px/1 var(--font-ui); text-align:center; }
+    .mark { flex:none; display:flex; justify-content:center; width:28px; }
+    .edit { flex:1; min-width:0; display:flex; flex-direction:column; overflow-wrap:anywhere; }
+    .purpose { font-weight:600; unicode-bidi:isolate; }
+    .files { font:var(--small); color:var(--text-2); unicode-bidi:isolate; }
+    .now:empty { display:none; }
+    .now { flex:none; display:flex; gap:6px; font:var(--small); color:var(--text-2); font-variant-numeric:tabular-nums; white-space:nowrap; }
   `
   const labels = { pending:'Waiting for you', running:'Running', finished:'Finished', cancelled:'Stopped',
     denied:'Denied', failed:'Failed', blocked:'Blocked', unknown:'Unknown' }
-  const look = job => job.status === 'pending' ? (job.automatic ? 'ready' : 'waiting')
-    : job.status === 'running' ? 'running' : job.status === 'finished' ? 'complete' : job.status === 'unknown' ? 'uncertain'
-    : job.status === 'failed' || job.status === 'blocked' ? 'error' : 'spent'
-
-  function checkLabel(job) {
-    const state = job.evidence?.state
-    if (job.status === 'running') return job.stop_requested ? 'Stopping…'
-      : job.started_at_ms == null ? 'Preparing check' : 'Checking'
-    if (job.status === 'pending') return labels.pending
-    const outcome = job.exit_code == null ? labels[job.status] || 'Unknown' : 'Exit ' + job.exit_code
-    const scope = {earlier_version:'Earlier version', partial:'Partial coverage', not_run:'Not run'}
-    return outcome + ' · ' + (scope[state] || 'Coverage unknown')
+  // How a command stands: its square, its word and what else is worth a glance (remark). One that simply ran says only its time.
+  // A check whose files changed since keeps its result in grey: it speaks of an earlier version.
+  function standing(job) {
+    const { status, check, evidence } = job
+    if (status === 'pending') return job.automatic ? { look:'ready', word:'Starting' } : { look:'waiting', word:labels.pending }
+    if (status === 'running') return { look:'running', word:job.stop_requested ? 'Stopping…' : labels.running }
+    const word = status === 'finished' ? check ? 'Passed' : '' : status === 'cancelled' && job.started_at_ms == null ? 'Not run' : labels[status]
+    if (check && evidence?.state === 'earlier_version') {
+      const changed = (evidence.inputs || []).filter(input => input.state === 'changed')
+      return { look:'empty', word, ...changed.length === 1 ? { file:folderName(changed[0].path), note:'changed since' } : { note:(changed.length || 'other') + ' files changed since' } }
+    }
+    const look = status === 'finished' ? 'complete' : status === 'unknown' ? 'uncertain' : status === 'failed' || status === 'blocked' ? 'error' : 'spent'
+    return { look, word, note:job.tracked_changes?.length ? plural(job.tracked_changes.length, 'file') + ' changed' : '' }
+  }
+  function remark(element, { file, note = '' }) {
+    if (element.textContent !== (file ? file + ' ' : '') + note) element.replaceChildren(...(file ? [node('span', file, 'file'), ' '] : []), note)
+    element.hidden = !note
+  }
+  // What a check says about the files as they are now, in the words of its evidence and never more.
+  function coverage({ evidence, status }) {
+    if (status === 'running' || status === 'pending' || !evidence || evidence.state === 'not_run') return ''
+    const of = state => (evidence.inputs || []).filter(input => input.state === state).map(input => input.path)
+    const changed = of('changed'), same = of('observed'), unknown = of('unknown')
+    const have = list => list.length === 1 ? ' has' : ' have'
+    return [
+      changed.length ? changed.join(', ') + have(changed) + ' changed since this check, so it speaks of an earlier version.'
+        : evidence.state === 'earlier_version' ? 'Other files changed since this check, so it speaks of an earlier version.' : '',
+      same.length ? same.join(', ') + have(same) + ' not changed since. What else it depends on is not followed.' : '',
+      unknown.length ? 'Could not tell whether ' + unknown.join(', ') + have(unknown) + ' changed since.' : '',
+    ].filter(Boolean).join(' ') || 'Square follows no file for this check.'
+  }
+  // A program's output as a terminal leaves it: a line that rewrote itself in its last state, without colour codes.
+  function printed(text) {
+    return text.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, '').split('\n')
+      .map(line => line.split('\r').reduce((shown, part) => part + shown.slice(part.length), '')).join('\n')
   }
 
   // One subscription per chat. Live turns and saved receipts are just placement
@@ -371,80 +450,247 @@
     return b
   }
 
-  // Requests and Stop buttons also sit in the conversation's trace rows, outside this panel.
+  // Requests and lines also sit in the conversation, outside this panel. A button can be held by its own view as well,
+  // while what it would confirm is not settled.
+  const held = new WeakSet()
+  function hold(s, b, on) {
+    if (on) held.add(b)
+    else held.delete(b)
+    b.disabled = on || !!s.stale
+  }
   function setStale(s, stale) {
     s.stale = stale
-    for (const b of [s.toggle, s.viewChanges, s.code, s.reset, s.folder, s.reveal]) if (b) b.disabled = stale
-    for (const root of [s.panel, ...[...s.cards.values()].map(card => card.box), ...[...s.rows.values()].map(entry => entry.row)]) {
-      for (const b of root.querySelectorAll('button:not(.changes button)')) b.disabled = stale
-    }
+    const placed = [...s.cards.values(), ...s.decisions.values(), ...s.rows.values(), ...s.edits.values(), ...s.wholes.values()]
+    const buttons = [s.panel, ...placed.map(entry => entry.element)].flatMap(root => [...root.querySelectorAll('button')])
+    for (const b of [s.toggle, s.code, s.reset, s.folder, s.reveal, ...buttons]) if (b) b.disabled = stale || held.has(b)
   }
 
-  async function send(s, action, args) {
+  // An error is told where the button is: `said`, or the top of the panel.
+  async function send(s, action, args, said = s.error) {
     s.busy = true
     setStale(s, true)
-    s.error.textContent = ''
+    said.textContent = ''
     s.revision++
     try {
       await invoke(action, args)
       if (active(s) && (action === 'command_mode' || action === 'command_link')) closePicker(s)
     } catch (error) {
-      s.error.textContent = String(error)
+      said.textContent = told(error)
     } finally {
       s.busy = false
       refresh(s)
     }
   }
 
-  function approval(s, job) {
-    const { id, workdir, model, background, reason, command, policy_reason } = job
-    const box = node('div', null, 'request')
-    box.tabIndex = -1
-    box.setAttribute('role', 'group')
-    box.setAttribute('aria-label', 'Command waiting for your approval')
-    const head = node('div', null, 'request-line'), state = node('span', labels.pending, 'state')
+  // The cells of a line of work, in the order of its columns.
+  function cells(line) {
+    const [mark, purpose, text, state, measure] = [node('span', null, 'mark'), node('span', null, 'purpose'), node('code'),
+      node('span', null, 'state'), node('span', null, 'measure')]
+    line.append(mark, purpose, text, state, measure)
+    return { mark, purpose, text, state, measure }
+  }
+  const set = (el, text) => { if (el.textContent !== text) el.textContent = text }
+  function mark(el, look) {
+    if (el.dataset.look === look) return
+    el.dataset.look = look
+    el.replaceChildren(square(look))
+  }
+
+  const watchHeight = (element, body) => new ResizeObserver(() => element.classList.toggle('tall', element.offsetHeight > innerHeight / 2)).observe(body)
+  // The page keeps what the user opens or closes where they clicked it, or where this card `brought` it (readingPlace.ts).
+  const toggled = (element, open = true, brought = false) => element.getRootNode().host.dispatchEvent(new CustomEvent('toggle', {detail:{open, brought}}))
+
+  // What waits for the user, in place under its reply: what it is for, what it would do, then the answers.
+  function request(kind, purpose) {
+    const element = node('div', null, 'request'), line = node('div', null, 'request-line'), state = node('span', labels.pending, 'state')
+    const body = node('div', null, 'request-body'), foot = node('div', null, 'request-foot')
+    const said = node('div', null, 'said'), error = node('p', null, 'error'), actions = node('div', null, 'controls')
+    element.tabIndex = -1
+    element.setAttribute('role', 'group')
+    element.setAttribute('aria-label', kind + ' waiting for your approval')
     state.setAttribute('role', 'status')
-    head.append(square('waiting'), node('p', reason, 'purpose'), state)
-    const lines = command.split(/\r\n?|\n/).length
-    const where = node('p')
-    where.append('Runs in ', node('code', workdir),
-      button(s, 'Change folder…', 'change', () => send(s, 'command_folder', { id })))
-    const body = node('div', null, 'request-body')
-    body.append(node('pre', command, 'command'), where)
-    if (policy_reason) body.append(node('p', policy_reason))
-    body.append(node('p', ['Proposed by ' + model, background ? 'In the background' : '', lines > 1 ? lines + ' lines' : ''].filter(Boolean).join(' · ')))
-    const footer = node('footer'), actions = node('div', null, 'controls')
-    const decide = approve => send(s, 'command_decide', { id, workdir, command, approve })
+    error.setAttribute('role', 'alert')
+    line.append(square('waiting'), node('p', purpose, 'purpose'), state)
+    foot.append(error, said, actions)
+    element.append(line, body, foot)
+    watchHeight(element, body)
+    return { element, body, said, error, actions }
+  }
+  // The exact text of a command. A line breaks between its words, never at a hyphen inside one.
+  function script(pre, command) {
+    pre.replaceChildren(...command.split(/(\s+)/).filter(Boolean).map(part => part.trim() ? node('span', part) : part))
+    return pre
+  }
+  function approval(s, job) {
+    // `network` is there when the command runs without it.
+    const { id, workdir, background, reason, command, policy_reason, ask_first, network } = job
+    const { element, body, said, error, actions } = request('Command', reason)
+    const sheet = node('div', null, 'sheet'), where = node('p')
+    sheet.append(script(node('pre', null, 'script'), command))
+    where.append('In ', node('code', workdir), button(s, 'Change folder…', 'quiet', () => send(s, 'command_folder', { id }, error)))
+    body.append(sheet, where)
+    // That Ask first asks for everything needs no line. Any other reason to ask does.
+    if (policy_reason && !(ask_first && s.data.mode === 'ask')) body.append(node('p', policy_reason))
+    if (background) body.append(node('p', 'It keeps running in the background.'))
+    said.append('It runs as you: it can change or delete your files and use ' + (network ? 'your keys, without the network' : 'the network and your keys') + '. Square cannot undo it. The model reads what it prints.')
+    const decide = approve => {
+      s.decided = id
+      send(s, 'command_decide', { id, workdir, command, approve }, error)
+    }
     actions.append(button(s, 'Deny', '', () => decide(false)), button(s, 'Run once', 'approve', () => decide(true)))
-    footer.append(node('span', 'Runs with your permissions, including files, network, SSH agent and keyring access. Square cannot undo it. The model receives the output.', 'risk'), actions)
-    body.append(footer)
-    box.append(head, body)
-    return box
+    return element
   }
 
-  const modes = { ask:'Ask first', auto:'Auto', full:'Full access' }
-  // What each mode lets run on its own and what it still brings to the user, in the picker's columns.
-  const reach = {
-    ask: [['Nothing.'], ['Every command, and every edit in a linked folder.']],
-    auto: [['Reading the files of the folder, hidden ones included, and the visible files of your home folder. Files with common credential names are skipped; others can still contain secrets.',
-      'Running your Python tests on a temporary copy, without network.', 'Cloning public repositories from links you send.', 'GitHub queries with your current CLI account.'],
-    ['Every other command.', 'Edits in a linked folder, unless you allow them below.']],
-    full: [['Any command, including changing or deleting files and using the network, SSH agent and keyring.', 'Edits in a linked folder.'],
-      ['Commands of a reply that was paused and resumed, and commands your message rules out, such as using the network.',
-        'A file you want only under a condition Square cannot check.',
-        'Commands that follow a worker, commands of a message or a folder that limits the files or sources to use, and requests Square could not fully check.']],
+  // Ask first opens a linked folder only once the user agrees, for one message or for the conversation.
+  function readRequest(s, id, turn) {
+    const { workspace, provider, epoch } = s.data
+    const { element, body, said, error, actions } = request('Reading', 'Let Square read this folder?')
+    body.append(node('code', workspace, 'path'))
+    said.append(recipientLabel(provider) + ' receives the files that Square opens for your request, without common credential files. You still review each edit and command.')
+    const decide = (allow, remember) => {
+      s.decided = id
+      send(s, 'command_read', { epoch, turn, allow, remember }, error)
+    }
+    actions.append(button(s, 'Deny', '', () => decide(false, false)), button(s, 'This message', '', () => decide(true, false)),
+      button(s, 'This conversation', 'approve', () => decide(true, true)))
+    return element
   }
-  const gauges = { ask:'empty', auto:'partial', full:'full' }
-  const recipientLabel = value => value === 'openrouter' ? 'OpenRouter' : value === 'mistral'
-    ? 'Mistral' : value || 'Your model provider'
 
+  // A panel above the message box, for the chip that opened it: its title, one way out, a body, and a foot only when
+  // something is to be confirmed. What the button commits to is said beside it.
+  function panel(s, title, note) {
+    const box = node('article', null, 'picker'), header = node('header'), body = node('div', null, 'body')
+    const foot = node('footer'), said = node('p', null, 'said'), actions = node('div', null, 'controls')
+    const close = button(s, '×', 'close', () => closePicker(s))
+    close.setAttribute('aria-label', 'Close')
+    header.append(node('h2', title), node('span', note, 'note'), close)
+    foot.append(said, actions)
+    box.append(header, body, foot)
+    return { box, body, said, actions, close }
+  }
+  function openPicker(s, box, opener, focus) {
+    s.opener?.setAttribute('aria-expanded', 'false')
+    s.opener = opener
+    s.undecided = ''
+    listen(box, 'keydown', e => {
+      if (e.key === 'Escape' && !s.busy && !s.stale) closePicker(s)
+    })
+    s.pending.hidden = true
+    s.host.setAttribute('configuring', '')
+    s.config.replaceChildren(box)
+    opener.setAttribute('aria-expanded', 'true')
+    box.scrollIntoView({block:'nearest'})
+    focus?.focus({preventScroll:true})
+  }
   function closePicker(s) {
     s.config.replaceChildren()
     s.pending.hidden = false
     s.host.removeAttribute('configuring')
     s.opener?.setAttribute('aria-expanded', 'false')
     s.opener?.focus({preventScroll:true})
-    s.opener = null
+    s.opener = s.far = null
+    s.undecided = ''
+  }
+
+  const modes = { ask:'Ask first', auto:'Auto', full:'Full access' }
+  const gauges = { ask:'empty', auto:'partial', full:'full' }
+  // What each mode lets run on its own and what it still brings to the user: in a few words, then in full.
+  const reach = {
+    ask: ['Nothing.', 'Every command, every change to your files and, once, reading a linked folder.'],
+    auto: ['Reading your files, running your Python tests on a copy, cloning a public repository you link, looking things up on GitHub.',
+      'Everything else, changes to your files included.'],
+    // Auto with the box for reversible edits ticked.
+    edits: ['Reading your files, editing them in a way you can undo, running your Python tests on a copy, cloning a public repository you link, looking things up on GitHub.',
+      'Everything else, deletions and sensitive changes included.'],
+    full: ['Any command and any edit. It can change or delete files, and use the network and your keys.',
+      'Only after a pause, after a worker, or when your message sets a limit.'],
+  }
+  const exactly = {
+    auto: [['Reading the files of the folder, hidden ones included, and the visible files of your home folder. Files with common credential names are skipped; others can still contain secrets.',
+      'Running your Python tests on a temporary copy, without network.', 'Cloning public repositories from links you send.', 'GitHub queries with your current CLI account.'],
+    ['Every other command.', 'Edits in a linked folder, unless you allow them above.']],
+    full: [['Any command, including changing or deleting files and using the network, SSH agent and keyring.', 'Edits in a linked folder.'],
+      ['Commands of a reply that was paused and resumed, and commands that need the network when your message rules it out.',
+        'Commands that follow a worker, commands of a message or a folder that limits the files or sources to use, and requests Square could not fully check.']],
+  }
+  const recipientLabel = value => value === 'openrouter' ? 'OpenRouter' : value === 'mistral'
+    ? 'Mistral' : value || 'Your model provider'
+
+  function configure(s) {
+    if (s.opener === s.toggle) return closePicker(s)
+    // Keep the reviewed workspace and epoch together. A refresh with a
+    // different grant discards this whole panel, including unsubmitted edits.
+    const { workspace, epoch, mode, provider, login_changed, allow_edits, disconnected, inactive_choice } = s.data
+    const elevate = !disconnected && s.data.can_elevate
+    const { box, body, said, actions } = panel(s, 'Command permissions', 'All conversations, all workspaces')
+    const columns = node('div', null, 'columns'), consent = node('div', null, 'consent'), exact = node('details', null, 'exact')
+    const edit = node('input'), label = node('label'), precise = node('summary'), lists = node('div')
+    columns.setAttribute('role', 'group')
+    columns.setAttribute('aria-label', 'Command mode')
+    edit.type = 'checkbox'
+    edit.checked = !!allow_edits
+    label.append(edit, 'Allow reversible edits in all linked folders')
+    consent.append(label, node('p', 'Square can create and edit regular text files. Deletions and sensitive changes still need your review.'))
+    exact.append(precise, lists)
+    body.append(columns, consent)
+    if (!elevate) body.append(node('p', disconnected ? 'Reconnect the folder to run commands.' : 'Auto and Full access need a provider key and an eligible folder.', 'why'))
+    body.append(exact)
+    const reaches = []
+    let chosen = mode
+    function select(next) {
+      chosen = next
+      for (const update of reaches) update()
+      for (const b of columns.children) b.setAttribute('aria-pressed', String(b.className === next))
+      consent.hidden = next !== 'auto'
+      exact.hidden = !exactly[next]
+      if (exactly[next]) {
+        const list = items => {
+          const ul = node('ul')
+          ul.append(...items.map(item => node('li', item)))
+          return ul
+        }
+        const [alone, asks] = exactly[next]
+        precise.textContent = 'Exactly what ' + modes[next] + ' allows'
+        lists.replaceChildren(node('span', 'Runs without asking', 'heading'), list(alone), node('span', 'Asks you first', 'heading'), list(asks))
+      }
+      const renew = next === 'auto' && mode === 'auto' && login_changed
+      const clearSaved = next === 'ask' && mode === 'ask' && inactive_choice
+      const edits = next === 'auto' && edit.checked !== !!allow_edits
+      actions.replaceChildren()
+      // A message waits for a choice that is neither confirmed nor cancelled.
+      s.undecided = next === mode && !edits ? '' : 'Confirm the new permission or cancel, then send your message.'
+      if (next === mode && !renew && !clearSaved && !edits) return
+      said.textContent = [
+        next === 'full' && 'Square cannot undo what a command does.',
+        next !== 'ask' && 'What commands print goes to ' + recipientLabel(provider) + ' and can contain private files.',
+        renew && 'Your GitHub CLI configuration changed. Renew Auto to use the current account on future messages.',
+        clearSaved ? 'A saved choice is inactive. Clear it to keep asking first even when you reconnect or restart.'
+          : next === 'ask' ? 'The access saved for all conversations and workspaces is cleared.' : 'The choice stays after a restart, even with another provider.',
+        'The change starts with your next message and cancels the requests waiting in every conversation.',
+      ].filter(Boolean).join(' ')
+      const name = clearSaved ? 'Clear saved access' : renew ? 'Renew Auto' : next === mode ? 'Save changes'
+        : next === 'ask' ? 'Ask first' : next === 'auto' ? 'Enable Auto' : 'Enable full access'
+      actions.append(button(s, 'Cancel', '', () => closePicker(s)), button(s, name, next === 'full' ? 'approve danger' : 'approve', () =>
+        send(s, 'command_mode', { workspace, epoch, mode:next, allow_edits:next === 'auto' ? edit.checked : undefined })))
+    }
+    listen(edit, 'change', () => select(chosen))
+    for (const [id, name] of Object.entries(modes)) {
+      const offered = id === 'ask' || elevate
+      const b = button(s, null, id, () => { if (offered) select(id) }), about = node('span', null, 'reach'), title = node('b')
+      about.id = 'reach-' + id
+      title.append(square(gauges[id]), name)
+      const alone = node('span'), asks = node('span')
+      reaches.push(() => [alone.textContent, asks.textContent] = reach[id === 'auto' && edit.checked ? 'edits' : id])
+      about.append(node('span', 'Runs without asking', 'heading'), alone, node('span', 'Asks you first', 'heading'), asks)
+      b.append(title, about)
+      b.setAttribute('aria-label', name)
+      b.setAttribute('aria-describedby', about.id)
+      if (!offered) b.setAttribute('aria-disabled', 'true')
+      columns.append(b)
+    }
+    openPicker(s, box, s.toggle)
+    select(mode)
+    columns.querySelector('[aria-pressed=true]').focus({preventScroll:true})
   }
 
   // The page can open a conversation or browse Square storage. Only the
@@ -464,183 +710,90 @@
     s.revision++
     try {
       const selected = await invoke('command_pick', {epoch})
-      if (active(s) && selected) folderPanel(s, selected)
+      if (active(s) && selected) linkPanel(s, selected)
     } catch (error) {
-      s.error.textContent = String(error)
+      s.error.textContent = told(error)
     } finally {
       s.busy = false
       refresh(s)
     }
   }
+  const link = (s, token) => send(s, 'command_link', {epoch:s.data.epoch, token})
 
-  function folderPanel(s, selected) {
-    const {workspace, branch, linked, disconnected, epoch, provider} = s.data
-    const box = node('article', null, 'picker link')
-    const header = node('header')
-    const title = selected ? 'Link this folder to the conversation?' : disconnected
-      ? 'Reconnect this folder' : linked ? 'Linked folder' : 'Square workspace'
-    header.append(node('strong', title))
-    const ref = selected ? selected.branch : branch
-    if (ref) header.append(node('code', ref))
-    box.append(header, node('code', selected?.path || workspace, 'path'))
-    if (selected) {
-      const access = selected.mode === 'full' ? 'Full access · Commands can run outside this folder without approval.'
-        : selected.mode === 'auto' ? 'Auto · ' + (selected.allow_edits ? 'Routine edits are automatic.' : 'You review edits first.')
-        : modes.ask + ' · You review commands and edits first.'
-      box.append(node('p', recipientLabel(provider) + ' · ' + access))
-      if (selected.inside_storage) box.append(node('p', 'This folder is also visible to other workspace chats.', 'why'))
-    } else if (disconnected) {
-      box.append(node('p', 'The folder moved or changed. Choose it again or unlink it before running commands.'))
-    } else if (linked) {
-      box.append(button(s, 'Focus next message…', 'change', () => codePanel(s)))
-    } else box.append(node('p', 'Link a folder to work on local code in this chat.'))
-    if (s.data.jobs.some(j => j.status === 'running'))
-      box.append(node('p', 'Running commands stay in their original folders.', 'why'))
-    const footer = node('footer'), actions = node('div', null, 'controls')
-    if (!selected) footer.append(button(s, 'Switch Square workspace…', 'change', () => {
+  // The folder just picked: what links it, and what then leaves the computer.
+  function linkPanel(s, {path, branch, token, mode, allow_edits, inside_storage}) {
+    const { box, body, said, actions } = panel(s, 'Link this folder to the conversation?', branch)
+    body.append(node('code', path, 'path'), node('p', [
+      mode === 'full' ? 'Full access is on: commands can run outside this folder, without asking.'
+        : mode === 'auto' ? 'Auto is on: ' + (allow_edits ? 'routine commands and reversible edits run without asking.' : 'routine commands run without asking, and you review edits first.')
+        : 'Square asks before it reads files, edits them or runs a command.',
+      inside_storage && 'The other conversations of this workspace see this folder too.',
+      s.data.jobs.some(j => j.status === 'running') && 'Running commands stay in their original folders.',
+    ].filter(Boolean).join(' ')))
+    said.textContent = 'What the Assistant reads here, and what its commands print, goes to ' + recipientLabel(s.data.provider) + '. Your files stay where they are.'
+    actions.append(button(s, 'Cancel', '', () => closePicker(s)), button(s, 'Link folder', 'approve', () => link(s, token)))
+    openPicker(s, box, s.folder, actions.lastChild)
+    s.undecided = 'Link the folder or cancel, then send your message.'
+  }
+
+  function folderPanel(s) {
+    if (s.opener === s.folder) return closePicker(s)
+    const {workspace, branch, linked, disconnected, epoch} = s.data
+    const { box, body, close } = panel(s, disconnected ? 'Reconnect this folder' : linked ? 'Linked folder' : 'Square workspace', branch)
+    const choices = node('div', null, 'folder-actions')
+    const offer = (label, click, cls = '') => choices.append(button(s, label, cls, click))
+    body.append(node('code', workspace, 'path'))
+    if (disconnected) body.append(node('p', 'The folder moved or changed. Choose it again or unlink it before running commands.'))
+    else if (!linked) body.append(node('p', 'Square keeps your conversations and documents here. Link a folder to work on files kept somewhere else.'))
+    if (linked && !disconnected) {
+      offer('Focus next message…', () => codePanel(s))
+      offer(fileManager, () => send(s, 'command_reveal', {epoch}))
+    }
+    offer(disconnected ? 'Reconnect…' : linked ? 'Change folder…' : 'Link folder…', () => pickFolder(s), linked && !disconnected ? '' : 'approve')
+    if (linked || disconnected) offer('Unlink', () => link(s, null))
+    offer('Switch Square workspace…', () => {
       closePicker(s)
       s.folderHost.dispatchEvent(new Event('workspace'))
-    }))
-    const link = token => send(s, 'command_link', {epoch, token})
-    if (selected) {
-      actions.append(button(s, 'Cancel', '', () => closePicker(s)),
-        button(s, 'Link folder', 'approve', () => link(selected.token)))
-    } else {
-      if (linked) actions.append(button(s, 'Unlink', '', () => link(null)))
-      actions.append(button(s, 'Done', '', () => closePicker(s)),
-        button(s, disconnected ? 'Reconnect…' : linked ? 'Change folder…' : 'Link folder…',
-          'approve', () => pickFolder(s)))
-    }
-    footer.append(actions)
-    box.append(footer)
-    openPicker(s, box, s.folder, actions.lastChild)
+    })
+    body.append(choices)
+    openPicker(s, box, s.folder, close)
   }
+  const fileManager = /Mac/.test(navigator.platform) ? 'Show in Finder' : 'Show in file manager'
 
   function folderName(path) {
     return path.split(/^Win/.test(navigator.platform) ? /[\\/]/ : '/').pop() || path
   }
 
+  // The folder's chip: its name, or the way to link one, then its menu.
   function showFolder(s, host, root) {
     const {workspace, linked, disconnected, epoch, branch} = s.data
     const version = JSON.stringify([workspace, linked, disconnected, epoch, branch])
     if (s.folder?.getRootNode() === root && s.version === version) return
     s.version = version
     s.folderHost = host
-    const split = linked && !disconnected
-    const group = node('div', null, split ? 'group linked' : 'group')
-    s.reveal = null
-    if (split) {
-      const reveal = button(s, null, 'reveal', () => send(s, 'command_reveal', {epoch}))
-      reveal.append(node('span', folderName(workspace)))
-      reveal.title = (/Mac/.test(navigator.platform) ? 'Show in Finder' : 'Show in file manager') + ' · ' + workspace
-      reveal.setAttribute('aria-label', reveal.title)
-      group.append(reveal)
-      s.reveal = reveal
-    }
-    const b = button(s, null, disconnected ? 'missing' : split ? 'manage' : 'workspace', () => {
-      if (s.opener === b) closePicker(s)
-      else folderPanel(s)
-    })
-    if (!split) b.append(node('span', disconnected ? 'Reconnect folder' : 'Workspace'))
-    b.title = (disconnected ? 'Reconnect folder' : split ? 'Manage linked folder' : 'Square workspace') + ' · ' + workspace + (branch ? ' · ' + branch : '')
-    b.setAttribute('aria-label', b.title)
-    b.setAttribute('aria-expanded', 'false')
     if (s.opener === s.folder && s.folder) closePicker(s)
-    s.folder = b
-    group.append(b)
+    const group = node('div', null, linked && !disconnected ? 'group linked' : 'group')
+    const name = disconnected ? null : button(s, null, 'name', () => linked ? send(s, 'command_reveal', {epoch}) : pickFolder(s))
+    const menu = button(s, null, disconnected ? 'missing' : 'manage', () => folderPanel(s))
+    const title = (b, text) => {
+      b.title = text
+      b.setAttribute('aria-label', text)
+    }
+    if (name) {
+      name.append(node('span', linked ? folderName(workspace) : 'Link folder'))
+      title(name, linked ? fileManager + ' · ' + workspace : 'Link folder · Work on files kept somewhere else on this computer')
+      group.append(name)
+    } else menu.append(node('span', 'Reconnect folder'))
+    title(menu, (disconnected ? 'Reconnect folder' : linked ? 'Manage linked folder' : 'Square workspace') + ' · ' + workspace + (branch ? ' · ' + branch : ''))
+    menu.setAttribute('aria-expanded', 'false')
+    group.append(menu)
+    s.reveal = name
+    s.folder = menu
     root.replaceChildren(node('style', folderStyle), group)
     if (s.chat && s.chat === newFolderChat) {
       newFolderChat = null
       queueMicrotask(() => { if (active(s)) pickFolder(s) })
     }
-  }
-
-  function configure(s) {
-    if (s.opener === s.toggle) return closePicker(s)
-    // Keep the reviewed workspace and epoch together. A refresh with a
-    // different grant discards this whole panel, including unsubmitted edits.
-    const { workspace, epoch, mode, provider, login_changed, allow_edits, disconnected } = s.data
-    const elevate = !disconnected && s.data.can_elevate
-    const box = node('article', null, 'picker'), header = node('header')
-    header.append(node('strong', 'Command permissions'), node('span', 'All chats, all workspaces'))
-    const tabs = node('div', null, 'columns'), consent = node('div', null, 'consent')
-    const scope = node('p', null, 'scope'), share = node('p', null, 'share'), footer = node('footer')
-    tabs.setAttribute('role', 'group')
-    tabs.setAttribute('aria-label', 'Command mode')
-    const edit = node('input'), label = node('label', null, 'edit-consent')
-    edit.type = 'checkbox'
-    edit.checked = !!allow_edits
-    label.append(edit, 'Allow reversible edits in all linked folders')
-    consent.append(label, node('p', 'Square can create and edit regular text files. Deletions and sensitive changes still need your review.'))
-    const actions = node('div', null, 'controls')
-    const cancel = button(s, 'Cancel', '', () => closePicker(s))
-    footer.append(actions)
-    box.append(header, tabs, consent, scope, share, footer)
-    let chosen = mode
-    function select(next) {
-      chosen = next
-      for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.className === next))
-      consent.hidden = next !== 'auto'
-      const renew = next === 'auto' && mode === 'auto' && login_changed
-      const clearSaved = next === 'ask' && mode === 'ask' && s.data.inactive_choice
-      const edits = next === 'auto' && edit.checked !== !!allow_edits
-      const changes = next !== mode || renew || clearSaved || edits
-      scope.textContent = next === 'ask' && (mode !== 'ask' || clearSaved) ? 'Clears the access saved for all chats and workspaces.'
-        : 'Remembered after a restart, even if you switch providers.'
-      share.textContent = [
-        next !== 'ask' && recipientLabel(provider) + ' receives command output, which may include private files and GitHub data.',
-        next === 'full' && 'Square cannot undo what a command does.',
-        renew && 'Your GitHub CLI configuration changed. Renew Auto to use the current account on future messages.',
-        clearSaved && 'A saved choice is inactive. Clear it to keep asking first even when you reconnect or restart.',
-        disconnected ? 'Reconnect the folder to run commands.' : !elevate && 'Auto and Full access need a provider key and an eligible folder.',
-        changes && 'Applies to new messages. Requests waiting for you are cancelled.',
-      ].filter(Boolean).join(' ')
-      share.hidden = !share.textContent
-      actions.replaceChildren(cancel)
-      cancel.textContent = changes ? 'Cancel' : 'Done'
-      if (!changes) return
-      const name = clearSaved ? 'Clear saved access' : renew ? 'Renew Auto' : next === mode ? 'Save changes'
-        : next === 'ask' ? 'Ask every time' : next === 'auto' ? 'Enable Auto' : 'Enable full access'
-      actions.append(button(s, name, next === 'full' ? 'approve danger' : 'approve', () =>
-        send(s, 'command_mode', { workspace, epoch, mode:next, allow_edits:next === 'auto' ? edit.checked : undefined })))
-    }
-    listen(edit, 'change', () => select(chosen))
-    for (const [id, name] of Object.entries(modes)) {
-      const offered = id === 'ask' || elevate
-      const b = button(s, null, id, () => { if (offered) select(id) }), about = node('span', null, 'reach')
-      about.id = 'reach-' + id
-      const [alone, asks] = reach[id]
-      const list = items => {
-        if (items.length === 1) return node('p', items[0])
-        const ul = node('ul')
-        ul.append(...items.map(item => node('li', item)))
-        return ul
-      }
-      const title = node('b')
-      title.append(square(gauges[id]), name)
-      about.append(node('span', 'Runs without asking', 'heading'), list(alone), node('span', 'Asks you first', 'heading'), list(asks))
-      b.append(title, about)
-      b.setAttribute('aria-label', name)
-      b.setAttribute('aria-describedby', about.id)
-      if (!offered) b.setAttribute('aria-disabled', 'true')
-      tabs.append(b)
-    }
-    select(mode)
-    openPicker(s, box, s.toggle, tabs.querySelector('[aria-pressed=true]'))
-  }
-
-  function openPicker(s, box, opener, focus) {
-    s.opener?.setAttribute('aria-expanded', 'false')
-    s.opener = opener
-    listen(box, 'keydown', e => {
-      if (e.key === 'Escape' && !s.busy && !s.stale) closePicker(s)
-    })
-    s.pending.hidden = true
-    s.host.setAttribute('configuring', '')
-    s.config.replaceChildren(box)
-    opener.setAttribute('aria-expanded', 'true')
-    box.scrollIntoView({block:'nearest'})
-    focus?.focus({preventScroll:true})
   }
 
   const intents = { inspect:'Inspect', plan:'Plan', review:'Review', edit:'Edit' }
@@ -656,27 +809,29 @@
 
   function showReminder(s) {
     if (!expired.has(s.chat)) return
-    const box = node('article', null, 'controls')
+    const box = node('article', null, 'reminder')
     box.setAttribute('role', 'alert')
-    box.append(node('span', 'The selection expired. Open Focus next message in the folder menu or clear the selection.', 'why'),
+    box.append(node('p', 'The selection expired. Open Focus next message in the folder menu or clear the selection.'),
       button(s, 'Clear selection', '', () => clearReminder(s)))
     s.reminder.replaceChildren(box)
   }
 
   function chooseCode(s, selection) {
     s.inspection = selection
-    const b = s.code
-    b.hidden = !selection
-    b.classList.toggle('selected', !!selection)
-    const targets = selection?.targets
-    const paths = targets?.map(t => t.path ? t.path + (t.kind === 'tree' ? '/' : '') : 'Linked folder')
-    const label = selection?.intent === 'edit_only' ? 'Edit · No commands' : intents[selection?.intent]
-    b.textContent = selection?.review_token ? 'Review snapshot'
-      : selection ? label + (targets[0].path ? ' · ' + targets.length : '') : 'Code'
-    b.title = selection ? 'Next message · ' + label + ' · ' + paths.join(', ')
-                        : 'Inspect code or focus the next message'
-    b.setAttribute('aria-label', selection ? b.title : 'Code · ' + b.title)
-    s.reset.hidden = !selection
+    s.code.hidden = s.reset.hidden = !selection
+    if (!selection) return
+    const paths = selection.targets.filter(target => target.path).map(target => target.path + (target.kind === 'tree' ? '/' : ''))
+    const what = selection.review_token ? 'Second reading of an edit' : selection.intent === 'edit_only' ? 'Edit · No commands' : intents[selection.intent]
+    s.code.replaceChildren(node('span', what + (selection.review_token || !paths.length ? '' : ' ' + (paths.length === 1 ? paths[0] : plural(paths.length, 'path')))))
+    s.code.title = 'Next message · ' + what + ' · ' + (paths.join(', ') || 'Linked folder')
+    s.code.setAttribute('aria-label', s.code.title)
+  }
+  // The user chose what their next message does: the page puts the cursor in its message box.
+  function focusNext(s, selection) {
+    clearReminder(s)
+    chooseCode(s, selection)
+    closePicker(s)
+    s.folderHost.dispatchEvent(new Event('compose'))
   }
 
   function pathPicker(s, changed) {
@@ -710,7 +865,7 @@
 
     let directory = '', revision = 0
     function update() {
-      browse.textContent = chosen.size ? chosen.size + ' selected' : 'Choose files or folders'
+      browse.textContent = !limited ? 'Entire folder' : chosen.size ? chosen.size + ' selected' : 'Choose files or folders'
       browse.setAttribute('aria-expanded', String(!browser.hidden))
       whole.hidden = !limited
       selection.replaceChildren()
@@ -790,7 +945,7 @@
         update()
       } catch {
         if (!current()) return
-        const retry = button(s, 'Try again', 'change', () => open(path))
+        const retry = button(s, 'Try again', 'quiet', () => open(path))
         const failure = node('p', 'Could not open this folder. ')
         failure.setAttribute('role', 'alert')
         failure.append(retry)
@@ -807,13 +962,9 @@
   function codePanel(s) {
     if (s.opener === s.code) return closePicker(s)
     const { workspace, mode, allow_edits } = s.data
-    const box = node('article', null, 'picker link code'), header = node('header')
-    const location = node('span', folderName(workspace), 'location')
-    location.title = workspace
-    header.append(node('strong', 'Focus next message'), location)
+    const { box, body, said, actions } = panel(s, 'Focus next message', folderName(workspace))
     const tabs = node('div', null, 'modes'), description = node('p')
-    const summary = node('div', null, 'summary'), access = node('small')
-    summary.append(description, access)
+    box.classList.add('code')
     tabs.setAttribute('role', 'group')
     tabs.setAttribute('aria-label', 'Code task')
     let intent = s.inspection?.intent || 'inspect'
@@ -823,13 +974,9 @@
     if (!shell.checked) intent = 'edit'
     shellLabel.append(shell, 'Allow commands for this message')
     const picker = pathPicker(s, () => select(intent))
-    const footer = node('footer'), actions = node('div', null, 'controls')
-    const confirm = button(s, '', 'approve', () => {
+    const confirm = button(s, 'Use for next message', 'approve', () => {
       const targets = intent === 'edit' ? [{path:'', kind:'tree'}] : picker.targets()
-      if (!targets.length) return
-      clearReminder(s)
-      chooseCode(s, {intent:intent === 'edit' && !shell.checked ? 'edit_only' : intent, targets, approved:true})
-      closePicker(s)
+      if (targets.length) focusNext(s, {intent:intent === 'edit' && !shell.checked ? 'edit_only' : intent, targets, approved:true})
     })
     function select(id) {
       intent = id
@@ -838,21 +985,18 @@
       picker.box.hidden = editing
       shellLabel.hidden = !editing
       description.textContent = {
-        inspect:'Explore how the code works.',
-        plan:'Outline changes and how to test them.',
-        review:'Find issues and suggest fixes.',
-        edit:mode === 'full' ? 'Apply edits automatically.' : mode === 'auto' && allow_edits
-          ? 'Apply routine edits automatically.' : 'Review edits before applying.',
+        inspect:'Reads the files and explains what is there.',
+        plan:'Proposes the changes to make and how to check them.',
+        review:'Looks for mistakes and suggests corrections.',
+        edit:mode === 'full' ? 'Changes the files on its own.' : mode === 'auto' && allow_edits
+          ? 'Changes the files. Routine edits apply on their own.' : 'Changes the files. You review each edit first.',
       }[id]
-      access.textContent = editing ? 'Entire folder' : 'Read only'
-      confirm.textContent = editing ? (picker.limited() ? 'Use entire folder for Edit' : 'Use Edit for next message')
-        : 'Use ' + intents[id] + ' once'
-      confirm.setAttribute('aria-disabled', String(!editing && !picker.targets().length))
+      said.textContent = editing ? 'Edits can reach the whole folder.' : picker.targets().length ? 'Nothing is changed.' : 'Choose at least one file or folder.'
+      hold(s, confirm, !editing && !picker.targets().length)
     }
     for (const [id, text] of Object.entries(intents)) tabs.append(button(s, text, id, () => select(id)))
     actions.append(button(s, 'Cancel', '', () => closePicker(s)), confirm)
-    footer.append(actions)
-    box.append(header, tabs, summary, picker.box, shellLabel, footer)
+    body.append(tabs, description, picker.box, shellLabel)
     picker.update()
     openPicker(s, box, s.code.hidden ? s.folder : s.code, tabs.querySelector('[aria-pressed=true]'))
   }
@@ -860,11 +1004,11 @@
   const chipLabels = { ask:'ask first', auto:'Auto', full:'full access' }
   function showMode(s, root) {
     const { mode, workspace, epoch, linked, disconnected } = s.data
-    if (s.viewChanges) s.viewChanges.hidden = !hasChanges(s)
     if (s.toggle?.parentNode === root && s.epoch === epoch && s.workspace === workspace && s.mode === mode) return
     if (s.opener) closePicker(s)
     if (s.epoch !== epoch) expireCode(s)
     showReminder(s)
+    if (s.mode && s.mode !== mode) s.notice.textContent = modes[mode] + ' applies from your next message.'
     s.mode = mode
     s.workspace = workspace
     s.epoch = epoch
@@ -875,9 +1019,9 @@
     b.setAttribute('aria-expanded', 'false')
     s.toggle = b
     root.replaceChildren(node('style', modeStyle))
-    s.code = s.reset = s.viewChanges = null
+    s.code = s.reset = null
     if (linked && !disconnected) {
-      s.code = button(s, 'Code', 'code', () => codePanel(s))
+      s.code = button(s, null, 'code', () => codePanel(s))
       s.code.setAttribute('aria-expanded', 'false')
       s.reset = button(s, '×', 'reset', () => {
         if (s.opener) closePicker(s)
@@ -887,729 +1031,853 @@
       s.reset.title = 'Do not focus the next message'
       s.reset.setAttribute('aria-label', s.reset.title)
       chooseCode(s, s.inspection)
-      s.viewChanges = button(s, 'Changes', 'view-changes', () =>
-        s.opener === s.viewChanges ? closePicker(s) : changesPanel(s, null, s.viewChanges))
-      s.viewChanges.hidden = !hasChanges(s)
-      root.append(s.viewChanges, s.code, s.reset)
-    } else if (!disconnected) {
-      const link = button(s, 'Link folder', 'link-code', () => pickFolder(s))
-      link.title = 'Choose a local folder to inspect, plan, review or edit code'
-      root.append(link)
+      root.append(s.code, s.reset)
     }
-    // The count of requests waiting brings the first one into view. It decides nothing.
+    // The count of requests waiting brings each of them into view in turn. It decides nothing.
     const wait = node('button', null, 'wait')
     wait.type = 'button'
+    wait.append(node('span'), node('span', 'waiting', 'long'))
     listen(wait, 'click', e => {
-      const first = [...s.decisions.values(), ...s.cards.values()][0]?.box
-      if (!e.isTrusted || !active(s) || !first) return
-      if (s.config.childElementCount && first.parentNode === s.pending) closePicker(s)
-      first.scrollIntoView({block:'center'})
-      first.focus({preventScroll:true})
+      if (!e.isTrusted || !active(s)) return
+      if (s.config.childElementCount) closePicker(s)
+      const list = waiting(s), next = list[(list.indexOf(s.visited) + 1) % list.length]
+      if (!next) return
+      s.visited = next
+      next.scrollIntoView({block:next.offsetHeight > innerHeight / 2 ? 'start' : 'center'})
+      next.focus({preventScroll:true})
     })
     s.wait = wait
     root.append(b, wait)
-    showWaiting(s)
   }
-
-  function showWaiting(s) {
-    if (!s.wait) return
+  // The requests waiting for the user, in the order of the page.
+  function waiting(s) {
+    const place = (box, other) => box.getRootNode() === other.getRootNode() ? box : box.getRootNode().host
+    return [...s.decisions.values(), ...s.cards.values()].map(entry => entry.element).filter(box => box.isConnected)
+      .sort((a, b) => place(a, b).compareDocumentPosition(place(b, a)) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1)
+  }
+  function showCounts(s) {
     const count = s.cards.size + s.decisions.size
-    s.wait.hidden = !count
-    if (s.wait.textContent !== String(count)) s.wait.textContent = String(count)
-    s.wait.title = count !== 1 ? count + ' requests are waiting for you'
-      : s.cards.size ? 'A command is waiting for you' : 'An edit is waiting for you'
-    s.wait.setAttribute('aria-label', s.wait.title)
+    if (s.wait) {
+      s.wait.hidden = !count
+      set(s.wait.firstChild, String(count))
+      s.wait.title = count !== 1 ? count + ' requests are waiting for you' : (s.data.reading ? 'A question about the folder' : s.cards.size ? 'A command' : 'An edit') + ' is waiting for you'
+      s.wait.setAttribute('aria-label', s.wait.title)
+    }
   }
 
-  // A row follows its job across the handoff from the live turn to the saved
-  // tool result. Fetch output only when expanded, once more on terminal state.
-  function trace(s, id) {
-    const row = node('div', null, 'row'), details = node('details'), summary = node('summary', null, 'line')
-    const mark = node('span', null, 'mark'), purpose = node('span', null, 'purpose'), script = node('code')
-    const label = node('span', null, 'state'), time = node('span', null, 'time'), body = node('div', null, 'details')
-    const command = node('pre'), where = node('p', null, 'meta'), folder = node('code')
-    const how = node('p', null, 'meta'), when = node('p', null, 'meta'), why = node('p', null, 'meta')
-    const evidence = node('pre', null, 'output')
-    const warning = node('div', null, 'warning'), output = node('pre', null, 'output')
-    where.append('In ', folder)
+  // A row follows its job across the handoff from the live turn to the saved tool result. What it printed is read only
+  // where it shows: under an opened line, and below a check that failed.
+  function commandRow(s, id) {
+    const element = node('div', null, 'row'), details = node('details'), line = node('summary', null, 'line'), row = cells(line)
+    const word = node('span'), note = node('span', null, 'why'), stop = button(s, 'Stop', 'quiet', () => send(s, 'command_stop', { id }))
+    const folder = button(s, 'Link folder…', 'quiet', () => pickFolder(s))
+    const body = node('div', null, 'details'), sheet = node('div', null, 'sheet'), command = node('pre', null, 'script'), output = node('pre', null, 'printed')
+    const [nothing, facts, evidence] = [node('p'), node('p'), node('p')], tail = node('pre', null, 'tail')
+    row.text.className = 'shown-below'
+    row.state.append(word, note, stop, folder)
     output.tabIndex = 0
-    output.setAttribute('aria-label', 'Command output')
-    summary.append(mark, purpose, script, label, time)
-    body.append(command, where, how, when, why, evidence, warning, output)
-    details.append(summary, body)
-    const stop = button(s, 'Stop', 'stop', () => send(s, 'command_stop', { id }))
-    const link = button(s, 'Link folder…', 'open', () => pickFolder(s))
-    row.append(details, stop, link)
-    let status, drawn, loading = false, complete = false
+    output.setAttribute('aria-label', 'What the command printed')
+    sheet.append(command, output)
+    body.append(sheet, nothing, facts, evidence)
+    details.append(line, body)
+    element.append(details, tail)
+    let job, reading = false, complete = false
+    // One that could not start says why where another says what it printed.
+    const silent = () => job.started_at_ms == null && job.status !== 'failed'
     async function read() {
-      if (!active(s) || !details.open || complete || loading || output.hidden) return
-      loading = true
-      const phase = status
+      const failed = !!job.check && job.status === 'failed' && job.evidence?.state !== 'earlier_version'
+      tail.hidden = details.open || !failed || !tail.textContent
+      if (!active(s) || complete || reading || silent() || !details.open && !failed) return
+      reading = true
+      const { status } = job
       try {
         const data = await invoke('command_output', { id })
-        if (!active(s) || !details.open || !row.isConnected) return
-        const follow = output.scrollHeight - output.clientHeight - output.scrollTop < 4
-        const text = data.output || (phase === 'running' ? 'Waiting for output…' : 'No output.')
-        if (text !== output.textContent) {
-          output.textContent = text
-          if (follow) output.scrollTop = output.scrollHeight
-        }
-        warning.textContent = data.truncated ? (data.omitted_bytes
-          ? data.omitted_bytes + ' earlier bytes omitted.' : 'Earlier output was truncated.') : ''
-        complete = phase !== 'running'
+        if (!active(s) || !element.isConnected) return
+        const text = printed(data.output), follow = output.scrollHeight - output.clientHeight - output.scrollTop < 4
+        output.hidden = !text.trim()
+        set(output, text)
+        if (follow) output.scrollTop = output.scrollHeight
+        set(tail, text.trimEnd().split('\n').slice(-4).join('\n'))
+        tail.hidden = details.open || !failed || !tail.textContent
+        set(nothing, output.hidden ? status === 'running' ? 'Nothing printed yet.' : 'It printed nothing.'
+          : data.omitted_bytes ? 'Only the end is kept: the first ' + Math.ceil(data.omitted_bytes / 1024) + ' KB are not shown.' : '')
+        complete = status !== 'running'
       } catch (error) {
-        warning.textContent = 'Could not load output. ' + String(error)
+        set(nothing, 'Could not read what it printed. ' + told(error))
       } finally {
-        loading = false
-        if (phase !== status) read()
+        nothing.hidden = !nothing.textContent
+        reading = false
+        if (status !== job.status) read()
       }
     }
     listen(details, 'toggle', read)
-    const set = (el, text) => { if (el.textContent !== text) el.textContent = text }
-    return { row, update(job) {
-      if (!job.check && status === job.status && status !== 'running' && status !== 'pending') return
-      status = job.status
-      if (row.className !== 'row ' + status) row.className = 'row ' + status
-      if (drawn !== look(job)) {
-        drawn = look(job)
-        mark.replaceChildren(square(drawn))
-      }
-      const stopping = status === 'running' && !!job.stop_requested
-      stop.hidden = status !== 'running' || stopping
-      link.hidden = !job.cloned
-      output.hidden = status === 'pending' || status === 'denied' || status === 'blocked'
-      const lines = job.command.split(/\r\n?|\n/)
-      set(purpose, job.reason || lines[0])
-      set(script, lines.length > 1 ? lines[0] + ' … (' + lines.length + ' lines)' : job.command)
-      set(command, job.command)
-      set(folder, job.workdir)
-      const exit = job.exit_code == null ? '' : 'Exit ' + job.exit_code
-      const decided = job.full ? 'Allowed by full access' : job.automatic ? 'Allowed by Auto'
-        : status === 'pending' ? 'Waiting for your approval' : status === 'denied' ? 'You denied it'
-        : status === 'cancelled' && !Number.isFinite(job.elapsed_ms) ? 'Stopped before it ran' : 'You approved it'
-      set(how, [decided, job.background ? 'In the background' : '', job.model, exit].filter(Boolean).join(' · '))
-      const stamp = ms => new Date(ms).toLocaleString()
-      set(when, [job.started_at_ms && 'Started ' + stamp(job.started_at_ms), job.ended_at_ms && 'Ended ' + stamp(job.ended_at_ms),
-        status === 'running' && !stopping && 'Pausing the chat leaves this command running.'].filter(Boolean).join(' · '))
-      when.hidden = !when.textContent
-      set(why, job.policy_reason && job.policy_reason !== job.reason ? job.policy_reason : '')
-      why.hidden = !why.textContent
-      evidence.hidden = !job.check
-      if (job.check) {
-        const inputs = job.evidence?.inputs || []
-        set(evidence, [inputs.length ? 'Files the Assistant read or changed in this reply. The check may depend on others.' : 'No file is tracked for this check.',
-          ...inputs.map(i => i.path + ' · ' + i.state + (i.absent ? ' · absent' : ''))].join('\n'))
-      }
-      set(label, job.check ? checkLabel(job) : stopping ? 'Stopping…'
-        : (status === 'pending' && job.automatic ? 'Starting' : labels[status]) + (status === 'failed' && exit ? ' · ' + exit : ''))
-      set(time, Number.isFinite(job.elapsed_ms) && status !== 'pending'
-        ? (job.elapsed_ms < 100 ? '<0.1' : (job.elapsed_ms / 1000).toFixed(1)) + ' s' : '')
+    return { element, update(next) {
+      const { status, started_at_ms, workdir } = job = next, { look, word:said, ...more } = standing(job)
+      const running = status === 'running' && !job.stop_requested
+      mark(row.mark, look)
+      const [first, ...others] = job.command.split('\n')
+      set(row.purpose, job.reason)
+      set(row.text, first + (others.length ? ' …' : ''))
+      set(word, said || labels[status])
+      word.className = !said ? 'spoken' : look === 'running' ? 'at-work' : look === 'error' ? 'error' : ''
+      remark(note, more)
+      stop.hidden = !running
+      folder.hidden = !job.cloned
+      set(row.measure, Number.isFinite(job.elapsed_ms) && started_at_ms != null ? duration(job.elapsed_ms) : '')
+      if (command.textContent !== job.command) script(command, job.command)
+      output.hidden ||= silent()
+      const about = [
+        job.full ? 'Full access allowed it' : job.automatic ? 'Auto allowed it' : status === 'denied' ? 'You denied it'
+          : status === 'blocked' || started_at_ms == null ? '' : 'You approved it',
+        started_at_ms != null && moment(started_at_ms), 'in ' + folderName(workdir), job.network && 'without the network', job.exit_code ? 'exit code ' + job.exit_code : '',
+        job.background && 'in the background', running && 'pausing the conversation leaves it running',
+      ].filter(Boolean).join(' · ')
+      set(facts, about[0].toUpperCase() + about.slice(1) + (job.policy_reason && (job.automatic && !job.full || status === 'blocked') ? '. ' + job.policy_reason : ''))
+      facts.title = workdir
+      set(evidence, [job.tracked_changes?.length && 'Changed while it ran: ' + job.tracked_changes.join(', ') + '. Another program may have done it. Undo covers only the edits made by Square.',
+        job.check && coverage(job)].filter(Boolean).join(' '))
+      for (const p of [nothing, facts, evidence]) p.hidden = !p.textContent
       read()
-    }}
+    } }
   }
 
-  // Proposal data and the exact selected diff come from the broker, never
-  // from transcript markup. A trace slot is only a place to put a button.
-  const states = {proposed:'Proposed', applied:'Applied by Square', partial:'Partially applied',
-    needs_recovery:'Needs recovery', changed:'Changed since', undone:'Undone', unchanged:'No changes applied'}
-  const stateSquares = {proposed:'ready', applied:'complete', partial:'partial', needs_recovery:'error', changed:'empty',
-    undone:'spent', unchanged:'spent'}
+  // The texts of an edit are drawn as a corrected manuscript. The broker's diff is only cut into lines and never
+  // rewritten: what is struck, what is put in and the numbers all come from it.
 
-  function localActivity(s, job) {
-    return job.chat === s.chat && job.current_turn && job.turn_id && (job.check || job.tracked_changes?.length)
-  }
-  function hasChanges(s) {
-    return s.changes.length > 0 || s.data.jobs.some(job => localActivity(s, job))
-  }
-
-  // IDs and activity come from the trusted list. Unknown turns stay separate.
-  function changeGroups(s) {
-    const groups = new Map()
-    function get(key) {
-      if (!groups.has(key)) groups.set(key, {key, items:[], jobs:[]})
-      return groups.get(key)
+  // The lines of a diff, counted by its headers, so that a line which looks like a mark of the format stays text.
+  function diffLines(diff) {
+    const rows = [], lines = diff.split('\n')
+    let before = 0, after = 0, gone = 0, come = 0
+    if (!lines.at(-1)) lines.pop()
+    for (const line of lines) {
+      const text = line.slice(1)
+      if (line[0] === '\\') rows.at(-1).unfinished = true
+      else if (gone || come) {
+        if (line[0] === '-') rows.push({ kind:'gone', text, before:before++ })
+        else if (line[0] === '+') rows.push({ kind:'come', text, after:after++ })
+        else rows.push({ kind:'same', text, before:before++, after:after++ })
+        if (line[0] !== '+') gone--
+        if (line[0] !== '-') come--
+      } else {
+        const [, old, now] = line.split(' ').map(range => range.slice(1).split(',').map(Number))
+        if (rows.length) rows.push({ kind:'gap' });
+        [before, gone] = old;
+        [after, come] = now
+      }
     }
-    for (const item of s.changes) get(item.turn_id || item).items.push(item)
-    for (const job of s.data.jobs) if (localActivity(s, job)) get(job.turn_id).jobs.push(job)
-    return groups
+    // A file whose lines all end in CR LF shows no mark for it.
+    if (rows.every(row => row.kind === 'gap' || row.text.endsWith('\r'))) for (const row of rows) row.text = row.text?.slice(0, -1)
+    return rows
   }
 
-  // Use the same literal rendering for the proposal, inverse and fixed review.
-  // Highlight the changed middle of an isolated line replacement. Never rewrite
-  // the patch or replace the original +/- markers with color alone.
-  function diffBlock(text, cls) {
-    const pre = node('pre', null, cls)
-    pre.dir = 'ltr'
-    const plain = text.replace(/[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,
-      c => '\\u' + c.codePointAt(0).toString(16).padStart(4, '0'))
-    const rows = plain.replace(/\n$/, '').split('\n')
-    function highlight(line, kind, from, to) {
-      const span = node('span', line.slice(0, from), kind)
-      if (from < to) span.append(node('mark', line.slice(from, to), 'diff-mark'))
-      span.append(line.slice(to))
-      pre.append(span)
+  // Which items of two lists have no counterpart in the other, by their longest common subsequence.
+  function differing(old, now) {
+    let head = 0, tail = 0
+    while (head < old.length && head < now.length && old[head] === now[head]) head++
+    while (tail < Math.min(old.length, now.length) - head && old.at(-1 - tail) === now.at(-1 - tail)) tail++
+    const n = old.length - head - tail, m = now.length - head - tail, width = m + 1
+    const gone = old.map((_, i) => i >= head && i < head + n), come = now.map((_, j) => j >= head && j < head + m)
+    // The table takes 4 bytes a pair: beyond 64 MB the whole middle counts as changed.
+    if ((n + 1) * width > 2 ** 24) return [gone, come]
+    const common = new Uint32Array((n + 1) * width)
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+      common[i * width + j] = old[head + i] === now[head + j] ? common[(i + 1) * width + j + 1] + 1
+        : Math.max(common[(i + 1) * width + j], common[i * width + j + 1])
     }
-    // Keep multi-line additions and deletions together, even for whole files.
+    for (let i = 0, j = 0; i < n && j < m;) {
+      if (old[head + i] === now[head + j]) gone[head + i++] = come[head + j++] = false
+      else if (common[(i + 1) * width + j] >= common[i * width + j + 1]) i++
+      else j++
+    }
+    return [gone, come]
+  }
+
+  const segments = new Intl.Segmenter(undefined, { granularity:'word' })
+  // A line as its words, spaces and signs, a TeX command in one piece.
+  function tokens(line) {
+    const list = []
+    for (const { segment } of segments.segment(line)) {
+      if (list.at(-1) === '\\') list[list.length - 1] += segment
+      else list.push(segment)
+    }
+    return list
+  }
+  // A line that took the place of another as one text, in pieces: words struck, words put in, then what both share.
+  // Null when they share too little to be the same sentence (the measure of revisions.py).
+  function correction(before, after) {
+    const old = tokens(before), now = tokens(after), [gone, come] = differing(old, now), pieces = [{ gone:'', come:'', same:'' }]
+    if (2 * gone.filter(out => !out).length < 0.4 * (old.length + now.length)) return null
+    for (let i = 0, j = 0; i < old.length || j < now.length;) {
+      const from = i, to = j, last = pieces.at(-1)
+      while (gone[i]) i++
+      while (come[j]) j++
+      let struck = old.slice(from, i), put = now.slice(to, j)
+      const start = j
+      while (i < old.length && !gone[i] && !come[j]) i++, j++
+      let same = now.slice(start, j)
+      // Words put in or taken out start at a space where they can: "2^{n}[ for every $n$].", not "2^{n}[$ for every $n]$.".
+      const [words, other] = put.length ? [put, struck] : [struck, put], turned = other.length ? 0 : words.findIndex(word => !word.trim())
+      if (turned > 0 && words.slice(0, turned).every((word, n) => word === same[n])) {
+        last.same += words.slice(0, turned).join('')
+        words.push(...words.splice(0, turned))
+        same = same.slice(turned)
+      }
+      [struck, put, same] = [struck, put, same].map(list => list.join(''))
+      // Two replacements with only a space between them read as one.
+      if (!last.same.trim() && last.gone.trim() && last.come.trim() && (struck || put)) {
+        last.gone += last.same + struck
+        last.come += last.same + put
+        last.same = same
+      } else pieces.push({ gone:struck, come:put, same })
+    }
+    return pieces.filter(piece => piece.gone || piece.come || piece.same)
+  }
+  // Where lines take the place of lines, each beside the one it replaces: one corrected line when they are the same
+  // sentence, else the old ones struck and the new ones after them.
+  function corrected(rows) {
+    const out = []
     for (let i = 0; i < rows.length;) {
-      const line = rows[i], next = rows[i + 1]
-      if (line.startsWith('-') && next?.startsWith('+') && !rows[i + 2]?.startsWith('+')
-          && !(line.startsWith('--- ') && next.startsWith('+++ '))) {
-        let a = 1, b = 0
-        while (a < line.length && line[a] === next[a]) a++
-        while (b < Math.min(line.length, next.length) - a && line.at(-1-b) === next.at(-1-b)) b++
-        // Avoid splitting UTF-16 surrogate pairs between nodes.
-        if (/[\uDC00-\uDFFF]/.test(line[a])) a--
-        if (b && /[\uDC00-\uDFFF]/.test(line.at(-b))) b--
-        highlight(line, 'minus', a, line.length - b)
-        highlight(next, 'plus', a, next.length - b)
-        i += 2
-        continue
-      }
-      const kind = line.startsWith('+') ? 'plus' : line.startsWith('-') ? 'minus' : 'context'
-      let end = i + 1
-      while (end < rows.length && rows[end][0] === line[0]) end++
-      pre.append(node('span', rows.slice(i, end).join('\n') || ' ', kind))
-      i = end
-    }
-    return pre
-  }
-  function delta(item) {
-    const totals = node('span', null, 'delta')
-    if (Object.hasOwn(states, item.status) && !['applied', 'proposed'].includes(item.status)) return totals
-    if (Number.isInteger(item.additions)) totals.append(node('span', '+' + item.additions, 'plus'))
-    if (Number.isInteger(item.deletions)) totals.append(node('span', '−' + item.deletions, 'minus'))
-    return totals
-  }
-  function summary(items) {
-    const paths = new Set(), counts = new Map()
-    let additions = 0, deletions = 0, distinct = true
-    for (const item of items) {
-      counts.set(item.status, (counts.get(item.status) || 0) + 1)
-      additions += item.additions
-      deletions += item.deletions
-      for (const path of item.paths) {
-        if (paths.has(path)) distinct = false
-        paths.add(path)
-      }
-    }
-    // A previous edit may have been replaced, partially undone or lost.
-    // Never present a sum across repeated paths as a net diff.
-    const totals = distinct && counts.size === 1 ? {status:items[0].status, additions, deletions} : {}
-    const scope = paths.size === 1 ? '1 file' : paths.size + (items.some(i => i.moves?.length) ? ' paths' : ' files')
-    const labels = [...counts].map(([key, n]) => states[key] + ' × ' + n).join(' · ')
-    return {paths:[...paths], totals, scope, labels}
-  }
-  function changeRow(s, item, opener) {
-    const row = button(s, null, 'line', () => {
-      if (s.opener === row) closePicker(s)
-      else changesPanel(s, item, opener || row)
-    })
-    const label = item.description || item.paths.join(', ')
-    const scope = item.paths.length === 1 ? item.paths[0] : summary([item]).scope
-    row.append(square(item.waiting ? 'waiting' : stateSquares[item.status]), node('span', label, 'purpose'),
-      node('code', scope), delta(item), node('span', item.waiting ? labels.pending : states[item.status], 'state'))
-    row.title = 'View changes · ' + item.paths.join(', ')
-    row.setAttribute('aria-expanded', 'false')
-    return row
-  }
-  function turnRow(s, group) {
-    if (group.items.length === 1) return changeRow(s, group.items[0])
-    const info = summary(group.items)
-    const row = button(s, null, 'line', () => {
-      if (s.opener === row) closePicker(s)
-      else changesPanel(s, null, row, group.key)
-    })
-    const kinds = new Set(group.items.map(item => stateSquares[item.status]))
-    row.append(square(kinds.size === 1 ? [...kinds][0] : 'partial'), node('span', 'Edits to ' + info.scope, 'purpose'),
-      node('code', info.paths.join(', ')), delta(info.totals), node('span', info.labels, 'state'))
-    row.title = 'View changes · ' + info.paths.join(', ')
-    row.setAttribute('aria-expanded', 'false')
-    return row
-  }
-  function activityBlock(jobs) {
-    const box = node('details', null, 'activity')
-    const paths = new Set(jobs.flatMap(job => job.tracked_changes || []))
-    box.append(node('summary', paths.size + (paths.size === 1 ? ' file' : ' files') + ' changed while commands ran'),
-      node('p', 'Among the files Square was following. Another program may have changed them. Undo covers only the edits made by Square.', 'why'))
-    for (const path of paths) box.append(node('code', path))
-    return box
-  }
-  function changesPanel(s, item, opener = s.viewChanges || s.folder, turn = null) {
-    const {epoch, workspace} = s.data
-    const waiting = item?.waiting && item.status === 'proposed'
-    if (waiting && s.decisions.has(item.id)) {
-      if (s.opener) closePicker(s)
-      const first = s.decisions.get(item.id).box
-      first.scrollIntoView({block:'center'})
-      first.focus({preventScroll:true})
-      return
-    }
-    const box = node(waiting ? 'div' : 'article', null, 'picker changes'), header = node(waiting ? 'div' : 'header')
-    const done = button(s, 'Close', '', () => closePicker(s))
-    const title = node(waiting ? 'span' : 'strong', 'Changes')
-    if (!waiting) {
-      header.append(title, node('code', workspace))
-      if (item || turn) header.append(button(s, 'All changes', 'change', () => changesPanel(s, null, opener)))
-      header.append(done)
-    }
-    box.append(header)
-    if (!item) {
-      const sections = new Map()
-      // Only replace the activity portion on check transitions. Preserve
-      // focus and scroll position on change buttons during ordinary polling.
-      s.updateChanges = groups => {
-        if (!box.isConnected) { s.updateChanges = null; return }
-        for (const [key, section] of sections) if (!groups.has(key)) {
-          section.remove()
-          sections.delete(key)
-        }
-        for (const {key, items, jobs} of groups.values()) {
-          if (turn && key !== turn) continue
-          let section = sections.get(key)
-          if (!section) {
-            section = node('section', null, 'turn')
-            const heading = node('div', null, 'turn-title')
-            const info = summary(items)
-            const date = items[0]?.created_at_ms || jobs[0]?.started_at_ms
-            if (items.length) heading.append(node('b', info.scope), delta(info.totals))
-            else heading.append(node('b', 'Commands'))
-            if (date) heading.append(node('time', new Date(date).toLocaleString()))
-            section.append(heading)
-            for (const change of items) section.append(changeRow(s, change, opener))
-            section.append(node('div'))
-            sections.set(key, section)
-            box.append(section)
-          }
-          const activity = section.lastElementChild
-          const stamp = JSON.stringify(jobs.map(j => [j.id, j.status, j.started_at_ms, j.stop_requested, j.evidence?.state]))
-          if (stamp === activity.stamp) continue
-          activity.stamp = stamp
-          activity.replaceChildren()
-          const results = jobs.filter(j => j.check)
-          if (results.length) checks(activity, results)
-          if (jobs.some(j => j.tracked_changes?.length)) activity.append(activityBlock(jobs))
+      const gone = [], come = []
+      while (rows[i]?.kind === 'gone') gone.push(rows[i++])
+      while (rows[i]?.kind === 'come') come.push(rows[i++])
+      if (!gone.length && !come.length) out.push(rows[i++])
+      let struck = [], put = []
+      for (let n = 0; n < Math.max(gone.length, come.length); n++) {
+        const [old, now] = [gone[n], come[n]], pieces = old && now && correction(old.text, now.text)
+        if (pieces) {
+          out.push(...struck, ...put, { kind:'corrected', pieces, before:old.before, after:now.after, unfinished:now.unfinished, finished:old.unfinished && !now.unfinished })
+          struck = []
+          put = []
+        } else {
+          if (old) struck.push(old)
+          if (now) put.push(now)
         }
       }
-      openPicker(s, box, opener, done)
-      s.updateChanges(changeGroups(s))
-      return
+      out.push(...struck, ...put)
     }
+    return out
+  }
+  // The lines two versions of a file differ by, with the three around them (a moved file comes as two whole texts).
+  function compared(old, now) {
+    const [gone, come] = differing(old.map(row => row.text), now.map(row => row.text)), rows = []
+    for (let i = 0, j = 0; i < old.length || j < now.length;) {
+      if (gone[i]) rows.push(old[i++])
+      else if (come[j]) rows.push(now[j++])
+      else rows.push({ kind:'same', text:now[j].text, before:old[i++].before, after:now[j++].after })
+    }
+    const near = rows.map((_, i) => rows.slice(Math.max(0, i - 3), i + 4).some(row => row.kind !== 'same'))
+    const shown = []
+    rows.forEach((row, i) => {
+      if (!near[i]) return
+      if (shown.length && !near[i - 1]) shown.push({ kind:'gap' })
+      shown.push(row)
+    })
+    return shown
+  }
 
-    const {id} = item
-    const body = node('div'), status = node('div'), footer = node('footer')
-    status.setAttribute('role', 'status')
-    if (waiting) {
-      // Like a pending command: in the conversation, under the reply that asked for it, without taking focus.
-      box.className = 'request changes awaiting'
-      box.tabIndex = -1
-      box.setAttribute('role', 'group')
-      box.setAttribute('aria-label', 'Edit waiting for your approval')
-      header.className = 'request-line'
-      title.className = 'state'
-      title.textContent = labels.pending
-      title.setAttribute('role', 'status')
-      header.append(square('waiting'), node('p', item.description || item.paths.join(', '), 'purpose'), title)
-      const where = node('p'), details = node('div', null, 'request-body')
-      where.append('Changes ', node('code', item.paths.length === 1 ? item.paths[0] : summary([item]).scope), ' in ',
-        node('code', folderName(workspace)), ' ', delta(item))
-      where.title = workspace
-      body.className = 'diff'
-      details.append(where, body, status, footer)
-      box.append(details)
-      s.decisions.set(id, {box})
-      s.pending.prepend(box)
-    } else {
-      box.append(body, status, footer)
-      openPicker(s, box, opener, done)
+  // The files of a view, each once, with their parts: what can be taken or left on its own. An applied move and its undo
+  // come as two halves, which are one file again.
+  function changedFiles(view, undoing) {
+    const files = [], seen = new Set()
+    const part = (hunks, rows) => ({ rows, ids:hunks.map(hunk => hunk.id), selected:hunks.every(hunk => hunk.selected), needs:hunks.flatMap(hunk => hunk.depends_on || []),
+      additions:rows.filter(row => row.kind === 'come').length, deletions:rows.filter(row => row.kind === 'gone').length })
+    for (const file of view.files) {
+      const move = view.moves?.find(paths => paths.includes(file.path)), hunks = file.hunks || []
+      const halves = move && (undoing ? [...move].reverse() : move).map(path => view.files.find(half => half.path === path))
+      if (seen.has(file.path)) continue
+      if (halves?.every(Boolean)) {
+        const [from, to] = halves, both = halves.flatMap(half => half.hunks || [])
+        const rows = half => (half.hunks || []).flatMap(hunk => diffLines(hunk.diff))
+        seen.add(from.path).add(to.path)
+        files.push({ ...to, kind:'move', from:from.path, parts:both.length ? [part(both, compared(rows(from), rows(to)))] : [] })
+      } else files.push({ ...file, path:file.to || file.path, from:file.to && file.path, parts:hunks.map(hunk => part([hunk], diffLines(hunk.diff))) })
     }
+    return files
+  }
 
-    let loading = false
-    const current = () => active(s) && box.isConnected && s.data.epoch === epoch
-    const fetchChange = request => invoke('command_changes', {epoch, request:{id, ...request}})
-    const say = (text, error = false) => {
-      status.className = error ? 'error' : 'why'
-      status.textContent = text
+  // Characters that draw nothing, or draw what is not written, are shown by their code.
+  const visible = text => text.replace(/(?![\t\n])[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu,
+    c => '\\u' + c.codePointAt(0).toString(16).padStart(4, '0'))
+  // A long stretch that did not change keeps what stands beside a correction. The rest is one click away.
+  const NEAR = 70
+  function stretch(text, changedBefore, changedAfter) {
+    const from = changedBefore || !changedAfter ? text.lastIndexOf(' ', NEAR) + 1 || NEAR : 0
+    const to = changedAfter ? text.indexOf(' ', text.length - NEAR) + 1 || text.length - NEAR : text.length
+    if (to - from < NEAR) return [visible(text)]
+    const rest = node('button', '…', 'far')
+    rest.type = 'button'
+    rest.title = 'Show the rest of the line'
+    rest.setAttribute('aria-label', rest.title)
+    listen(rest, 'click', () => {
+      toggled(rest)
+      rest.replaceWith(visible(text.slice(from, to)))
+    })
+    return [visible(text.slice(0, from)), rest, visible(text.slice(to))]
+  }
+  const signs = { gone:['−', 'Removed: '], come:['+', 'Added: '], corrected:['', 'Corrected: '], same:['', ''] }
+  // Numbers are those of the file as it is now (`side`): a line that is not in it has none, unless none of them is.
+  function textBlock(rows, side) {
+    const block = node('div', null, 'text'), at = rows.some(row => row[side] != null) ? side : side === 'before' ? 'after' : 'before'
+    const lines = corrected(rows), room = Math.round(2 * innerHeight / 19)
+    const draw = row => {
+      const line = node('div', null, row.kind), text = node('span')
+      if (row.kind === 'gap') return line
+      const [sign, spoken] = signs[row.kind]
+      if (spoken) text.append(node('span', spoken, 'spoken'))
+      if (row.kind === 'corrected') row.pieces.forEach(({ gone, come, same }, i, all) => {
+        if (gone) text.append(node('del', visible(gone)))
+        if (come) text.append(node('ins', visible(come)))
+        text.append(...stretch(same, !!(gone || come), i + 1 < all.length))
+      })
+      else if (row.kind === 'same') text.append(...stretch(row.text, false, false))
+      else {
+        const shown = visible(row.text), words = shown.trimStart()
+        text.append(shown.slice(0, shown.length - words.length), node(row.kind === 'gone' ? 'del' : 'ins', words))
+      }
+      line.append(node('i', row[at] ?? ''), node('i', sign), text)
+      if (row.unfinished || row.finished) line.append(node('small', row.finished ? 'line break added at the end' : 'no line break at the end'))
+      return line
     }
-    function offerPatch(patch) {
-      // WebViews can silently decline a download. Keep a selectable copy
-      // in the card even when the download click appeared to succeed.
-      const copy = node('textarea', null, 'export')
-      copy.readOnly = true
-      copy.value = patch
-      copy.setAttribute('aria-label', 'Exported patch')
-      const select = button(s, 'Select patch text', 'change', () => {copy.focus(); copy.select()})
-      status.replaceChildren(node('p', 'If the download did not start, copy the patch below.'), copy, select)
+    block.append(...lines.slice(0, room).map(draw))
+    if (lines.length > room) {
+      const rest = node('button', 'Show the other ' + plural(lines.length - room, 'line'), 'more-lines')
+      rest.type = 'button'
+      listen(rest, 'click', () => {
+        toggled(rest)
+        rest.replaceWith(...lines.slice(room).map(draw))
+      })
+      block.append(rest)
+    }
+    return block
+  }
+  // Where a part stands in the file as it is now.
+  function placeOf(rows, side) {
+    const numbers = rows.filter(row => row.kind !== 'same' && row[side] != null).map(row => row[side])
+    if (numbers.length) return numbers.length === 1 ? 'Line ' + numbers[0] : 'Lines ' + numbers[0] + '–' + numbers.at(-1)
+    const first = rows.findIndex(row => row.kind !== 'same')
+    return first > 0 ? 'After line ' + rows[first - 1][side] : 'At the start'
+  }
+
+  // Proposals, receipts and exact diffs come from the broker, never from transcript markup. A trace slot is only a place.
+  const states = {proposed:['ready', 'Proposed'], declined:['spent', 'Discarded'], applied:['complete', ''], partial:['partial', 'Partly undone'],
+    needs_recovery:['error', 'Needs recovery'], changed:['empty', 'Changed since'], undone:['spent', 'Undone'], unchanged:['spent', 'Not applied']}
+  const groups = (list, by) => [...list.reduce((all, item) => all.set(by(item), [...all.get(by(item)) || [], item]), new Map())]
+  // The edits to list: neither a request nor a proposal that came to nothing.
+  const listed = s => s.changes.filter(item => !item.waiting && item.status !== 'declined')
+  // A reply that made several edits has one more line, after the last: they are read there as one, each file once, and
+  // undone together. It is named by its turn.
+  function replies(s) {
+    const made = s.changes.filter(item => ['applied', 'partial', 'changed', 'undone', 'needs_recovery'].includes(item.status))
+    return groups(made, item => item.turn_id).filter(([, items]) => items.length > 1).map(([turn, items]) => {
+      const undone = items.filter(item => item.status === 'undone').length
+      items.sort((a, b) => b.created_at_ms - a.created_at_ms)
+      return { id:turn, last:items[0], count:items.length, can_undo:items.some(item => item.can_undo), paths:[...new Set(items.flatMap(names))], items,
+        status:items.some(item => item.status === 'needs_recovery') ? 'needs_recovery' : undone === items.length ? 'undone' : undone || items.some(item => item.status === 'partial') ? 'partial' : 'applied' }
+    })
+  }
+  // The files of an edit, a moved one under its new name.
+  const names = item => item.paths.filter(path => !item.moves?.some(([from]) => from === path))
+  function size(additions, deletions) {
+    const el = node('span', null, 'size')
+    if (additions) el.append(node('span', '+' + additions, 'plus'))
+    if (deletions) el.append(node('span', '−' + deletions, 'minus'))
+    return el
+  }
+  // What an edit's own line says: its state in a word only when there is more to say than its size.
+  function showEdit(row, item) {
+    const [chosen, offered] = item.parts || [], some = item.status === 'applied' && chosen < offered
+    const [look, word] = some ? ['partial', chosen + ' of ' + offered + ' parts'] : states[item.status]
+    mark(row.mark, look)
+    set(row.purpose, item.description ?? `All ${item.count} edits of this reply`)
+    set(row.text, names(item).join(', '))
+    row.text.title = item.paths.join(', ')
+    row.measure.replaceChildren(...!item.items && ['applied', 'proposed', 'changed'].includes(item.status) ? size(item.additions, item.deletions).childNodes : [])
+    return [look, word]
+  }
+
+  // The inside of an edit: what it changes, then what the user can do with it. A request shows it under the reply, an
+  // opened line in place, and the undo of either is the same view turned back. Ticks only choose among the broker's
+  // parts: each new choice is read back, and its digest is what the button confirms.
+  // The edits of a reply (`whole`) are read and undone all together, so their parts have no ticks.
+  function editView(s, id, { element, body, said, error, actions }, waiting, whole) {
+    const { epoch } = s.data
+    let latest = 0
+    const current = () => active(s) && body.isConnected && s.data.epoch === epoch
+    const ask = request => invoke('command_changes', {epoch, request:{[whole ? 'turn' : 'id']:id, ...request}})
+    // What is on the page stays when a reading is refused, unless the caller has something to show instead.
+    async function read(request, use, refused) {
+      const mine = ++latest
+      error.textContent = ''
       try {
-        const a = node('a')
-        a.href = URL.createObjectURL(new Blob([patch], {type:'text/plain;charset=utf-8'}))
-        a.download = 'square-changes.patch'
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(a.href), 0)
-      } catch {
-        copy.focus()
-        copy.select()
+        const view = await ask(request)
+        if (mine !== latest || !current()) return
+        if (view.id !== id) throw Error('This edit is no longer available.')
+        use(view)
+      } catch (reason) {
+        if (mine !== latest || !current()) return
+        if (refused) return refused(told(reason))
+        error.textContent = told(reason)
+        if (!body.childElementCount) actions.replaceChildren(...(waiting ? [skip()] : []), button(s, 'Try again', '', () => open()))
       }
-      status.scrollIntoView({block:'nearest'})
     }
     async function commit(request) {
-      if (loading || !current()) return
-      loading = true
+      if (!current()) return
+      latest++
       s.busy = true
       s.revision++
       setStale(s, true)
-      say('Working…')
+      error.textContent = ''
       try {
-        const result = await fetchChange(request)
+        const result = await ask(request)
         if (!current()) return
-        if (request.verb === 'export') {
-          if (typeof result.patch !== 'string') throw Error('Could not export this selection.')
-          offerPatch(result.patch)
-        } else {
-          if (!waiting) closePicker(s)
-          s.notice.textContent = result.message || ''
-          s.changeStamp = null
-        }
-      } catch (error) {
-        if (current()) say(String(error), true)
+        if (request.verb === 'export') return offerPatch(result.patch)
+        s.decided = id
+        s.notice.textContent = result.message || ''
+        if (result.reason) s.error.textContent = result.message
+        s.changeStamp = null
+      } catch (reason) {
+        if (current()) error.textContent = told(reason)
       } finally {
-        loading = s.busy = false
+        s.busy = false
         refresh(s)
       }
     }
-    function checks(target, results) {
-      if (!Array.isArray(results)) return
-      target.append(node('p', results.length ? 'Checks in this reply' : 'No check was recorded in this reply.', 'why'))
-      for (const job of results) {
-        const earlier = job.evidence?.state === 'earlier_version'
-        const row = node('div', null, 'check-line' + (earlier ? ' stale' : ''))
-        row.append(node('b', checkLabel(job)))
-        if (Number.isFinite(job.started_at_ms)) row.append(node('small', new Date(job.started_at_ms).toLocaleTimeString()))
-        if (earlier) row.append(node('span', 'A file changed since: this result is about an earlier version.', 'why'))
-        else if (job.evidence?.state === 'partial') row.append(node('span', 'The files Square follows did not change. What else it depends on was not checked.', 'why'))
-        const details = node('details')
-        details.append(node('summary', 'Check details'))
-        if (job.command) details.append(node('code', job.command))
-        for (const input of job.evidence?.inputs || []) {
-          details.append(node('div', input.path + ' · ' + input.state))
-        }
-        row.append(details)
-        target.append(row)
-      }
+    const skip = () => button(s, waiting ? 'Skip' : 'Discard', '', () => commit({verb:'discard'}))
+    // WebViews can silently decline a download: a copy to select stays in the view.
+    function offerPatch(patch) {
+      const copy = node('textarea', null, 'export'), link = node('a')
+      copy.readOnly = true
+      copy.value = patch
+      copy.setAttribute('aria-label', 'Exported patch')
+      body.querySelector('.exported')?.remove()
+      const box = node('div', null, 'exported')
+      box.append(node('p', 'If the download did not start, copy the patch below.'), copy)
+      body.append(box)
+      link.href = URL.createObjectURL(new Blob([patch], {type:'text/plain;charset=utf-8'}))
+      link.download = 'square-changes.patch'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 0)
+      copy.focus()
+      copy.select()
     }
-    async function review() {
-      if (loading || !current()) return
-      loading = true
-      say('Preparing snapshot…')
-      try {
-        const view = await fetchChange({verb:'review'})
-        if (!current()) return
-        if (view.id !== id || !Array.isArray(view.paths)) throw Error('This change is unavailable.')
-        title.textContent = 'Review snapshot'
-        body.replaceChildren(node('p', view.description), node('p', view.warning, 'why'))
-        if (view.intent) body.append(node('div', 'Original request', 'snapshot-label'), node('p', view.intent, 'asked'))
-        checks(body, view.checks)
-        const details = node('details')
-        details.append(node('summary', 'Technical details and file versions'),
-          node('pre', JSON.stringify({checks:view.checks, versions:view.versions}, null, 2)))
-        body.append(details, node('div', 'Applied changes', 'snapshot-label'), diffBlock(view.patch, 'snapshot'))
-        footer.replaceChildren(button(s, 'Back', '', () => preview(false)))
-        say('')
-        if (view.token) {
-          say('Your next message sends the original request, this diff and check details to the same model. The review excludes chat history and raw logs. It cannot run commands or edit files.')
-          footer.append(button(s, 'Use in next message', 'approve', () => {
-            if (!current() || !s.code) return
-            chooseCode(s, {intent:'review', review_token:view.token, approved:true,
-              targets:view.paths.map(path => ({kind:'file', path}))})
-            clearReminder(s)
-            closePicker(s)
-            s.code.focus()
-          }))
-        }
-        header.scrollIntoView({block:'nearest'})
-      } catch (error) {
-        if (current()) say(String(error), true)
-      } finally {
-        loading = false
-      }
+
+    const show = (view, request, use, refused) => {
+      element.dataset.view = view
+      read(request, use, refused)
     }
-    function draw(view, undoing, focusId) {
-      const proposed = view.status === 'proposed'
-      const selectable = proposed || undoing
-      if (waiting && proposed) {
-        box.querySelector('.delta').replaceWith(delta(view))
-        body.replaceChildren()
-      } else {
-        title.textContent = undoing ? 'Preview undo' : states[view.status]
-        body.replaceChildren(node('p', view.description))
-      }
-      if (!selectable) {
-        // The signed preview narrows check observations to this receipt.
-        // Keep it separate from live, turn-wide activity in the overview.
-        const snapshot = node('div', null, 'turn-title')
-        snapshot.append(node('span', 'Status as of ' + new Date().toLocaleTimeString(), 'why'),
-          button(s, 'Refresh status', 'change', () => preview(false)))
-        body.append(snapshot)
-      }
-      if (!undoing) {
-        if (view.status === 'applied') checks(body, view.checks)
-        const jobs = s.data.jobs.filter(j => localActivity(s, j) && j.turn_id === item.turn_id && j.tracked_changes?.length)
-        if (jobs.length) body.append(activityBlock(jobs))
-      }
-      if (view.warning) body.append(node('p', view.warning, 'caution'))
-      if (proposed && !view.writable) body.append(node('p', 'Read only. You can export this patch.', 'why'))
-      if (!selectable && view.files.some(f => f.hunks?.length)) body.append(node('div', 'Diff as applied', 'snapshot-label'))
-      else if (!selectable && view.status === 'applied') body.append(node('p', 'Saved diff unavailable.', 'why'))
-      const choices = [], picked = [], jump = node('nav', null, 'jump')
-      if (view.files.length > 1) {
-        jump.setAttribute('aria-label', 'Jump to file')
-        body.append(jump)
-      }
-      for (const file of view.files) {
-        const group = node('section', null, 'file')
-        const top = node('div', null, 'file-title')
-        const name = file.to ? file.path + ' → ' + file.to : file.path
-        if (view.files.length > 1) {
-          group.tabIndex = -1
-          const link = button(s, name, 'change', () => {
-            group.focus({preventScroll:true})
-            group.scrollIntoView({block:'start'})
-          })
-          link.title = name
-          jump.append(link)
-        }
-        const kinds = {edit:'Edit', create:'Create', move:'Move', delete:'Delete'}
-        top.append(node('span', kinds[file.kind] || file.kind || 'File', 'state'), node('code', name), delta(file))
-        if (!selectable && file.can_undo && view.files.length > 1) {
-          top.append(button(s, 'Undo file…', 'change', () => {
-            const paths = new Set([file.path])
-            // A prerequisite cannot be reverted while a dependent still needs it.
-            for (const path of paths) {
-              for (const pair of view.moves || []) if (pair.includes(path)) pair.forEach(p => paths.add(p))
-              for (const [dependent, required] of Object.entries(view.dependencies || {})) {
-                if (required.includes(path)) paths.add(dependent)
-              }
-            }
-            preview(true, {paths:view.files.filter(f => f.can_undo && paths.has(f.path)).map(f => f.path)})
-          }))
-        }
-        group.append(top)
-        if (file.existing) group.append(node('div', 'Existing changes · ' + file.existing, 'status'))
-        if (file.status) group.append(node('div', file.status, 'status'))
-        for (const [index, hunk] of (file.hunks || []).entries()) {
-          const part = node('div', null, selectable && !hunk.selected ? 'off' : '')
-          if (selectable) {
-            const check = node('input'), label = node('label')
-            check.type = 'checkbox'
-            check.checked = !!hunk.selected
-            const text = file.hunks.length > 1 ? 'Part ' + (index + 1) + ' of ' + file.hunks.length : 'Include file'
-            check.setAttribute('aria-label', text + ' · ' + name)
-            label.append(check, text)
-            part.append(label)
-            choices.push({path:file.path, hunk, check})
-            if (hunk.selected) picked.push(hunk.id)
-            listen(check, 'change', event => {
-              const enabled = check.checked
-              check.checked = !!hunk.selected
-              if (!event.isTrusted || !current() || s.stale || s.busy || loading) return
-              const next = new Set(picked)
-              // Keep both sides of a move together. Follow the actual
-              // prerequisite IDs when selecting or excluding dependent edits.
-              const pair = undoing ? view.moves?.find(paths => paths.includes(file.path)) : null
-              for (const option of choices) {
-                if (option.hunk.id !== hunk.id && !pair?.includes(option.path)) continue
-                if (enabled) next.add(option.hunk.id)
-                else next.delete(option.hunk.id)
-              }
-              for (let size = -1; size !== next.size;) {
-                size = next.size
-                for (const {hunk} of choices) if (next.has(hunk.id)) {
-                  for (const dep of hunk.depends_on || []) if (!next.has(dep)) {
-                    if (enabled) next.add(dep)
-                    else next.delete(hunk.id)
-                  }
-                }
-              }
-              preview(undoing, selection(next), hunk.id)
-            })
-          }
-          if (hunk.diff) part.append(diffBlock(hunk.diff))
-          group.append(part)
-        }
-        body.append(group)
-      }
-      function selection(ids) {
+    const open = (why = '') => show('edit', {verb:'preview'}, view => {
+      draw(view)
+      error.textContent = why
+    })
+    // Back to the edit, from its line: the buttons of a long text are far below it.
+    const back = why => {
+      open(why)
+      element.firstElementChild.focus()
+    }
+    const undo = () => {
+      toggled(element)
+      show('undo', {verb:'preview_undo'}, view => draw(view, true), back)
+    }
+    function draw(view, undoing = false) {
+      const proposed = view.status === 'proposed', side = proposed || undoing ? 'before' : 'after'
+      const files = changedFiles(view, undoing), parts = !whole && (proposed || undoing) ? files.flatMap(file => file.parts) : []
+      const chosen = new Set(parts.filter(part => part.selected)), owner = new Map(parts.flatMap(part => part.ids.map(id => [id, part])))
+      const follow = []   // What a new choice changes on the page.
+      let {digest} = view
+
+      const selection = () => {
+        if (whole) return {}
+        const ids = new Set([...chosen].flatMap(part => part.ids))
         if (!undoing) return {selected:[...ids]}
         const hunks = Object.create(null)
-        for (const {path, hunk} of choices) {
-          hunks[path] ??= []
-          if (ids.has(hunk.id)) hunks[path].push(hunk.id)
-        }
+        for (const file of view.files) hunks[file.path] = (file.hunks || []).map(hunk => hunk.id).filter(id => ids.has(id))
         return {paths:Object.keys(hunks), hunks}
       }
-      const actions = node('div', null, 'controls')
-      const execute = (label, verb, cls = '') => button(s, label, cls, () =>
-        commit({verb, digest:view.digest, ...selection(new Set(picked))}))
-      const note = selectable ? picked.length + ' of ' + choices.length + ' selected'
-        : item.paths.length === 1 ? '1 file' : item.paths.length + ' files'
-      footer.replaceChildren(node('span', note, 'why'), actions)
-      if (proposed && picked.length && view.digest) actions.append(execute('Export patch', 'export', waiting ? 'change' : ''))
-      if (undoing) actions.append(button(s, 'Cancel', '', () => preview(false)))
-      else if (proposed) actions.append(button(s, waiting ? 'Skip' : 'Discard proposal', '', () => commit({verb:'discard'})))
-      else if (view.can_undo) actions.append(button(s, 'Undo…', '', () => preview(true)))
-      if (!undoing && view.status === 'applied') {
-        actions.append(button(s, view.retry_review ? 'Retry review…' : 'Review changes…', '', review))
-      }
-      if (picked.length && view.digest) {
-        if (undoing) actions.append(execute('Undo selected', 'undo', 'approve'))
-        else if (view.writable) actions.append(execute(waiting ? 'Apply and continue' : 'Apply selected', 'apply', 'approve'))
-      }
-      const focus = choices.find(c => c.hunk.id === focusId)
-      if (focus) focus.check.focus({preventScroll:true})
-      else if (undoing) header.scrollIntoView({block:'nearest'})
-    }
-    async function preview(undoing, args = {}, focusId) {
-      if (loading || !current()) return
-      loading = true
-      say('Preparing preview…')
-      try {
-        const view = await fetchChange({verb:undoing ? 'preview_undo' : 'preview', ...args})
-        if (!current()) return
-        if (view.id !== id || !Array.isArray(view.files)) throw Error('The preview is no longer available.')
-        draw(view, undoing, focusId)
-        say('')
-      } catch (error) {
-        if (current()) {
-          say(String(error), true)
-          if (waiting && !body.childElementCount) footer.replaceChildren(
-            button(s, 'Skip', '', () => commit({verb:'discard'})),
-            button(s, 'Retry preview', 'change', () => preview(false)))
+      function choose(list, on) {
+        for (const part of list) on ? chosen.add(part) : chosen.delete(part)
+        // Taking a part takes what it needs. Leaving one leaves the parts that need it.
+        for (let size = -1; size !== chosen.size;) {
+          size = chosen.size
+          for (const part of [...chosen]) for (const need of part.needs) {
+            if (!owner.has(need) || chosen.has(owner.get(need))) continue
+            if (on) chosen.add(owner.get(need))
+            else chosen.delete(part)
+          }
         }
-      } finally {
-        loading = false
+        digest = null
+        for (const update of follow) update()
+        if (chosen.size) read({verb:undoing ? 'preview_undo' : 'preview', ...selection()}, next => {
+          ({digest} = next)
+          settle()
+        })
       }
+      function tick(list, label) {
+        const box = node('input')
+        box.type = 'checkbox'
+        if (label) box.setAttribute('aria-label', label)
+        const update = () => {
+          const taken = list.filter(part => chosen.has(part)).length
+          box.checked = taken === list.length
+          box.indeterminate = taken > 0 && taken < list.length
+        }
+        follow.push(update)
+        update()
+        listen(box, 'change', event => {
+          const on = box.checked
+          update()
+          if (event.isTrusted && current() && !s.stale && !s.busy) choose(list, on)
+        })
+        return box
+      }
+      // The size of the parts that are kept.
+      function total(list) {
+        const el = node('span', null, 'size'), kept = () => parts.length ? list.filter(part => chosen.has(part)) : list
+        const update = () => el.replaceChildren(...size(kept().reduce((n, part) => n + part.additions, 0), kept().reduce((n, part) => n + part.deletions, 0)).childNodes)
+        follow.push(update)
+        update()
+        return el
+      }
+      function describe(file) {
+        const outcomes = {Undone:'undone', Partial:'partly undone', Conflict:'changed since', Unknown:'could not be checked', Unchanged:'not applied'}
+        const kinds = undoing ? {create:'comes back', delete:'goes away'} : {create:'new', delete:'deleted'}
+        const note = [file.from ? 'moved from ' + file.from : kinds[file.kind],
+          !proposed && !undoing && files.length > 1 && outcomes[file.status]].filter(Boolean).join(' · ')
+        return [node('code', file.path), node('span', note, file.kind === 'delete' && !undoing ? 'note minus' : 'note'), total(file.parts)]
+      }
+      function fileBlock(file, unfolded) {
+        const alone = files.length === 1, block = node(alone ? 'div' : 'details', null, 'file')
+        if (!alone) {
+          const line = node('summary', null, 'file-line')
+          if (parts.length > 1 && file.parts.length) line.append(tick(file.parts, file.path))
+          line.append(...describe(file))
+          block.append(line)
+          block.open = unfolded
+        }
+        for (const part of file.parts) {
+          const place = node('div', null, 'place')
+          if (parts.length && file.parts.length > 1) {
+            const label = node('label')
+            label.append(tick([part]), placeOf(part.rows, side))
+            place.append(label)
+          }
+          const update = () => place.classList.toggle('off', parts.length > 0 && !chosen.has(part))
+          follow.push(update)
+          update()
+          place.append(part.rows.length ? textBlock(part.rows, side) : node('p', file.from ? 'The text is the same.' : 'The file is empty.', 'nothing'))
+          block.append(place)
+        }
+        if (!file.parts.length) block.append(node('p', file.from ? 'The text is the same.' : 'The text of this edit is no longer kept.', 'nothing'))
+        return block
+      }
+
+      const sheet = node('div', null, 'sheet'), notes = []
+      // One column of line numbers for the whole edit, so that its parts stand on one margin.
+      const last = files.flatMap(file => file.parts).flatMap(part => part.rows).reduce((most, row) => Math.max(most, row.before ?? 0, row.after ?? 0), 0)
+      sheet.style.setProperty('--digits', String(last).length)
+      let lines = 0
+      // The files are open as long as they fit in the window together.
+      for (const file of files) {
+        sheet.append(fileBlock(file, !lines || lines < innerHeight / 19))
+        lines += file.parts.reduce((n, part) => n + part.rows.length, 0)
+      }
+      if (undoing) notes.push(node('p', (whole ? 'Undo all the edits of this reply?' : 'Undo this edit?') + ' The struck text goes away and the text in green comes back.'))
+      else if (view.status === 'undone') notes.push(node('p', whole ? 'The edits as they were before you undid them.' : 'The edit as it was before you undid it.'))
+      else if (view.status === 'declined') notes.push(node('p', 'The edit as it was proposed. Nothing was changed.'))
+      else if (view.files.some(file => file.undone)) notes.push(node('p', 'The whole edit' + (whole ? 's' : '') + ', with the parts you undid since.'))
+      else if (whole && !files.length) notes.push(node('p', 'These edits cancel out: every file is as it was before the reply.'))
+      if (view.warning) notes.push(node('p', view.warning, 'caution'))
+      for (const deleted of [false, true]) {
+        const open = files.filter(file => file.existing && (file.kind === 'delete') === deleted).map(file => file.path)
+        if (open.length) notes.push(node('p', (files.length === 1 ? 'This file has' : open.join(', ') + (open.length === 1 ? ' has' : ' have')) + ' changes not committed yet.'
+          + (!deleted ? '' : open.length === 1 ? ' They are deleted with it.' : ' They are deleted with them.')))
+      }
+      if (files.length === 1) {
+        const which = node('p', null, 'which'), [path, note, size] = describe(files[0])
+        which.append(path, note, ...waiting ? [size] : [])
+        notes.unshift(which)
+      }
+      sheet.hidden = !files.length
+      body.replaceChildren(...notes, sheet, ...(undoing || proposed ? [] : checkLines(view.checks)))
+
+      // The buttons.
+      let confirm
+      function settle() {
+        if (!confirm) return
+        const some = chosen.size < parts.length ? ' ' + chosen.size + ' of ' + parts.length : ''
+        set(confirm, (undoing ? whole ? 'Undo all' : 'Undo' : 'Apply') + some + (waiting ? ' and continue' : ''))
+        hold(s, confirm, !digest || !whole && !chosen.size)
+      }
+      said.replaceChildren()
+      actions.replaceChildren()
+      if (proposed && !view.writable) said.append('Read only: this edit can be exported, not applied. ')
+      if (proposed) said.append(button(s, 'Export patch', 'quiet', () => { if (digest && chosen.size) commit({verb:'export', digest, ...selection()}) }))
+      if (undoing) actions.append(button(s, whole ? 'Keep them' : 'Keep it', '', back))
+      else if (proposed) actions.append(skip())
+      else if (view.can_review) said.append(button(s, view.retry_review ? 'Ask again for a second reading…' : 'Ask for a second reading…', 'quiet', review))
+      if (undoing || proposed && view.writable) {
+        confirm = button(s, '', 'approve', () => commit({verb:undoing ? 'undo' : 'apply', digest, ...selection()}))
+        follow.push(settle)
+        actions.append(confirm)
+        settle()
+      }
+      if (undoing) actions.firstChild.focus({preventScroll:true})
     }
-    preview(false)
+    // The checks of the reply, as far as they bear on the files of this edit.
+    function checkLines(checks) {
+      return (checks || []).map(check => {
+        const job = s.data.jobs.find(job => job.id === check.id), line = node('div', null, 'line check'), row = cells(line)
+        const { look, word, ...more } = standing({ ...check, check:true }), note = node('span', null, 'why')
+        mark(row.mark, look)
+        row.purpose.textContent = job?.reason || 'Check'
+        row.text.textContent = job?.command || ''
+        remark(note, more)
+        row.state.append(node('span', word, look === 'error' ? 'error' : ''), note)
+        row.measure.textContent = check.started_at_ms == null ? '' : moment(check.started_at_ms)
+        line.title = coverage(check)
+        return line
+      })
+    }
+    // A second reading leaves this conversation behind: what the next message would send is all said here.
+    function review() {
+      toggled(element)
+      show('reading', {verb:'review'}, view => {
+        const box = node('div'), note = node('p', view.warning, 'why')
+        body.append(box)
+        said.replaceChildren()
+        actions.replaceChildren(button(s, 'Back', '', back))
+        if (!view.token) return box.append(note)
+        const sent = node('details', null, 'exact'), list = node('div')
+        list.append(node('span', 'Your request', 'heading'), node('p', view.intent), node('span', 'The change', 'heading'), node('pre', view.patch),
+          node('span', 'Checks and versions of the files', 'heading'), node('pre', JSON.stringify({checks:view.checks, versions:view.versions}, null, 2)))
+        sent.append(node('summary', 'Exactly what is sent'), list)
+        box.append(node('p', 'Your next message sends your original request, this change and its checks to the same model, and nothing else of the conversation. The model can run no command and edit no file.'), sent, note)
+        actions.append(button(s, 'Use in next message', 'approve', () => {
+          if (!current() || !s.code) return
+          // In the panel, which closes, the line closes with it.
+          if (s.config.contains(element)) element.open = false
+          else open()
+          focusNext(s, {intent:'review', review_token:view.token, approved:true, targets:view.paths.map(path => ({kind:'file', path}))})
+        }))
+      })
+    }
+    function close() {
+      latest++
+      delete element.dataset.view
+      for (const part of [body, said, actions, error]) part.replaceChildren()
+    }
+    return { open, undo, close }
+  }
+
+  // An edit that waits: a request like a command's, with its text in it.
+  function editRequest(s, item) {
+    const asked = request('Edit', item.description)
+    return { ...asked, ...editView(s, item.id, asked, true) }
+  }
+  // An edit that was made, or drafted: one line where it happened, which opens on its text. `whole`: all those of a reply.
+  function editRow(s, id, whole) {
+    const element = node('details', null, 'row'), line = node('summary', null, 'line'), row = cells(line), word = node('span')
+    const place = node('div', null, 'details'), body = node('div', null, 'stack'), error = node('p', null, 'error'), foot = node('div', null, 'actions')
+    const said = node('div', null, 'said'), actions = node('div', null, 'controls')
+    error.setAttribute('role', 'alert')
+    foot.append(error, said, actions)
+    place.append(body, foot)
+    element.append(line, place)
+    row.text.className = 'shown-below'
+    watchHeight(element, body)
+    const view = editView(s, id, { element, body, said, error, actions }, false, whole)
+    const undo = button(s, whole ? 'Undo all…' : 'Undo…', 'quiet undo', () => {
+      element.open = true
+      view.undo()
+    })
+    row.state.append(word, undo)
+    let seen
+    listen(element, 'toggle', () => {
+      if (!element.open) view.close()
+      else if (!element.dataset.view) view.open()
+    })
+    return { element, update(item) {
+      const [look, outcome] = showEdit(row, item), stamp = JSON.stringify((item.items || [item]).map(({ id, status, can_undo, parts }) => [id, status, can_undo, parts]))
+      set(word, outcome || 'Applied')
+      word.className = !outcome ? 'spoken' : look === 'error' ? 'error' : ''
+      undo.hidden = !item.can_undo
+      // A second undo can leave the line as it was: the decision too brings the edit back.
+      if (element.open && (seen !== undefined && seen !== stamp || s.decided === id)) view.open()
+      seen = stamp
+    } }
+  }
+
+  // The edits of the conversation in the notebook, the latest first, each with the way to it. The page is told how many
+  // which are here and how many files they changed, never what was done: it lists the others from its saved receipts.
+  function showChanges(s, host, root) {
+    const made = listed(s).sort((a, b) => (b.created_at_ms ?? Infinity) - (a.created_at_ms ?? Infinity)), [, saved, list] = root.children
+    const whole = new Map(replies(s).map(reply => [reply.last.id, reply])), rows = made.flatMap(item => whole.has(item.id) ? [whole.get(item.id), item] : [item])
+    const key = JSON.stringify([s.epoch, rows.map(item => [item.id, item.status, item.parts, item.count])])
+    if (list.dataset.key === key) return
+    list.dataset.key = key
+    saved.hidden = made.length > 0
+    list.replaceChildren(...rows.map(item => {
+      const line = button(s, null, null, () => goTo(s, item.id, host, line)), edit = node('span', null, 'edit')
+      const row = { mark:node('span', null, 'mark'), purpose:node('span', null, 'purpose'), text:node('span', null, 'files'), measure:node('span', null, 'now') }
+      const [, word] = showEdit(row, item)
+      if (item.items) row.purpose.textContent = `All ${item.count} edits of one reply`
+      edit.append(row.purpose, row.text)
+      line.append(row.mark, edit, node('span', word, 'now'), row.measure)
+      return line
+    }))
+    const files = new Set(made.filter(item => !['proposed', 'undone', 'unchanged'].includes(item.status)).flatMap(names)).size
+    host.dispatchEvent(new CustomEvent('listed', {detail:{edits:made.map(item => item.id), files}}))
+  }
+  // To the edit where it was made, or above the message box when that part of the conversation is not on the page. The
+  // page first uncovers the conversation, where the notebook hides it.
+  function goTo(s, id, host, line) {
+    host.dispatchEvent(new Event('reveal'))
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const element = (s.edits.get(id) || s.wholes.get(id))?.element
+      if (!element || !active(s)) return
+      if (s.opener) closePicker(s)
+      if (!element.isConnected) {
+        const { box, body, close } = panel(s, s.wholes.has(id) ? 'Edits' : 'Edit', folderName(s.data.workspace))
+        body.append(element)
+        openPicker(s, box, line, close)
+        s.far = id
+        element.open = true
+        return
+      }
+      element.open = true
+      element.scrollIntoView({block:'start'})
+      toggled(element, true, true)
+      element.querySelector('summary').focus({preventScroll:true})
+    }))
   }
 
   function clearChanges(s) {
-    for (const {box} of s.decisions.values()) box.remove()
-    s.decisions.clear()
-    for (const row of s.changeRows.values()) row.remove()
-    s.changeRows.clear()
+    for (const list of [s.decisions, s.edits, s.wholes]) {
+      for (const entry of list.values()) entry.element.remove()
+      list.clear()
+    }
     s.changes = []
-    if (s.config.querySelector('.changes')) closePicker(s)
+    if (s.far) closePicker(s)
   }
 
+  // Read the list again when the broker says it moved, or when the user comes back to the window: files can change
+  // outside. Lines and requests stay as they are, with what the user chose in them, until the folder's grant ends.
   async function loadChanges(s, data, revision) {
     const {epoch, change_version} = data
     const stamp = data.linked && !data.disconnected && s.chat && change_version != null
       ? JSON.stringify([epoch, change_version]) : null
+    if (s.changeEpoch !== epoch || !stamp) clearChanges(s)
+    s.changeEpoch = epoch
     if (s.changeStamp === stamp) return
-    clearChanges(s)
-    if (s.epoch !== epoch) s.notice.textContent = ''
     s.changeStamp = null
     if (!stamp) return
     try {
       const result = await invoke('command_changes', {epoch, request:{verb:'list'}})
       if (!active(s) || revision !== s.revision) return
-      s.changes = result.changes.filter(item => item.id && Object.hasOwn(states, item.status))
-      for (const id of s.checked) if (!s.changes.some(item => item.id === id && item.preflight)) s.checked.delete(id)
+      const changes = result.changes.filter(item => item.id && Object.hasOwn(states, item.status))
+      for (const id of s.checked) if (!changes.some(item => item.id === id && item.preflight)) s.checked.delete(id)
       // The signed bridge attaches the editor's current unsaved paths.
       // Only the runtime can decide whether the live edit may auto-apply.
       // Never replay an uncertain write. Re-read the journal or show the diff.
-      const check = s.changes.find(item => item.status === 'proposed' && item.preflight && !s.checked.has(item.id))
+      const check = changes.find(item => item.status === 'proposed' && item.preflight && !s.checked.has(item.id))
       if (check) {
         s.checked.add(check.id)
-        s.changes = []
         try {
           await invoke('command_changes', {epoch, request:{verb:'preflight', id:check.id}})
         } catch (error) {
-          if (active(s) && revision === s.revision) s.notice.textContent = String(error)
+          if (active(s) && revision === s.revision) s.error.textContent = told(error)
         }
         s.dirty = true
         return
       }
+      s.changes = changes
       s.changeStamp = stamp
     } catch (error) {
-      if (active(s) && revision === s.revision) s.notice.textContent = 'Changes unavailable. ' + String(error)
+      if (!active(s) || revision !== s.revision) return
+      clearChanges(s)
+      s.error.textContent = 'Edits unavailable. ' + told(error)
     }
   }
 
-  function showChanges(s, changes, turns, orphan) {
-    const grouped = new Set(), groups = changeGroups(s)
-    s.updateChanges?.(groups)
-    for (const group of groups.values()) {
-      if (!group.items.length) continue
-      const target = group.items.map(i => changes.get(i.id)).find(Boolean) || turns.get(group.key) || orphan
-      if (!target) continue
-      for (const item of group.items) grouped.add(item.id)
-      if (group.items.every(item => item.waiting)) continue // Already open as a request.
-      if (!s.changeRows.has(group.key)) {
-        const row = node('div', null, 'row')
-        row.append(turnRow(s, group))
-        s.changeRows.set(group.key, row)
-      }
-      const row = s.changeRows.get(group.key)
-      if (row.parentNode !== target) target.append(row)
+  // Work that only looked or ran is folded under its count once there are three of it. What changed files, a check and
+  // what still runs keep their own line. The lines of a saved reply come as one run, those of a live one are cut by
+  // the lines that stay. Fold presentation only: never move a job or hide a control to stop it.
+  const folds = new WeakMap()
+  function foldRuns(root, entries, slot) {
+    const lines = folds.get(root) || new Map(), used = new Set(), runs = [[]]
+    folds.set(root, lines)
+    for (const entry of entries) {
+      if (!entry.apart) runs.at(-1).push(entry)
+      else if (!slot) runs.push([])
     }
-    return grouped
+    for (const { element } of entries) for (const name of ['folded', 'within']) element.removeAttribute(name)
+    let collapsed = false
+    for (const run of runs) {
+      const past = run.filter(entry => entry.past), first = run[0]?.element
+      const folding = past.length > 2
+      if (folding) {
+        used.add(first)
+        if (!lines.has(first)) lines.set(first, countLine(past.some(entry => entry.element.querySelector('details[open]') || slots.get(entry.element)?.querySelector('details[open]'))))
+        const line = lines.get(first)
+        if (line.element.nextSibling !== (slot || first)) root.insertBefore(line.element, slot || first)
+        line.update(past)
+      }
+      const shut = folding && !lines.get(first).open()
+      collapsed ||= shut
+      for (const entry of run) {
+        entry.element.toggleAttribute('folded', shut && entry.past)
+        if (folding) entry.element.setAttribute('within', '')
+      }
+    }
+    for (const [first, line] of lines) if (!used.has(first)) {
+      line.element.remove()
+      lines.delete(first)
+    }
+    if (slot) {
+      root.host.toggleAttribute('collapsed', collapsed)
+      root.host.toggleAttribute('opened', used.size > 0 && !collapsed)
+    }
   }
-
-  // The live turn has one trace with several native rows. Saved steps have
-  // one trace per call, sometimes backed only by a transcript receipt.
-  // Fold presentation only. Never move a job or hide a control to stop it.
-  const histories = new WeakMap()
-  function foldHistory(root, entries) {
-    const past = entries.filter(e => ['finished', 'failed', 'denied', 'blocked', 'cancelled'].includes(e.status))
-    let toggle = histories.get(root)
-    if (past.length > 1 && !toggle) {
-      toggle = node('button', null, 'line history')
-      toggle.type = 'button'
-      toggle.append(node('span', null, 'mark'), node('span', null, 'purpose'), node('code'), node('span', null, 'state'))
-      const reading = past.some(e => e.element.querySelector('details[open]') ||
-        slots.get(e.element)?.querySelector('details[open]'))
-      toggle.setAttribute('aria-expanded', String(reading))
-      listen(toggle, 'click', () => {
-        toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'))
-        place()
-      })
-      root.prepend(toggle)
-      histories.set(root, toggle)
-    }
-    if (toggle) {
-      toggle.hidden = past.length < 2
-      if (!toggle.hidden) {
-        // The square is the last command's: one that failed and was run again is counted in words only.
-        const [mark, count, preview, warning] = toggle.children
-        const failed = past.filter(e => e.status === 'failed').length
-        const skipped = past.filter(e => e.status !== 'finished' && e.status !== 'failed').length
-        const set = (el, text) => { if (el.textContent !== text) el.textContent = text }
-        const drawn = look(past.at(-1))
-        if (mark.dataset.look !== drawn) {
-          mark.dataset.look = drawn
-          mark.replaceChildren(square(drawn))
-        }
-        set(count, past.length + ' commands')
-        set(warning, [failed && failed + ' failed', skipped && skipped + ' interrupted'].filter(Boolean).join(' · '))
-        set(preview, past.at(-1).preview)
-      }
-    }
-    const collapsed = !!toggle && !toggle.hidden && toggle.getAttribute('aria-expanded') !== 'true'
-    root.host.toggleAttribute('collapsed', collapsed)
-    const folded = new Set(collapsed ? past : [])
-    for (const entry of entries) entry.element.toggleAttribute('folded', folded.has(entry))
+  // "4 readings, 3 commands", a square for each and what did not go well.
+  function countLine(open) {
+    const element = node('button', null, 'line'), row = cells(element), strip = node('span', null, 'strip')
+    element.type = 'button'
+    element.setAttribute('aria-expanded', String(open))
+    row.text.replaceWith(strip)
+    listen(element, 'click', () => {
+      const open = element.getAttribute('aria-expanded') !== 'true'
+      element.setAttribute('aria-expanded', String(open))
+      toggled(element, open)
+      place()
+    })
+    return { element, open:() => element.getAttribute('aria-expanded') === 'true', update(past) {
+      const readings = past.filter(entry => entry.reading).length, commands = past.length - readings
+      const looks = past.map(entry => entry.look), bad = groups(past.filter(entry => entry.word), entry => entry.word.toLowerCase())
+      mark(row.mark, bad.length ? 'partial' : commands ? 'complete' : 'read')
+      set(row.purpose, [readings && plural(readings, 'reading'), commands && plural(commands, 'command')].filter(Boolean).join(', '))
+      set(row.state, bad.map(([word, list]) => list.length + ' ' + word).join(', '))
+      const drawn = looks.length > 12 ? [] : looks
+      if (strip.dataset.looks === drawn.join()) return
+      strip.dataset.looks = drawn.join()
+      strip.replaceChildren(...drawn.map(look => square(look, 11)))
+    } }
+  }
+  // A saved line outside the native list: its outcome as the page wrote it.
+  function savedEntry(element) {
+    const outcome = element.getAttribute('outcome') || '', reading = outcome === 'read' || outcome === 'unread', refused = outcome === 'unread' || outcome === 'refused'
+    const never = outcome === 'not_run', status = never ? 'cancelled' : outcome
+    const { look, word } = refused ? { look:'spent', word:'not done' } : reading ? { look:'read', word:'' } : standing({ status, started_at_ms:never ? null : 0 })
+    return { element, reading, look, word, past:reading || refused || Object.hasOwn(labels, status) && status !== 'pending' && status !== 'running', apart:false }
   }
 
   function render(s) {
     if (!active(s) || !s.data) return
-    const saved = new Map(), turns = new Map(), changes = new Map(), unfinished = new Map()
-    const traces = new Map(), groups = []
+    const saved = new Map(), turns = new Map(), changes = new Map(), unfinished = new Map(), shown = new Map(), folders = []
     const callKey = (turn, call) => JSON.stringify([turn, call])
     let orphan
     for (const [host, root] of slots) {
       if (host.getAttribute('chat') !== s.chat) continue
       if (host.localName === 'square-command-group') {
-        groups.push(host)
+        folders.push(host)
         continue
       }
       if (host.localName === 'square-command-folder') {
@@ -1620,9 +1888,9 @@
         showMode(s, root)
         continue
       }
-      const job = host.getAttribute('job')
-      traces.set(root, [])
-      const turn = host.getAttribute('turn'), call = host.getAttribute('call')
+      if (host.localName === 'square-command-changes') continue
+      const job = host.getAttribute('job'), turn = host.getAttribute('turn'), call = host.getAttribute('call')
+      shown.set(root, [])
       if (host.hasAttribute('change')) changes.set(host.getAttribute('change'), root)
       else if (job) saved.set(job, root)
       else if (turn && call) {
@@ -1636,78 +1904,134 @@
         else orphan = root
       }
     }
-    const grouped = showChanges(s, changes, turns, orphan)
-    for (const item of s.changes) {
-      if (item.status !== 'proposed' || !item.waiting) continue
-      if (!s.decisions.has(item.id)) changesPanel(s, item)
-      const { box } = s.decisions.get(item.id), target = changes.get(item.id) || turns.get(item.turn_id) || orphan
-      if (target ? box.parentNode !== target : box.parentNode !== s.pending) target ? target.append(box) : s.pending.prepend(box)
+
+    // Where an item stands: on the line of its own call, else under the reply being written, else (`loose`) after
+    // everything. One that asks the user stays under the reply although the page may have the line of its call
+    // already: a move takes it out of the page for an instant, and WebKit moves the view with it when it is tall.
+    const standsIn = (own, turn, asks, loose) => (asks ? turns.get(turn) || own : own || turns.get(turn)) || (loose ? orphan : null)
+
+    // The edits.
+    const placed = new Set()
+    for (const [entries, waits] of [[s.decisions, true], [s.edits, false]]) for (const [id, entry] of entries) {
+      if (s.changes.some(item => item.id === id && !!item.waiting === waits)) continue
+      entry.element.remove()
+      entries.delete(id)
     }
-    const seen = new Set(), pending = new Set()
+    for (const item of s.changes) {
+      const target = standsIn(changes.get(item.id), item.turn_id, item.waiting, item.waiting)
+      if (item.waiting && !s.decisions.has(item.id)) s.decisions.set(item.id, editRequest(s, item))
+      else if (!item.waiting && !s.edits.has(item.id)) s.edits.set(item.id, editRow(s, item.id))
+      const entry = (item.waiting ? s.decisions : s.edits).get(item.id)
+      if (target) {
+        placed.add(item.id)
+        shown.get(target).push({ element:entry.element, at:item.created_at_ms ?? Infinity, apart:true })
+      } else if (item.waiting && entry.element.parentNode !== s.pending) s.pending.prepend(entry.element)
+      if (!item.waiting) entry.update(item)
+    }
+
+    const whole = replies(s)
+    for (const [id, entry] of s.wholes) if (!whole.some(reply => reply.id === id)) {
+      entry.element.remove()
+      s.wholes.delete(id)
+    }
+    for (const reply of whole) {
+      // After the last of them that the page shows.
+      const last = reply.items.find(item => changes.has(item.id)) || reply.last, target = standsIn(changes.get(last.id), reply.id, false, false)
+      if (!s.wholes.has(reply.id)) s.wholes.set(reply.id, editRow(s, reply.id, true))
+      const entry = s.wholes.get(reply.id)
+      if (target) {
+        placed.add(reply.id)
+        shown.get(target).push({ element:entry.element, at:last.created_at_ms + 0.5, apart:true })
+      }
+      entry.update(reply)
+    }
+
+    // What waits for an answer about a command or the folder. Its buttons are made again whenever what is reviewed changes:
+    // no approval survives a folder change, and no refresh can overwrite a newer choice.
+    const asks = new Set(), ran = new Set()
+    function asking(id, key, make, target) {
+      const old = s.cards.get(id)
+      asks.add(id)
+      if (old?.key !== key) {
+        const element = make()
+        old?.element.replaceWith(element)
+        s.cards.set(id, { key, element })
+      }
+      const { element } = s.cards.get(id)
+      if (target) shown.get(target).push({ element, at:Infinity, apart:true })
+      else if (element.parentNode !== s.pending) s.pending.append(element)
+    }
+    if (s.data.reading) {
+      const { turn } = s.data.reading, id = 'read ' + turn
+      asking(id, JSON.stringify([s.data.epoch, turn]), () => readRequest(s, id, turn), standsIn(null, turn, true, true))
+    }
+
+    // The commands. One that waits is a request, and becomes a line once it is decided.
     for (const job of s.data.jobs.slice().reverse()) {
       const { id, status, workdir, command } = job
-      if (job.chat !== s.chat || !s.chat || !id || !command || !workdir || !Object.hasOwn(labels, status) || seen.has(id)) continue
-      let card
-      if (status === 'pending' && !job.automatic) {
-        pending.add(id)
-        // Recreate buttons whenever the reviewed request changes. No approval
-        // survives a folder change, and no refresh can overwrite a newer choice.
-        const key = JSON.stringify([workdir, command, job.reason, job.policy_reason, job.model, job.background])
-        const old = s.cards.get(id)
-        card = old
-        if (old?.key !== key) {
-          card = { key, box:approval(s, job) }
-          if (old) old.box.replaceWith(card.box)
-          else s.pending.append(card.box)
-          s.cards.set(id, card)
-        }
-      }
-      const target = saved.get(id) || unfinished.get(callKey(job.turn_id, job.call_id)) || turns.get(job.turn_id) ||
-        (status === 'pending' || status === 'running' ? orphan : null)
-      if (!target) {
-        if (card && card.box.parentNode !== s.pending) s.pending.append(card.box)
+      if (job.chat !== s.chat || !s.chat || !id || !command || !workdir || !Object.hasOwn(labels, status) || asks.has(id) || ran.has(id)) continue
+      const asked = status === 'pending' && !job.automatic
+      const own = saved.get(id) || unfinished.get(callKey(job.turn_id, job.call_id))
+      const target = standsIn(own, job.turn_id, asked, status === 'pending' || status === 'running')
+      if (asked) {
+        asking(id, JSON.stringify([workdir, command, job.reason, job.policy_reason, job.model, job.background, job.network]), () => approval(s, job), target)
         continue
       }
-      seen.add(id)
-      if (!s.rows.has(id)) s.rows.set(id, trace(s, id))
-      const entry = s.rows.get(id)
-      if (entry.row.parentNode !== target) {
-        // A saved call folds its host, whereas the live turn folded this row.
-        entry.row.removeAttribute('folded')
-        target.append(entry.row)
-      }
+      if (!target) continue
+      ran.add(id)
+      if (!s.rows.has(id)) s.rows.set(id, commandRow(s, id))
+      const entry = s.rows.get(id), { look, word } = standing(job)
       entry.update(job)
-      // A request waiting for the user takes its line's place, under the reply that asked for it.
-      entry.row.hidden = !!card
-      if (card && card.box.previousSibling !== entry.row) entry.row.after(card.box)
-      traces.get(target).push({ element:entry.row, status:job.check || job.cloned ? 'separate' : status,
-        preview:command.split('\n', 1)[0] })
+      shown.get(target).push({ element:entry.element, at:job.started_at_ms ?? Infinity, look, word, past:!['pending', 'running'].includes(status),
+        apart:!!(job.check || job.cloned || job.tracked_changes?.length) })
     }
-    for (const [id, entry] of s.rows) if (!seen.has(id)) {
-      entry.row.remove()
-      s.rows.delete(id)
+    for (const [entries, kept] of [[s.cards, asks], [s.rows, ran]]) {
+      for (const [id, entry] of entries) if (!kept.has(id)) {
+        entry.element.remove()
+        entries.delete(id)
+      }
     }
-    for (const [id, entry] of s.cards) if (!pending.has(id)) {
-      entry.box.remove()
-      s.cards.delete(id)
+
+    // The lines go to their places before any place is hidden. One that moves, from the reply to its own call, keeps the
+    // keyboard and where the user reads in what it prints.
+    for (const [root, entries] of shown) {
+      entries.sort((a, b) => a.at - b.at)
+      const order = entries.map(entry => entry.element), now = [...root.children].filter(child => order.includes(child))
+      let still = 0
+      while (still < now.length && now[still] === order[still]) still++
+      const moved = order.slice(still)
+      const read = moved.flatMap(element => [...element.querySelectorAll('.printed, .script')]).map(box => [box, box.scrollTop])
+      const focused = moved.map(element => element.getRootNode().activeElement).find(active => moved.some(element => element.contains(active)))
+      root.append(...moved)
+      for (const [box, top] of read) box.scrollTop = top
+      focused?.focus({preventScroll:true})
     }
-    showWaiting(s)
-    for (const [host, root] of slots) if (host.localName === 'square-command-trace') {
-      const empty = !root.querySelector('.row, .request')
-      const hidden = empty && ((!host.hasAttribute('call') && !host.hasAttribute('change'))
-        || host.getAttribute('chat') === s.chat && grouped.has(host.getAttribute('change')))
+    for (const [root, entries] of shown) {
+      const { host } = root, live = !host.hasAttribute('call') && !host.hasAttribute('change')
+      // The page's own line stands in for work the native list does not hold.
       const fallback = root.querySelector('slot')
-      if (host.hidden !== hidden) host.hidden = hidden
-      if (fallback.hidden === empty) fallback.hidden = !empty
-      if (!host.hasAttribute('call') && traces.has(root)) foldHistory(root, traces.get(root))
+      if (host.hidden !== (live && !entries.length)) host.hidden = live && !entries.length
+      if (fallback.hidden !== entries.length > 0) fallback.hidden = entries.length > 0
+      // Also under a saved call, where a line that the live reply folded stands alone again.
+      foldRuns(root, entries)
     }
-    for (const group of groups) {
-      const calls = Array.from(group.children).filter(el => el.localName === 'square-command-trace')
-      foldHistory(slots.get(group), calls.map(element => {
-        const live = traces.get(slots.get(element))?.[0]
-        return { element, status:live?.status ?? element.getAttribute('outcome'),
-          preview:live?.preview ?? element.getAttribute('preview') }
-      }))
+    for (const group of folders) {
+      foldRuns(slots.get(group), Array.from(group.children).filter(child => child.hasAttribute('outcome')).map(element => {
+        const [native] = shown.get(slots.get(element)) || []
+        return native ? { ...native, element } : savedEntry(element)
+      }), slots.get(group).querySelector('slot'))
+    }
+    for (const { element, open } of s.decisions.values()) if (!element.dataset.view) open()
+    for (const [host, root] of slots) if (host.localName === 'square-command-changes' && host.getAttribute('chat') === s.chat) showChanges(s, host, root)
+    if (s.far && (placed.has(s.far) || !s.edits.has(s.far) && !s.wholes.has(s.far))) closePicker(s)
+    showCounts(s)
+
+    // A decision is made: the next request takes the focus its button had, else its own line, which can be far above.
+    if (s.decided && !s.cards.has(s.decided) && !s.decisions.has(s.decided)) {
+      const [next] = waiting(s), line = (s.rows.get(s.decided) || s.edits.get(s.decided) || s.wholes.get(s.decided))?.element.querySelector('summary')
+      const free = document.activeElement === document.body || slots.has(document.activeElement) || document.activeElement === s.host
+      s.decided = null
+      if (free) next ? next.focus({preventScroll:true}) : line?.focus()
     }
   }
 
@@ -1734,7 +2058,7 @@
     } catch (error) {
       if (!active(s) || revision !== s.revision) return
       setStale(s, true)
-      s.warning.textContent = 'Could not refresh desktop commands. ' + String(error)
+      s.warning.textContent = 'Could not refresh desktop commands. ' + told(error)
     } finally {
       s.loading = false
       if (active(s)) {
@@ -1751,7 +2075,10 @@
   listen(window, 'square-command-changed', changed)
   listen(window, 'hashchange', changed)
   listen(document, 'visibilitychange', changed)
-  listen(window, 'focus', changed)
+  listen(window, 'focus', () => {
+    if (session) session.changeStamp = null
+    changed()
+  })
 
   // Batch React's connect, disconnect and attribute updates in one microtask.
   let queued = false
@@ -1763,15 +2090,23 @@
       if (session) render(session)
     })
   }
-  for (const name of ['square-command-mode', 'square-command-trace', 'square-command-group', 'square-command-folder']) {
+  for (const name of ['square-command-mode', 'square-command-trace', 'square-command-group', 'square-command-folder', 'square-command-changes']) {
     customElements.define(name, class extends HTMLElement {
-      static observedAttributes = ['chat', 'turn', 'job', 'call', 'change', 'outcome', 'preview']
+      static observedAttributes = ['chat', 'turn', 'job', 'call', 'change', 'outcome']
       #root = attach(this, {mode:'closed'})
       connectedCallback() {
         if ((name === 'square-command-trace' || name === 'square-command-group') && !this.#root.firstChild) {
-          this.#root.append(node('style', traceStyle), node('slot'))
+          const slot = node('slot')
+          this.#root.append(node('style', traceStyle), slot)
+          // A part drawn open says so as well: only what the user pressed counts.
+          let pressed
+          listen(this.#root, 'click', event => { pressed = event.target }, true)
+          listen(this.#root, 'toggle', event => { if (event.target.contains(pressed)) toggled(slot, event.target.open) }, true)
+          // The lines of a reply being written come one by one.
+          if (name === 'square-command-group') listen(slot, 'slotchange', place)
           this.hidden = name === 'square-command-trace' && !this.hasAttribute('call') && !this.hasAttribute('change')
         }
+        if (name === 'square-command-changes' && !this.#root.firstChild) this.#root.append(node('style', listStyle), node('slot'), node('div'))
         slots.set(this, this.#root)
         place()
       }
@@ -1793,14 +2128,8 @@
         expireCode(session)
         clearTimeout(session.timer)
         clearChanges(session)
-        for (const entry of session.rows.values()) entry.row.remove()
-        for (const card of session.cards.values()) card.box.remove()
-        session.toggle?.remove()
-        session.wait?.remove()
-        session.code?.remove()
-        session.viewChanges?.remove()
-        session.reset?.remove()
-        session.folder?.remove()
+        for (const entry of [...session.rows.values(), ...session.cards.values()]) entry.element.remove()
+        for (const chip of [session.toggle, session.wait, session.code, session.reset, session.reveal, session.folder]) chip?.remove()
         this.#root.replaceChildren()
         session = null
       }
@@ -1808,22 +2137,47 @@
       const warning = node('div', null, 'error'), error = node('div', null, 'error')
       warning.setAttribute('role', 'alert')
       error.setAttribute('role', 'alert')
-      const pending = node('div', null, 'reviews'), config = node('div'), reminder = node('div')
-      const notice = node('div', null, 'why')
+      const pending = node('div', null, 'reviews'), config = node('div'), reminder = node('div'), notice = node('div', null, 'spoken')
       notice.setAttribute('role', 'status')
       this.#root.append(node('style', styles), warning, error, reminder, pending, config, notice)
-      session = { host:this, panel:this.#root, chat, warning, error, reminder, pending, config, rows:new Map(),
-        cards:new Map(), changes:[], changeRows:new Map(), decisions:new Map(), checked:new Set(), notice, revision:0 }
+      session = { host:this, panel:this.#root, chat, warning, error, reminder, pending, config, notice, rows:new Map(),
+        cards:new Map(), changes:[], edits:new Map(), wholes:new Map(), decisions:new Map(), checked:new Set(), revision:0 }
       refresh(session)
     }
   })
 
+  // Show a file that a reply names where it is: first the linked folder, then the workspace.
+  async function show(s, name, elsewhere) {
+    s.error.textContent = ''
+    try {
+      const { shown, workspace } = await invoke('command_reveal', {epoch:s.data.epoch, file:name})
+      if (!active(s)) return
+      if (shown) s.notice.textContent = name + ' is shown in the linked folder.'
+      else if (workspace) elsewhere()
+      else s.error.textContent = name + ' is not in the linked folder or the Square workspace.'
+    } catch (error) {
+      if (active(s)) s.error.textContent = told(error)
+    }
+  }
+
   return {
+    reveal(name, elsewhere) {
+      const ready = session && active(session) && session.data?.linked && !session.data.disconnected && !session.stale
+      if (ready) show(session, name, elsewhere)
+      return !!ready
+    },
     permission: () => session && active(session) && !expired.has(session.chat) && session.toggle?.isConnected && !session.stale &&
-      !session.busy && !session.config.childElementCount ? { ...session.data, inspection:session.inspection } : null,
-    pending: () => expired.has(visibleChat()) || !!(session &&
-      (expired.has(session.chat) || session.inspection || session.config.querySelector('.picker.code'))),
+      !session.busy && !session.undecided && !session.config.querySelector('.picker.code')
+      ? { ...session.data, inspection:session.inspection } : null,
+    // Why the page must not send without a receipt, or nothing. An answer on a card is not the message that a
+    // selection is for. Without a receipt it could not use the linked folder, so the user clears the selection first.
+    pending: answering => session?.undecided || (answering
+      ? session?.inspection && active(session) ? 'A focus is set for your next message. Remove it, then send your answers.' : ''
+      : expired.has(visibleChat()) || session &&
+        (expired.has(session.chat) || session.inspection || session.config.querySelector('.picker.code'))
+        ? 'A focus on the linked folder goes with a message typed in the box, without a skill. Remove the focus or the skill, then send again.' : ''),
     sent: selection => {
+      if (session && active(session)) session.notice.textContent = session.error.textContent = ''
       if (selection && session && active(session) && session.inspection === selection) chooseCode(session, null)
     },
   }

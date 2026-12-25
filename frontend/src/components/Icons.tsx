@@ -95,9 +95,3 @@ export const ProofCheckIcon = (p: IconProps) => <Icon {...p}><rect x="4" y="4" w
 /** Typo: a letter with the proofreader's wavy underline. */
 export const TypoIcon = (p: IconProps) => <Icon {...p}><path d="M6.5 15L11.5 3.5h1L17.5 15M8.6 11h6.8" /><path d="M4 20c1.3-1.6 2.7-1.6 4 0s2.7 1.6 4 0 2.7-1.6 4 0 2.7 1.6 4 0" /></Icon>
 export const BulbIcon = (p: IconProps) => <Icon {...p}><path d="M9.2 17.5h5.6M10.2 20.5h3.6" /><path d="M12 3.5a6 6 0 0 0-3.9 10.6c.7.6 1.1 1.4 1.1 2.4v1h5.6v-1c0-1 .4-1.8 1.1-2.4A6 6 0 0 0 12 3.5z" /></Icon>
-/** Reasoning: the two halves of a brain, folded. */
-export const BrainIcon = (p: IconProps) => <Icon {...p}>
-  <path d="M9.5 4.5A2.8 2.8 0 0 0 6.6 7a3 3 0 0 0-2.1 4.6A3 3 0 0 0 6.7 16a2.9 2.9 0 0 0 2.8 3.5V4.5z" />
-  <path d="M14.5 4.5A2.8 2.8 0 0 1 17.4 7a3 3 0 0 1 2.1 4.6 3 3 0 0 1-2.2 4.4 2.9 2.9 0 0 1-2.8 3.5V4.5z" />
-  <path d="M6.6 9.5h2.9M14.5 9.5h2.9M7 13.5h2.5M14.5 13.5H17" />
-</Icon>

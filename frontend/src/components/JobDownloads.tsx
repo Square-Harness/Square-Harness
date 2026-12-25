@@ -10,6 +10,43 @@ import { DownloadIcon } from './Icons'
 
 type Outputs = NonNullable<TranscriptItem['outputs']>
 
+function saveBlob(blob: Blob, name: string) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = name
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
+
+/** The text of a proof or a review as LaTeX and, where LaTeX is installed, as the PDF made from it. */
+export function DocumentDownloads({ base }: { base: string }) {
+  const { status } = useApp()
+  const chat = citationChat(useRoute()), query = chat ? '?chat=' + chat : ''
+  const [making, setMaking] = useState(false)
+  const [note, setNote] = useState<{ text: string; failed?: boolean } | null>(null)
+  const pdf = async () => {
+    setMaking(true)
+    setNote(null)
+    try {
+      const response = await apiFetch(base + '/download.pdf' + query)
+      if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'the interface gave no reason')
+      const named = response.headers.get('Content-Disposition')?.split('"')[1]
+      const missing = response.headers.get('X-Square-Unprintable')?.trim()
+      saveBlob(await response.blob(), named || 'document.pdf')
+      if (missing) setNote({ text: `The PDF lacks some characters, which LaTeX does not have here: ${missing}. The .tex keeps them.` })
+    } catch (reason) {
+      setNote({ text: `The PDF could not be made: ${(reason as Error).message}`, failed: true })
+    } finally {
+      setMaking(false)
+    }
+  }
+  return <>
+    <a className="btn" href={base + '/download.tex' + query} download title="Download the text as LaTeX (.tex)">.tex</a>
+    {status?.latex && <button type="button" className="btn" disabled={making} onClick={() => void pdf()} title="Make a PDF of the text and download it">{making ? 'Making the PDF…' : 'PDF'}</button>}
+    {note && <span className={note.failed ? 'small' : 'small muted'} style={note.failed ? { color: 'var(--red)' } : undefined} role={note.failed ? 'alert' : 'status'}>{note.text}</span>}
+  </>
+}
+
 /** Whether the outputs are a write-up's or a summary's (a PDF, its LaTeX, its sources archive), not a folder document's. */
 export const writeupFiles = (outputs?: TranscriptItem['outputs'] | null) =>
   !!outputs && !outputs.document && !outputs.revision && !!(outputs.pdf || outputs.source || outputs.download)
@@ -119,24 +156,21 @@ export function DocumentActions({ outputs, lead, brief }: { outputs: NonNullable
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'The PDF could not be downloaded.')
       const blob = await response.blob()
       if (location !== window.location.href) return
-      const link = document.createElement('a')
-      link.href = URL.createObjectURL(blob)
-      link.download = path.split('/').pop() || 'document.pdf'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      saveBlob(blob, path.split('/').pop() || 'document.pdf')
     } catch (reason) {
       setPdfError((reason as Error).message)
     }
   }
   const name = outputs.document.split('/').pop()
   const suffix = name?.includes('.') ? '.' + name.split('.').pop() : 'file'
+  const failure = pdfError && <span className="small" style={{ color: 'var(--red)' }} role="alert">{pdfError}</span>
   // The head of the worker's page has the two main ones; all of them are in its Details and on its card.
   if (brief) return <>
     {lead}
     {pdf && !outputs.revision ? <button type="button" className="btn" onClick={() => void usePdf(pdf, false)}>View the PDF</button>
       : <button type="button" className="btn" onClick={() => openFile(file)} title={'Open ' + name}>{outputs.revision ? 'View file' : 'View'}</button>}
     {!outputs.revision && <a className="btn" href={fileDownloadUrl(file)} download={name} title={'Download ' + name} aria-label={'Download ' + name}>Download {suffix}</a>}
-    {pdfError && <span className="small" style={{ color: 'var(--red)' }} role="alert">{pdfError}</span>}
+    {failure}
   </>
   return <>
     {lead}
@@ -148,6 +182,6 @@ export function DocumentActions({ outputs, lead, brief }: { outputs: NonNullable
       aria-label={'Download ' + name}><DownloadIcon size={14} /> Download {suffix}</a>
     {pdf && <button type="button" className="btn btn-small btn-quiet document-download" onClick={() => void usePdf(pdf, true)}
       title="Download the PDF"><DownloadIcon size={14} /> Download PDF</button>}
-    {pdfError && <span className="small" style={{ color: 'var(--red)' }} role="alert">{pdfError}</span>}
+    {failure}
   </>
 }

@@ -211,7 +211,7 @@ def sanity_verdict(session, child, answer):
 def with_sanity_verdict(answer, verdict, source):
     """Put the code-derived verdict first; a model 'Verdict' heading or 'the claim is true' cannot stand."""
     # The header is the code's; the model's text below is never edited (rewording it could change its meaning).
-    header = f'**Numerical sanity check: {verdict}.** {_VERDICT_NOTES[verdict]}'
+    header = f'**Numerical Check: {verdict}.** {_VERDICT_NOTES[verdict]}'
     if verdict in ('no counterexample detected', 'inconclusive', 'unclassified'):
         header += (' Numerical runs do not prove a claim: any statement below that the claim is true is the '
                    'model\'s own reasoning, which the check did not verify.')

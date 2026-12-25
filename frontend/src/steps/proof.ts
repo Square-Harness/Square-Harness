@@ -18,12 +18,13 @@ type Proof = {
 }
 
 /** The state a proof's own record gives. The run of a conversation can say more: stopped by the person, or failed. */
-export function proofState({ status, running, version, attempts = [] }: Proof): RunState {
+export function proofState(p: Proof): RunState {
+  const { status, running, version } = p
   if (running) return 'working'
   if (proofResumable(status, version)) return 'paused'
   // Attempts used up with a whole answer that was read: the reader's objections are the outcome.
   if (['candidate_complete', 'uncertain', 'review_unavailable'].includes(status)
-    || status === 'attempts_exhausted' && attempts.some((attempt) => attempt.review_status === 'issues_found')) return 'done'
+    || status === 'attempts_exhausted' && objected(p)) return 'done'
   return ['attempts_exhausted', 'budget_exhausted', 'stalled', 'partial'].includes(status) || version === 1 && status !== 'error' ? 'stopped' : 'failed'
 }
 
@@ -129,6 +130,10 @@ export function proofSteps(p: Proof): WorkerSteps {
   return { steps, now: ended ? end : now }
 }
 
+/** The last review of an answer that gave a usable reply. */
+export const lastReview = (data: ProofDetail, candidate: string) =>
+  [...data.reviews].reverse().find((review) => review.candidate === candidate && review.response)
+
 /** What the steps are read from, in a proof's page: each attempt by its last answer, as the list entry has it. */
 export function proofOf(data: ProofDetail): Proof {
   const last = new Map(data.candidates.map((candidate) => [candidate.attempt, candidate]))
@@ -137,9 +142,7 @@ export function proofOf(data: ProofDetail): Proof {
     claim_outcome: data.claim_outcome,
     attempts: [...last].map(([index, candidate]) => ({
       index, kind: candidate.kind, review_status: candidate.review_status, transport_complete: candidate.transport_complete,
-      objections: [...data.reviews].reverse().find((review) => review.candidate === candidate.id && review.response)?.response?.issues.length,
+      objections: lastReview(data, candidate.id)?.response?.issues.length,
     })),
   }
 }
-
-export const proofStepsOf = (data: ProofDetail): WorkerSteps => proofSteps(proofOf(data))

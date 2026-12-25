@@ -9,16 +9,15 @@ import { chatWork, taskById } from '../concurrency'
 import { count, duration, plural } from '../format'
 import { answerProse } from '../investigationText'
 import { humanReason, InvestigationReport, PlanSteps } from './InvestigationReading'
-import { workerName } from '../modeCalls'
+import { aWorker, workerName } from '../modeCalls'
 import { taskReference } from '../outputs'
 import { taskNotice } from '../workNotice'
 import { openWorkPanel } from '../router'
 import { conversationAction, useApp, useNow } from '../store'
 import { guideOf } from '../workerGuide'
-import { lineOf, pausedAt, STATE_WORDS, stoppedAt, type RunState, type Step } from '../workerSteps'
+import { lineOf, pausedAt, STATE_SQUARES, STATE_WORDS, stoppedAt, type RunState, type Step } from '../workerSteps'
 import { CopyButton, ErrorNote, UsageMeters } from './common'
-import { PauseIcon, PlayIcon, StopIcon } from './Icons'
-import { pauseAllTitle, stopAllTitle } from './JobActions'
+import { ConversationControls } from './JobActions'
 import { Inline, Markdown, MathMacrosProvider } from './Markdown'
 import { HowItWorks, SkillTab, WorkerResult, type SkillViews, type ViewId } from './SkillTab'
 import type { Variant } from './Square'
@@ -30,7 +29,6 @@ const ENDS: Partial<Record<string, RunState>> = { done: 'done', stopped: 'stoppe
 const stateOf = (plan: Plan): RunState => ENDS[plan.phase] || (!plan.current ? 'stopped' : plan.can_stop ? 'paused' : 'working')
 
 const settled = (task: Task) => ['complete', 'failed', 'skipped'].includes(task.status)
-const named = (mode: string, a = 'a') => (mode === 'explore' ? a + 'n ' : a + ' ') + workerName(mode)
 
 /** The square of an ended investigation: what the saved proof reviews of its statement say, when there is one. */
 function endSquare(plan: Plan): Variant {
@@ -66,7 +64,7 @@ function planSteps(plan: Plan, state: RunState, reported: boolean, lanes: AgentL
   if (!tasks.length) return { at: 'Plan the work', steps: [{ title: 'Plan the work', kind: state === 'failed' ? 'failed' : 'now' }, report] }
   const under = tasks.find((task) => task.status === 'running' || task.status === 'interrupted')
   return { at: under ? taskReference(tasks, under.id) : report.kind === 'now' ? 'Report' : undefined, steps: [
-    { title: 'Plan the work', kind: 'done', line: tasks.length === 1 ? `One step: ${named(tasks[0].mode)}`
+    { title: 'Plan the work', kind: 'done', line: tasks.length === 1 ? `One step: ${aWorker(tasks[0].mode)}`
       : `${count(tasks.length)} steps: ${tasks.map((task) => workerName(task.mode)).join(', ')}` },
     ...tasks.map((task) => taskStep(task, tasks, state, lanes.find((lane) => lane.id === task.child_id))), report] }
 }
@@ -81,25 +79,9 @@ function sentence(plan: Plan, state: RunState, at: string | undefined, reported:
     + (reported ? ' The report below says what it has.' : '')
   if (!tasks.length) return 'Planning the work.'
   const running = tasks.filter((task) => task.status === 'running')
-  if (running.length === 1) return <>{named(running[0].mode, 'A')} is running: <Inline mathProse>{running[0].objective}</Inline></>
+  if (running.length === 1) return <>{aWorker(running[0].mode, 'A')} is running: <Inline mathProse>{running[0].objective}</Inline></>
   if (running.length) return `${count(running.length)} steps are running: ${running.map((task) => taskReference(tasks, task.id)).join(', ')}.`
   return tasks.every(settled) ? 'Writing the report.' : 'Starting the next step.'
-}
-
-/** Pause and Stop (or Resume and Stop): an investigation is the conversation's own work, so they are its controls. */
-function PlanControls({ chat, state, onError }: { chat: Chat; state: RunState; onError: (message: string) => void }) {
-  const conversation = useApp().conversationStates[chat.id] ?? chat.conversation_state
-  if (!conversation) return null
-  const { controls, version } = conversation
-  const act = (action: 'pause' | 'resume' | 'stop') => { onError(''); conversationAction(chat.id, action, version).catch((reason: Error) => onError(reason.message)) }
-  return <>
-    {state === 'paused' ? controls.resume_all && <button type="button" className="btn btn-primary" title="Resumes every paused job of this conversation"
-      onClick={() => act('resume')}><PlayIcon size={16} /> Resume all</button>
-      : <button type="button" className="btn" disabled={!controls.pause_all} title={pauseAllTitle('this conversation')}
-        onClick={() => act('pause')}><PauseIcon size={16} /> Pause all</button>}
-    <button type="button" className="btn btn-delete" disabled={!controls.stop_all} onClick={() => act('stop')}
-      title={stopAllTitle('this conversation') + ' The investigation reports on the evidence collected so far.'}><StopIcon size={16} /> Stop all</button>
-  </>
 }
 
 /** The Investigation tab: the page of every worker (SkillTab), for the conversation's own plan of work. `view` and
@@ -187,8 +169,8 @@ export function PlanTab({ chat, view, onView }: { chat: Chat; view: ViewId; onVi
       {(request || models.length > 0 || usage) && <dl className="sk-kv">
         {request && <><dt>Request</dt><dd><Inline>{request}</Inline></dd></>}
         {models.length > 0 && <><dt>{models.length > 1 ? 'Models' : 'Model'}</dt><dd>{models.join(', ')}</dd></>}
-        {!!usage?.tokens.used && <><dt>Tokens written</dt><dd>{count(usage.tokens.used)}</dd></>}
-        {!!usage?.input_tokens?.used && <><dt>Tokens read</dt><dd>{count(usage.input_tokens.used)}</dd></>}
+        {!!usage?.tokens.used && <><dt>Output tokens</dt><dd>{count(usage.tokens.used)}</dd></>}
+        {!!usage?.input_tokens?.used && <><dt>Input tokens</dt><dd>{count(usage.input_tokens.used)}</dd></>}
       </dl>}
       {(Object.keys(ceiling).length > 0 || usage) && <div className="work-tab-content"><details className="work-fold work-resources">
         <summary>Time and usage</summary>
@@ -208,9 +190,10 @@ export function PlanTab({ chat, view, onView }: { chat: Chat; view: ViewId; onVi
   }
   return <MathMacrosProvider definitions={chat.math_macros}><div className="notebook-page">
     <SkillTab mode="investigate" word={STATE_WORDS[state]}
-      variant={state === 'done' ? endSquare(investigation) : state === 'working' ? 'running' : state === 'paused' ? 'paused' : state === 'failed' ? 'error' : 'spent'}
+      variant={state === 'done' ? endSquare(investigation) : STATE_SQUARES[state]}
       seconds={spent === undefined ? undefined : spent + (state === 'working' ? Math.max(0, now - read) / 1000 : 0)}
-      action={open ? <PlanControls chat={chat} state={state} onError={setError} />
+      action={open ? <ConversationControls chat={chat} paused={state === 'paused'} title="this conversation"
+        stopNote=" The investigation reports on the evidence collected so far." onError={setError} />
         : report && <CopyButton label="Copy" title="Copy the report as Markdown, with its LaTeX source" text={report.content} />}
       now={sentence(investigation, state, at, !!report)} limit={report && !open ? guideOf('investigate')?.limit : undefined}
       notes={<ErrorNote>{error}</ErrorNote>} views={views} view={view} onView={onView} />

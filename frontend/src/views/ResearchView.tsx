@@ -5,18 +5,19 @@ import { useCallback, useContext, useMemo, useState, type ReactElement, type Rea
 import { api, LIST_PIPELINE, REVIEW_PIPELINE, type Evidence, type ResearchDetail, type ReviewCoverage } from '../api'
 import { SkillStats, useLiveSeconds } from '../components/AgentGroup'
 import { SendFromPage } from '../components/TickTables'
-import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, SourceLines, useLoad } from '../components/common'
+import { Collapse, CopyButton, DownloadText, ErrorNote, Loading, ModelWaitNote, SourceLines, useLoad } from '../components/common'
 import { ResumeMore } from '../components/JobActions'
 import { HowItWorks, SkillTab, viewOf, type SkillViews, type ViewId, WorkerResult } from '../components/SkillTab'
-import { Inline, Markdown } from '../components/Markdown'
+import { Inline, Markdown, ReportJobs } from '../components/Markdown'
 import { researchLook, researchResumable, Square } from '../components/Square'
 import { ago, count, firstLine, plural } from '../format'
 import { go, useRouteValue } from '../router'
 import { activeTasks, taskForJob } from '../concurrency'
+import { DocumentDownloads } from '../components/JobDownloads'
 import { useApp, useTick } from '../store'
 import { Files, Request } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, LiveHead, PauseStop, Prompt, ResumeButton, RunningFor, StopPaused, StreamBody, roleInfo, toolLine, useCallStart, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
-import { FIXED_VARIANTS, READINGS_PIPELINE, VARIANT_CAVEATS, VARIANT_NAMES, VERDICTS, resumeAdditionalSeconds } from '../review'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobFrame, JobLoading, LiveHead, PauseReason, PauseStop, Prompt, ResumeButton, RunningFor, StopPaused, StreamBody, roleInfo, toolLine, useCallStart, useChatHint, useJobControl, useLiveStream, type Embedded } from './shared'
+import { FIXED_VARIANTS, READINGS_PIPELINE, VARIANT_CAVEATS, VARIANT_NAMES, VARIANT_WORKERS, VERDICTS, resumeAdditionalSeconds } from '../review'
 import { workerName } from '../modeCalls'
 import { researchSteps } from '../steps/research'
 import { guideOf } from '../workerGuide'
@@ -72,7 +73,7 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
     usage={{ ...data.budget, exhausted: data.budget_resource, serverInputLimit: data.server_input_limit }} />
   const kindName = data.variant ? VARIANT_NAMES[data.variant] : data.kind === 'referee' ? workerName('referee') : data.pipeline === REVIEW_PIPELINE ? workerName('literature') : data.pipeline ? 'Reading list' : 'Literature report'
   // The worker whose page this is: a review's kind is a worker of its own (Proof Check, Typo Check).
-  const worker = data.kind === 'referee' ? { quick: 'quick_review', typos: 'typo_check', explain: 'explain' }[data.variant as string] || 'referee' : data.kind
+  const worker = data.kind === 'referee' ? (data.variant && VARIANT_WORKERS[data.variant]) || 'referee' : data.kind
   const working = ours || data.running
   const recorded: RunState = working ? 'working' : look.variant === 'paused' || data.status === 'ready' ? 'paused'
     : look.variant === 'error' ? 'failed' : data.phase === 'done' ? 'done' : 'stopped'
@@ -126,13 +127,13 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}>
       <SkillTab mode={worker} word={waits ? 'Waiting' : data.status === 'ready' && !working ? 'Not started' : state === 'done' && look.variant === 'partial' ? 'Partial result' : STATE_WORDS[state]}
         variant={waits ? 'waiting' : working ? 'running' : state === 'done' ? (data.verdict && VERDICTS[data.verdict] || look).variant : state !== recorded ? (state === 'failed' ? 'error' : 'spent') : look.variant} action={action}
-        now={sentence} limit={state === 'done' ? guideOf(worker)?.limit || readLimit(data) : undefined}
+        now={sentence} limit={state === 'done' && data.verdict !== 'unavailable' ? guideOf(worker)?.limit || readLimit(data) : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
         notes={<>
           {data.running && <ModelWaitNote taskId={task?.id} />}
           {state === 'failed' && (data.run?.error?.message || data.stop_reason) && <ErrorNote>{data.run?.error?.message || data.stop_reason}</ErrorNote>}
           {state === 'stopped' && recorded === 'stopped' && data.stop_reason && <p className="muted small">{data.stop_reason}</p>}
-          {state === 'paused' && data.run?.reason === 'retryable_error' && <p className="muted small">{data.run.error?.message || data.stop_reason}</p>}
+          <PauseReason state={state} data={data} />
           {data.running && <RunningFor owner={owner} shownIn={shownIn} title={control.run?.chat_title} />}
           {data.running && !ours && !owner && <p className="muted small">Running in another process, such as a terminal.</p>}
           {!ours && busy && resumable && !queued && <BusyNote queue />}
@@ -211,6 +212,8 @@ function Downloads({ data }: { data: ResearchDetail }) {
   return <>
     {data.outputs?.review && <a className="btn" href={api.reviewMarkdownUrl(data.id)} download title={partial ? 'Download the partial review (.md)' : 'Download the review (.md)'}>{partial ? 'Download partial review' : 'Download'}</a>}
     {data.outputs?.bib && <a className="btn" href={data.outputs.review ? api.reviewBibtexUrl(data.id) : api.researchBibDownloadUrl(data.id)} download title="Download the references (.bib)">BibTeX</a>}
+    {data.kind === 'referee' && data.variant === 'quick' && data.draft && <DownloadText text={data.draft} name="proof-check.md" title="The report, as proof-check.md" />}
+    {(data.outputs?.review || (data.variant === 'quick' && data.draft)) && <DocumentDownloads base={'/api/research/' + data.id} />}
   </>
 }
 
@@ -225,7 +228,7 @@ function ResearchDetails({ data, kindName, worker, extension, downloads, notes, 
     <div className="sk-figures"><SkillStats job={data.id} mode={data.kind} bare /></div>
     <dl className="sk-kv">
       <dt>Kind</dt><dd>{kindName}</dd>
-      {data.level && !(data.variant && FIXED_VARIANTS.includes(data.variant)) && <><dt>Effort</dt><dd>{data.level === 'poincare' ? 'Poincaré' : data.level === 'xhigh' ? 'Extra high' : data.level.charAt(0).toUpperCase() + data.level.slice(1)}</dd></>}
+      {data.level && data.level !== 'high' && !(data.variant && FIXED_VARIANTS.includes(data.variant)) && <><dt>Effort</dt><dd>{data.level === 'poincare' ? 'Poincaré' : data.level === 'xhigh' ? 'Extra high' : data.level.charAt(0).toUpperCase() + data.level.slice(1)}</dd></>}
       {data.unit && <><dt>Unit</dt><dd>{data.unit}</dd></>}
       {data.sources.length > 0 && <><dt>Files given</dt><dd>{data.sources.map((source) => source.path === 'pasted-text.md' ? 'pasted text' : source.path).join(', ')}</dd></>}
       <dt>Started</dt><dd>{ago(data.created_at)}</dd>
@@ -279,6 +282,7 @@ export function Report({ data, flagged, issues, onCite, page = false }: {
   page?: boolean
 }) {
   const readings = data.pipeline === READINGS_PIPELINE
+  const reported = useMemo(() => [data.id], [data.id])
   const callStart = useCallStart(data.live)
   const report = resultText(data)
   const partial = !['complete', 'reviewed'].includes(data.status)
@@ -309,7 +313,7 @@ export function Report({ data, flagged, issues, onCite, page = false }: {
             </div>
           )}
           {data.preliminary && <p role="status" className="notice">{data.preliminary}</p>}
-          <Markdown className="report-text" onCite={onCite} flagged={flagged} ticks={data.variant === 'typos'} tickRows={ticked} onSendTicked={ticked && send}>{report}</Markdown>
+          <ReportJobs.Provider value={reported}><Markdown className="report-text" onCite={onCite} flagged={flagged} ticks={data.variant === 'typos'} tickRows={ticked} onSendTicked={ticked && send}>{report}</Markdown></ReportJobs.Provider>
           {caveat && <p className="caveat">{caveat}</p>}
         </>
       ) : data.survey ? (
@@ -354,7 +358,7 @@ function LiveResearch({ data: { id, pipeline, calls, owner_task: owner }, live: 
 function Checks({ data, issues }: { data: ResearchDetail; issues: string[] }) {
   return (
     <div className="ledger">
-      {(data.pipeline !== READINGS_PIPELINE || issues.length > 0) && <section className="aside-section">
+      <section className="aside-section">
         <h3 className="aside-title">{data.survey ? 'Review checks' : 'Citation checks'}</h3>
         {issues.length ? (
           <ul className="issue-list">{issues.map((issue) => <li key={issue}><Inline>{issue}</Inline></li>)}</ul>
@@ -362,7 +366,7 @@ function Checks({ data, issues }: { data: ResearchDetail; issues: string[] }) {
           <p className="muted small">{data.pipeline === REVIEW_PIPELINE ? reviewCaveat(data)
             : data.pipeline === LIST_PIPELINE ? 'Entries are checked against returned bibliographic records. This does not verify their mathematical claims or full text.' : data.draft ? 'No invalid source locators were detected. This checks locations, not mathematical correctness.' : 'Checks run when the draft is written.'}</p>
         )}
-      </section>}
+      </section>
       {linesRecorded(data) && (
         <section className="aside-section">
         <h3 className="aside-title">Source reading</h3>
@@ -383,7 +387,7 @@ function linesRead(lines: number, ranges: [number, number][]) {
   return read.size
 }
 
-export function Coverage({ id, path, lines, ranges }: { id: string; path: string; lines: number; ranges: [number, number][] }) {
+function Coverage({ id, path, lines, ranges }: { id: string; path: string; lines: number; ranges: [number, number][] }) {
   const read = linesRead(lines, ranges)
   return (
     <div className="coverage">

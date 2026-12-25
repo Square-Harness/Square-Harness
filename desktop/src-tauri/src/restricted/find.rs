@@ -15,7 +15,8 @@ pub(super) struct Query {
     min: usize,
     max: usize,
     directory: Option<bool>,
-    patterns: Vec<(bool, bool, CString)>,
+    // Whole path, ignoring case, negated, pattern.
+    patterns: Vec<(bool, bool, bool, CString)>,
     separator: u8,
 }
 
@@ -34,19 +35,27 @@ impl Query {
             separator: b'\n',
         };
         let mut iter = options.iter();
-        while let Some(flag) = iter.next() {
+        while let Some(mut flag) = iter.next() {
             if matches!(flag.as_str(), "-print" | "-print0") && iter.len() == 0 {
                 if flag == "-print0" {
                     query.separator = 0;
                 }
                 break;
             }
+            let negated = matches!(flag.as_str(), "-not" | "!");
+            if negated {
+                flag = iter.next().ok_or(REVIEW)?;
+            }
             let value = iter.next().ok_or(REVIEW)?;
             match flag.as_str() {
-                "-type" if query.directory.is_none() && matches!(value.as_str(), "d" | "f") => {
+                "-type"
+                    if !negated
+                        && query.directory.is_none()
+                        && matches!(value.as_str(), "d" | "f") =>
+                {
                     query.directory = Some(value == "d");
                 }
-                "-mindepth" | "-maxdepth" if count(value) => {
+                "-mindepth" | "-maxdepth" if !negated && count(value) => {
                     let depth = value.parse().map_err(|_| REVIEW)?;
                     if flag == "-mindepth" {
                         query.min = depth
@@ -64,6 +73,7 @@ impl Query {
                     query.patterns.push((
                         flag.ends_with("path"),
                         fold,
+                        negated,
                         CString::new(pattern).map_err(|_| REVIEW)?,
                     ));
                 }
@@ -89,7 +99,7 @@ impl Query {
             } else {
                 self.path.join(rel)
             };
-            for (full, fold, pattern) in &self.patterns {
+            for (full, fold, negated, pattern) in &self.patterns {
                 let name = if *full {
                     path.as_os_str()
                 } else {
@@ -101,7 +111,8 @@ impl Query {
                 } else {
                     value.into_owned()
                 })?;
-                if unsafe { libc::fnmatch(pattern.as_ptr(), text.as_ptr(), 0) } != 0 {
+                let matched = unsafe { libc::fnmatch(pattern.as_ptr(), text.as_ptr(), 0) } == 0;
+                if matched == *negated {
                     return Ok(());
                 }
             }

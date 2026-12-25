@@ -1914,7 +1914,7 @@ class CheckRunner(StandardReferenceSearch, ResearchRunner):
     def _report(self):
         s = self.state
         answer = s.get('answer') or self._compose()
-        out = ['# Literature check', '', f'Status: `{s["status"]}`. Phase: `{s["phase"]}`. Check ID: `{s["id"]}`.', '',
+        out = ['# Literature Check', '', f'Status: `{s["status"]}`. Phase: `{s["phase"]}`. Check ID: `{s["id"]}`.', '',
                s.get('stop_reason', 'The check is in progress.'), '', '## Question', '', s['goal'], '']
         if s.get('statement'):
             out += ['## Result sought (model restatement)', '', s['statement'], '']
@@ -2032,7 +2032,7 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
                          explore_request=parent_request if agent.mode == 'explore' and lookup == 'precise' else '',
                          reading_request=request if lookup == 'standard' else '', **limits)
         except (ValueError, OSError) as exc:
-            return json.dumps({'error': f'Literature check failed: {exc}'})
+            return json.dumps({'error': f'Literature Check failed: {exc}'})
         return runner.result_for_agent()
     return check
 
