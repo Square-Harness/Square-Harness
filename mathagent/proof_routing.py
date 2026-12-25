@@ -52,7 +52,8 @@ REPLY_SCOPE = """The Assistant owns the chat response by default. Use replies fo
 answers or to let a task deliver the complete answer directly by naming its ID as producer.
 List only requested files in deliverables, including deferred ones. Give each its destination and
 publication conditions. Use new_file for creation and edit_existing_file for edits. A new file
-never overwrites: if its name is taken, the controller adds a number.
+never overwrites: if its name is taken, the controller adds a number. It is a new_file all the same,
+and what this request does to it later concerns the new file, not the one that had its name.
 In publish_after give only the required results. Use [] for an unconditional file.
 For a prove task give the verdict the file needs: claim_true, claim_false or either_verdict.
 Use other_work_succeeded for any other task. If what a calculation or a search finds decides whether
@@ -827,6 +828,16 @@ def was_written(state, row):
                for child in (state.get('children') or ())[row.get('since', 0):] for kind in ('document_result', 'revision_result'))
 
 
+def rename_file(route, old, new):
+    """Give a requested file its new name wherever the plan names it."""
+    for row in (d for key in ('deliverables', 'next_changes', 'undelivered', 'later_edits') for d in route.get(key) or ()):
+        if row.get('file') == old:
+            row['file'] = new
+        for edge in row.get('inputs') if isinstance(row.get('inputs'), list) else ():
+            if isinstance(edge, dict) and edge.get('task') == old:
+                edge['task'] = new
+
+
 def _unwritten(state):
     route = state.get('proof_routing') or {}
     return [row for row in route.get('deliverables') or () if row.get('kind') != 'reply' and not was_written(state, row)
@@ -1186,7 +1197,6 @@ def recovery_output(args, route, current=(), *, direct=False, replaceable=()):
     if not matches and (direct or not name and args['mode'] not in ('writeup', 'summarize')) or any(
             d.get('producer') in route.get('blocked_inputs', {}) for d in matches):
         raise InvalidPlan('Name one requested file exactly. Files without a writer: ' + (', '.join(outstanding_files(route)) or 'none'))
-    # Whether the plan called the work an edit or a new file decides nothing here. The folder does (_claim_destination).
     output = matches[0] if matches else {'file': name, 'proof_source': 'none'}
     if output.get('blocked'):
         raise InvalidPlan(UNCLEAR_CONDITION)
@@ -1528,6 +1538,10 @@ def _set_aside_later_edits(decision):
         # The row can state the order alone: its writer comes after too.
         second |= {r['producer'] for r in late if r.get('producer') in writers} - {r.get('producer') for r in first}
         free = [r for r in first if not conditions(r) and r.get('proof_source') not in ('new', 'saved')]
+        if new := [r for r in free if r['kind'] == 'new_file' and r['file'] == name]:     # an edit of the file that this plan creates comes after
+            edits = [r for r in free if r['kind'] == 'file_change' and r.get('producer') not in {w.get('producer') for w in new} - {None}]
+            late, first, free = late + edits, [r for r in first if r not in edits], [r for r in free if r not in edits]
+            second |= {r['producer'] for r in edits if r.get('producer') in by_id}
         if len(free) == 1 < len(first) and len({r['file'] for r in first}) == 1:
             late += [r for r in first if r is not free[0]]
             first, second = free, second | {r['producer'] for r in late if r.get('producer') in by_id}
@@ -1544,8 +1558,12 @@ def _set_aside_later_edits(decision):
                 for row in first:       # also when one is called a new file and the next an edit of it
                     row.update(inputs=copy.deepcopy(waits[0]), kind=min((r['kind'] for r in first), key=lambda k: k != 'new_file'))
                 continue
-            # Each change has a condition of its own and none comes before another. They stay in the order of the plan.
-            first, late = first[:1], first[1:]
+            # The changes have different conditions and none comes before another. They stay in the order of the plan, and those
+            # under the condition of the first are one change with it (`_single_rows`).
+            same = [r for r, w in zip(first, waits) if w == waits[0] and r.get('producer') in (None, first[0].get('producer'))]
+            for row in same:
+                row.update({k: first[0][k] for k in ('kind', 'producer') if k in first[0]})
+            first, late = same, [r for r in first if not any(r is x for x in same)]
             second = {r['producer'] for r in late if r.get('producer') in by_id}
             if (writer := by_id.get(first[0].get('producer'))) and writer['id'] in second:
                 second = second - {writer['id']}
@@ -1554,6 +1572,10 @@ def _set_aside_later_edits(decision):
                 writer['inputs'] = waits[0]
         if name.endswith(('.docx', '.xlsx')) or any(r.get('producer') == 'office' for r in mine):
             continue        # the Assistant creates it in one go
+        for row in first if any(r['kind'] == 'new_file' and r['file'] == name for r in late) else ():
+            if row['kind'] == 'file_change':        # The plan calls the file new: this edit is not one of an older file of that name.
+                row['kind'] = 'new_file'
+                second |= {t['id'] for t in tasks if t.get('id') == row.get('producer') and t.get('mode') == 'revise'}
         kept = [r for r in rows if not any(r is x for x in late)]
         gone = second | {t['id'] for t in tasks if second & before(_declared_inputs(t))}
         ahead = writers - second
@@ -1610,6 +1632,9 @@ def _single_rows(decision):
         if same is None:
             kept.append(row)
         else:
+            for writer in decision.get('tasks', ()) if row.get('what') not in (None, '', same.get('what')) else ():     # one writer makes the whole file
+                if writer.get('id') and writer['id'] == same.get('producer'):
+                    writer['request'] = f"{writer.get('request') or ''}\n\nThis file also needs: {row['what']}"
             same['what'] = '\n'.join(filter(None, (same.get('what'), row.get('what'))))
             if same.get('proof_source') in (None, 'none') and row.get('proof_source'):
                 same['proof_source'] = row['proof_source']

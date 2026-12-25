@@ -757,6 +757,22 @@ def _talk_words(args):
             [f for f in args.get('slides_files') or [] if isinstance(f, str)])
 
 
+def _written(child):
+    """Where this work saved its new file."""
+    receipt = child.get('document_result') or {}
+    return (receipt.get('outputs') or {}).get('document') if receipt.get('after_sha') else None
+
+
+def _beside(path, name):
+    """The same name in the folder of this file."""
+    return Path(path).with_name(Path(name).name).as_posix()
+
+
+def _new_file(child):
+    """The new file of this work: where it is saved, or its requested name until then."""
+    return _written(child) or child['action'].get('output_name')
+
+
 def _needs_input(value):
     """A write-up worker's result that stopped for missing material (nothing was written)."""
     return isinstance(value, dict) and value.get('status') == 'needs_input'
@@ -1038,8 +1054,25 @@ class Orchestrator:
     def _save(self, *unused, **unused_kwargs):
         # Check serializability before entrusting the snapshot to a durable store.
         with self._state_lock:
+            self._follow_files()
             json.dumps(self.state, ensure_ascii=False, allow_nan=False)
             self.checkpoint(copy.deepcopy(self.state))
+
+    def _follow_files(self):
+        """A new file can be saved under another name than the requested one, because the user already has a file of that name.
+        `saved_as` (the path on disk: the requested name) is the one record of it. From then on the plan names the file on disk."""
+        from .proof_routing import rename_file
+        for child in self.state['children']:
+            path, asked = _written(child), child['action'].get('output_name')
+            if path and asked and path not in (asked, asked + Path(path).suffix, *self.state.get('saved_as', ())):
+                self.state.setdefault('saved_as', {})[path] = asked
+                for name in (asked, _beside(path, asked)):
+                    rename_file(self.state.get('proof_routing') or {}, name, path)
+
+    def _saved_for(self, name):
+        """The new file of this request that was asked for under this name, if it is saved under another."""
+        return next((path for path, asked in self.state.get('saved_as', {}).items()
+                     if name != path and name in (asked, _beside(path, asked))), None)
 
     def _warning(self, text):
         if text not in self.state['warnings']:
@@ -1287,6 +1320,7 @@ class Orchestrator:
             # A step saved when any text file could have a conversation of its own: it goes on as an ordinary step.
             del state['notes']
         self.state = state
+        self._follow_files()
         if not wake:  # a wake-up continues a waiting chain: it is not a resume
             self.state['resumed_checkpoint'] = True
         self.state.setdefault('committed', self.state.get('history_prefix_count', 0))
@@ -1864,7 +1898,7 @@ class Orchestrator:
                 row = next((d for d in self.state['proof_routing'].get('deliverables') or () if name and d.get('file') == name), None)
             return row, {'requires': []} if row else {}
         children = self._task_results(route)[1]
-        writers = {c['action'].get('output_name'): c for c in self.state['children'] if c['action'].get('output_name')}
+        writers = {_new_file(c): c for c in self.state['children'] if _new_file(c)}
         runs = [((children.get(e['task']) or writers.get(e['task']) or {}).get('run') or e['task'], e['if_partial'])
                 for e in row['inputs'] if not self._file_done(e['task'])]
         return row, {'requires': [run for run, _ in runs],
@@ -3057,11 +3091,30 @@ class Orchestrator:
                 elif args['mode'] in ('writeup', 'summarize'):
                     self._writeup_name(args)
                 name = args[key]
+                if key == 'target':
+                    self._tell_whose(name)
             self._settle_waits(name, bool(args.get('inputs')))
         with self._keep_conditions():
             if name:
                 self._next_change(args, name)
             self._check_delegate(args, planned=planned)
+
+    def _insists(self, call):
+        """Whether the Assistant makes a call again after an earlier step told it what speaks against it."""
+        return self.state.setdefault('told', {}).setdefault(call, self.state['main_calls']) < self.state['main_calls']
+
+    def _tell_whose(self, name):
+        """A revision that names the file as the user asked for it can mean the new text or the older file of that name. The
+        Assistant learns which is which, and decides."""
+        if any(d.get('file') == name and d.get('kind') == 'file_change' for d in (self.state.get('proof_routing') or {}).get('deliverables') or ()):
+            return
+        if any(c['status'] not in ('complete', 'retired') and c['action'].get('output_name') == name for c in self.state['children']):
+            raise ValueError(f'{name} is being written now. A file of that name that the user already has stays as it is, and the new '
+                             'one gets another name. Make this change after its result.')
+        saved = self._saved_for(name)
+        if saved and not self._insists('older ' + name):
+            raise ValueError(f'This request saved its new {name} as {saved}. Repeat with target={json.dumps(saved)}. If the user wants an '
+                             f'older file {name} of theirs changed instead, repeat this call. They are asked first.')
 
     def _check_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
@@ -4472,10 +4525,10 @@ class Orchestrator:
         edit = args['mode'] == 'revise'
         name = args.get('target') if edit else args.get('output_name')
         # The request's own work, unless an edit waits for a verdict and no existing file bears its name: it may mean this one.
-        own = edit and (self._saved_rows(name) or str(name).startswith('writeup://')) and not any(
+        own = edit and name and (any(_written(c) == name for c in self.state['children']) or name.startswith('writeup://')) and not any(
             d['kind'] == 'file_change' and not (d.get('file') and Path(self.agent.workspace.root, d['file']).is_file()) for d in self._conditional())
-        if own or any(
-                not d.get('declined') and name and d.get('file') == name for d in route.get('deliverables') or ()):
+        if own or any(not d.get('declined') and name and d.get('file') == name and (not edit or d.get('kind') == 'file_change')
+                      for d in route.get('deliverables') or ()):
             return True
         if args['mode'] not in ('document', 'revise') and not self._names(name):
             return not (self._conditional() or self._held_elsewhere())  # kept for download, so only a condition calls for a question
@@ -4508,23 +4561,34 @@ class Orchestrator:
                              'If the user wants other work instead, take the file over with stop_run.')
         held = ', '.join(self._held_elsewhere())
         own = ', '.join(dict.fromkeys(d.get('file') or d.get('what') or 'a file' for d in self._conditional()))
+        rows = self.state['proof_routing'].setdefault('deliverables', [])
+        # The plan can call an edit a new file. It lists the file with its conditions. Only the user's words say which they want.
+        listed = next((d for d in rows if edit and d.get('file') == name and not d.get('declined')), None)
         # A previous answer may quote an untrusted source. For work the plan missed,
         # only a new destination the user named can proceed without a click.
-        answer = None if held or own or edit or not self._names(args.get('output_name')) else _permission(
+        answer = None if held or own and not listed or edit and not listed or not self._names(
+                args.get('target' if edit else 'output_name')) else _permission(
             self.agent.client, self.agent.model, self.agent.ctx, self.agent.temperature, FILE_CHECK, FILE_CHECK_SCHEMA, {
                 **self._user_material(),
-                'change': f'create the new file {name}',
+                'change': f'change the text of {name} that the user already had before this request. If the user asks to write {name}, that is a '
+                          f'new file, saved beside the older one, and what they then ask for {name} concerns the new file' if edit else f'create the new file {name}',
             }, careful=True)
         # The Assistant names a reviewed proof that has the verdict that the user's words ask for.
         proofs, stated = {c.get('run'): c for c in self.state['children']}, verdict_edges(args.get('inputs'))
         waits = answer and answer['waits_for_verdict']
         met = waits in ('proved', 'refuted') and stated and all(self._writer_proof_text(proofs.get(e.get('task')), waits) for e in stated)
-        asked = answer and answer['asked'] is True and (waits == 'none' or met)
+        asked = answer and answer['asked'] is True and (waits == 'none' or met or listed and conditional(listed))
+        if listed and not asked and not self._insists('revise ' + name):
+            raise ValueError(f'The user asks for a new {name}. Repeat with mode=document and output_name={json.dumps(name)}: it is saved beside '
+                             f'their older {name}, which stays as it is. If they want the older one changed instead, repeat this call. '
+                             'They are asked first.')
+        beside = edit and self._saved_for(name) or listed and 'a new file beside it'
         waiting = getattr(self.agent.client, 'waiting', None)
         with waiting() if callable(waiting) else contextlib.nullcontext():
             approved = asked or approve(
-                               f'{"Change" if edit else "Create"} {name}?\nThe plan for your message does not include '
-                               'this file.' + (' Your message makes it depend on a claim.' if waits in ('proved', 'refuted') else '')
+                               f'{"Change" if edit else "Create"} {name}?\n' + (
+                                   f'You already had this file. The new text of your request goes to {beside}.' if beside else
+                                   'The plan for your message does not include this file.') + (' Your message makes it depend on a claim.' if waits in ('proved', 'refuted') else '')
                                + (f' An earlier request writes {held} only under a condition.' if held else '')
                                + (f' This request writes this only under a condition: {own}.' if own else '')
                                + (' This work would have no condition.' if (held or own) and not args.get('inputs') else '')
@@ -4538,12 +4602,13 @@ class Orchestrator:
             if approved and args.get('target' if edit else 'output_name'):
                 kind = 'file_change' if edit else 'new_file'
                 free = [d for d, waits in self._outstanding() if d.get('kind') == kind and not (d.get('file') or waits or conditional(d))]
-                if asked and len(free) == 1:  # the requested file that has no name and no condition
+                if listed:
+                    listed['kind'] = kind
+                elif asked and len(free) == 1:  # the requested file that has no name and no condition
                     free[0].pop('producer', None)
                     free[0].update(file=name, named=True)
                 else:
-                    self.state['proof_routing'].setdefault('deliverables', []).append(
-                        dict(kind=kind, file=name, proof_source='none', inputs=[]))
+                    rows.append(dict(kind=kind, file=name, proof_source='none', inputs=[]))
             elif not approved:
                 self.state.setdefault('declined_changes', []).append(name)
             self._save()
@@ -4573,7 +4638,7 @@ class Orchestrator:
         """A newer message renamed a file that is not written yet, withdrew it or changed its condition. The model says which.
         It quotes the words that change a condition."""
         from .documents import output_basename
-        from .proof_routing import PROOF_INPUTS, add_condition, unwritten_files
+        from .proof_routing import PROOF_INPUTS, add_condition, rename_file, unwritten_files
         from .source_tasks import quoted_clause
         if isinstance(pending.get('result'), dict):
             return copy.deepcopy(pending['result'])
@@ -4630,12 +4695,8 @@ class Orchestrator:
                 for row in same:  # the plan of the newer message can list the new name itself
                     add_condition(item, row, loose=route.get('changed', ()))
                 route['deliverables'] = [d for d in route['deliverables'] if not any(d is row for row in same)]
-                for edge in (e for d in (*route['deliverables'], *route.get('next_changes', ())) for e in d.get('inputs') or ()
-                             if e.get('task') == item['file']):
-                    edge['task'] = new
                 item['named'] = not self._names(new)
-                for row in listed:
-                    row['file'] = new
+                rename_file(route, item['file'], new)
             elif condition is not None:
                 for row in meant:
                     for key in ('proof_outcomes', 'unstated'):
@@ -4738,7 +4799,7 @@ class Orchestrator:
                 continue
             producer = item.get('producer')
             child = results.get(producer) or next((c for c in reversed(self.state['children']) if item.get('file')
-                and item['file'] in (c['action'].get('output_name'), c['action'].get('target'))), {})
+                and item['file'] in (_new_file(c), c['action'].get('target'))), {})
             if not (child.get('status') in ('running', 'pending') or child.get('document_result') or child.get('revision_result')
                     or (child.get('result') or {}).get('download')):
                 found.append((item, producer not in (None, '', 'office', 'write_file')
@@ -4760,10 +4821,9 @@ class Orchestrator:
         return guessed if len(guessed) == len(files) else [name for name in guessed if name not in support]
 
     def _later_changes(self, name):
-        """The changes of this file that wait for a condition of their own, also when it was saved under another name."""
-        names = {name, *(c['action'].get('output_name') for c in self.state['children']
-                         if name and ((c.get('document_result') or {}).get('outputs') or {}).get('document') == name)} - {None}
-        return [d for d in (self.state.get('proof_routing') or {}).get('next_changes') or () if d.get('file') in names and not d.get('declined')]
+        """The changes of this file that wait for a condition of their own."""
+        return [d for d in (self.state.get('proof_routing') or {}).get('next_changes') or ()
+                if name and d.get('file') == name and not d.get('declined')]
 
     def _met(self, row):
         """Whether all that this change waits for is done, with the verdict it asks for."""
@@ -4789,7 +4849,7 @@ class Orchestrator:
         from .proof_routing import _unwritten, conditional, leave_out, name_change, verdict_edges
         rows, chosen = self._later_changes(name), args.get('change')
         route = self.state.get('proof_routing') or {}
-        first = next((d for d in route.get('deliverables') or () if d.get('file') in {name, *(d['file'] for d in rows)}), None)
+        first = next((d for d in route.get('deliverables') or () if d.get('file') == name), None)
         listed = '; '.join(f'{d.get("change")}: {d.get("what") or "a later change"}' for d in rows)
         due, is_open = [], any(d is first for d in _unwritten(self.state))
         if chosen is not None and chosen not in ('first', (first or {}).get('change')):
@@ -4868,18 +4928,15 @@ class Orchestrator:
                 args['request'] += note
 
     def _saved_rows(self, path):
-        """The requested files that this request saved at this path, even with a gap. The path on disk decides: if the user
-        already had a file of the requested name, theirs is not the one that was saved."""
+        """The requested files that this request saved at this path, even with a gap."""
         from .proof_routing import was_written
-        names = {c['action'].get('output_name') for c in self.state['children']
-                 if (r := c.get('document_result') or {}).get('after_sha') and (r.get('outputs') or {}).get('document') == path}
+        made = any(_written(c) == path for c in self.state['children'])
         route = self.state.get('proof_routing') or {}
         writers = self._task_results(route)[1]
         # Its own writer revised it: the condition was checked then. Another revision of the same file proves nothing.
-        revised = lambda d: d['file'] == path and ('since' in d and was_written(self.state, d) or bool(
-            ((writers.get(d.get('producer')) or {}).get('revision_result') or {}).get('after_sha')))
-        return [d for d in route.get('deliverables') or () if path and d.get('file') and (
-            d['file'] in names and d.get('kind') == 'new_file' or d.get('after_sha') and d['file'] == path or revised(d))]
+        return [d for d in route.get('deliverables') or () if path and d.get('file') == path and (
+            made and d.get('kind') == 'new_file' or d.get('after_sha') or 'since' in d and was_written(self.state, d)
+            or ((writers.get(d.get('producer')) or {}).get('revision_result') or {}).get('after_sha'))]
 
     def _claim_destination(self, args, keys):
         """Give a file back when its writer ended without it, and attach the verdict its condition names."""
@@ -4889,12 +4946,11 @@ class Orchestrator:
         item = next((d for d in route.get('deliverables') or () if name and d.get('file') == name), None)
         if not item or route.get('policy_version', 0) < 45 or any(item.get(k) for k in ('blocked', 'declined', 'after_sha')):
             return
-        # The plan guessed whether this is an edit or a new file. The folder knows.
-        exists = '://' not in name and self.agent.workspace.path(name).exists()
-        if args['mode'] != 'revise' and item['kind'] == 'file_change' and exists:
-            raise ValueError(f'{name} exists, and the request changes it. Repeat the work with mode revise and target={json.dumps(name)}. '
-                             'If the user wants a new file beside it, give that file a name with change_file_plan first.')
-        item['kind'] = 'file_change' if exists or args['mode'] == 'revise' else 'new_file'
+        if args['mode'] != 'revise' and item['kind'] == 'file_change':
+            if '://' not in name and self.agent.workspace.path(name).exists() and not self._insists('new ' + name):
+                raise ValueError(f'{name} exists, and the plan changes it in place. Repeat the work with mode revise and target='
+                                 f'{json.dumps(name)}. If the user wants a new file, repeat this call. It is saved beside the older one.')
+            item['kind'] = 'new_file'
         _, children, refused = self._task_results(route)
         runs = {t.get('id'): run for t, run in zip(route.get('later') or (), self.state.get('later_runs') or ())}
         owner = item.get('producer')
@@ -5055,13 +5111,12 @@ class Orchestrator:
         if any(d.get('file') == name and (d.get('after_sha') or d.get('artifact_id'))
                for d in (self.state.get('proof_routing') or {}).get('deliverables', ())):
             return True
-        child = next((c for c in reversed(self.state['children']) if c['action'].get('output_name') == name
-                      and (c.get('document_result') or {}).get('after_sha')), None)
+        child = next((c for c in reversed(self.state['children']) if _written(c) == name), None)
         return bool(child) and ((child.get('result') or {}).get('status') == 'complete' or self._completed_later(child))
 
     def _completed_later(self, child):
         """Whether a later revision completed a document that was first saved with unresolved material."""
-        path = ((child.get('document_result') or {}).get('outputs') or {}).get('document')
+        path = _written(child)
         return bool(path) and any(
             c.get('status') == 'complete' and (c.get('result') or {}).get('status') == 'complete'
             and c['action'].get('target') == path and (c.get('revision_result') or {}).get('after_sha')
@@ -5715,16 +5770,20 @@ class Orchestrator:
                 (t.get('id') for t in decision.get('later') or ()), self.state.get('later_runs') or ())).get(producer)
                 ) if name and callable(state_of) else None
 
+        def elsewhere_than_asked(item, path):
+            asked = self.state.get('saved_as', {}).get(path) or item.get('file')
+            if asked and Path(path).parts[-len(Path(asked).parts):] != Path(asked).parts:
+                gaps.append(f'The new file is {path}, not {asked}.')
+
         saved, cards, gaps = [], [], []
         state_of = (getattr(self, 'run_tools', None) or {}).get('file_state')
-        created = {(c.get('document_result') or {}).get('outputs', {}).get('document') for c in self.state['children']
-                   if (c.get('document_result') or {}).get('after_sha')}
+        created = {_written(c) for c in self.state['children']} - {None}
         scheduled = {t.get('id') for t, run in zip(decision.get('later') or (), self.state.get('later_runs') or ()) if run}
         # Files saved under names that the plan did not list. They deliver what the user asked for without a name.
         listed = {d.get('file') for d in files}
         unlisted = [(c, Path(path).suffix) for c in self.state['children'] if c not in children.values() and (
-            path := ((c.get('document_result') or {}).get('outputs') or {}).get('document') or (c.get('result') or {}).get('download'))
-            and not {path, c['action'].get('output_name')} & listed]
+            path := _written(c) or (c.get('result') or {}).get('download'))
+            and not {path, _new_file(c)} & listed]
         for item in files:
             name, producer = item.get('file'), item.get('producer')
             if item.get('declined') == 'withdrawn':
@@ -5734,8 +5793,8 @@ class Orchestrator:
             if self._linked_file(item) and ((name in landed if name else landed)
                                             or self._written_by_command(name, self.desktop_command.scope['root'])):
                 continue  # Its evidence is the native receipt of the edit or the file that a command wrote.
-            child = children.get(producer) or next((c for c in reversed(self.state['children']) if name and c['action'].get('output_name')
-                                                    == name and (c.get('result') or {}).get('download')), {})
+            child = children.get(producer) or next((c for c in reversed(self.state['children']) if name and _new_file(c) == name
+                                                    and (c.get('result') or {}).get('download')), {})
             if not child and (not name or item.get('named')) and item['kind'] == 'new_file' and not any(
                     ruled_out(item, e) for e in item.get('inputs') or () if isinstance(e, dict)):
                 kind = Path(name or '').suffix or ('.tex' if item.get('rendered') else None)
@@ -5743,9 +5802,7 @@ class Orchestrator:
                     unlisted.remove(found)
                     child, name = found[0], None
             if not child and name and deferred_file(item):
-                child = next((c for c in reversed(self.state['children'])
-                              if c.get('action', {}).get('output_name') == name
-                              and (c.get('document_result') or {}).get('after_sha')), {})
+                child = next((c for c in reversed(self.state['children']) if _written(c) == name), {})
             if not child and not self._linked_file(item) and self._written_by_command(name):
                 saved.append(name)
                 continue
@@ -5794,6 +5851,7 @@ class Orchestrator:
                         and source == (child.get('writeup_path') or child.get('writeup_copy') or target)
                         and outputs.get('revision')):
                     saved.append(source)
+                    elsewhere_than_asked(item, source)
                     gaps.extend(self._replacements(item))
                     if not item.get('rendered'):
                         continue
@@ -5844,8 +5902,7 @@ class Orchestrator:
                 if result.get('status') == 'partial':
                     if not self._completed_later(child):
                         gaps.append(f'{actual} contains unresolved material.')
-                if name and Path(actual).parts[-len(Path(name).parts):] != Path(name).parts:
-                    gaps.append(f'The requested destination {name} was not used.')
+                elsewhere_than_asked(item, actual)
                 gaps.extend(self._replacements(item))
             elif (final and (name or item.get('rendered') or not producer or not child and producer in scheduled) or deferred_file(item) or item.get('blocked') or producer in blocked or producer in ('office', 'write_file')
                   or name and not child and producer in scheduled and stage_of(name, producer) == 'none'
@@ -5885,17 +5942,17 @@ class Orchestrator:
                                     + json.dumps(edges))
         # The plan sets a second change of a file aside (_set_aside_later_edits). Only the model can tell whether it is still needed.
         for item in () if asking else decision.get('undelivered') or ():
-            if item.get('kind') == 'file_change' and not item.get('waits_for') and item.get('file') in saved and sum(
-                    c['status'] == 'complete' and item['file'] in (((c.get(k) or {}).get('outputs') or {}).get('document') for k in (
+            # The change can be one of the user's own file of that name.
+            meant = {item.get('file'), self.state.get('saved_as', {}).get(item.get('file'))}
+            if item.get('kind') == 'file_change' and not item.get('change') and item.get('file') in saved and sum(
+                    c['status'] == 'complete' and any(((c.get(k) or {}).get('outputs') or {}).get('document') in meant for k in (
                         'document_result', 'revision_result')) for c in self.state['children']) < 2:
                 gaps.append(f"No further change was made to {item['file']} for: {str(item.get('what')).rstrip('.')}." if final else
                             f"The request has a further change of {item['file']}: {item.get('what')}. No work since then made it. "
                             'Make it now, unless the file has it or a review showed that it is not needed.')
         for item in () if asking else later:
             from .proof_routing import verdict_edges
-            # The user already had a file of the requested name: theirs is not the one that was saved.
-            name = next((path for c in reversed(self.state['children']) if c['action'].get('output_name') == item['file']
-                         and (path := ((c.get('document_result') or {}).get('outputs') or {}).get('document'))), item['file'])
+            name = item['file']
             verdict = bool(verdict_edges(item['inputs']) or item.get('unstated') or item.get('condition_words'))
             if any(ruled_out(item, edge) for edge in item['inputs']):
                 gaps.append(f"Left out of {name}, because the reviewed verdict ruled it out: {item.get('what')}")
@@ -5912,20 +5969,24 @@ class Orchestrator:
                                 f'Not made in {name}: {what}. The work before it is done. If it is still needed, {make}.')
             elif final or not any(self._input_state(e['task'], PROOF_INPUTS.get(e['if_partial'], 'proved')) == 'pending' for e in item['inputs']):
                 what = f"{name}: {str(item.get('what')).rstrip('.')}."
-                gaps.append(f'Not made in {what} ' + ('A finished proof could settle its condition, but no work used it.' if self._unmatched(item) else
-                                                      'Its condition is not met.') if not self._met(item) else
+                # Its text was read before the save (makes_waiting_change). That is a model's reading, not a fact about the file.
+                read = any(name in [((c.get(k) or {}).get('outputs') or {}).get('document') for k in ('document_result', 'revision_result')]
+                           and item.get('what') in (c.get('leaves_out') or ()) for c in self.state['children'])
+                gaps.append(f'Held back from {what} ' + ('A finished proof could settle its condition, but no work used it.' if self._unmatched(item) else
+                                                         'Its condition is not met.')
+                            + ' A model read the text before it was saved and found no part of it there.' * read if not self._met(item) else
                             f'No work was started for this change of {what} Its condition is met.' + (
                                 '' if final else f' Make it now, with change={json.dumps(item.get("change"))}.'))
         if final and not asking:
-            gaps += [f'The last attempt to write {name} was refused. {why}' for name, why in self.state.get('refused_writes', {}).items()
-                     if name not in saved and name not in self.state.get('declined_changes', ())]
+            gaps += [f'The last attempt to write {name} was refused.' for name in self.state.get('refused_writes', {})
+                     if name not in saved and name not in self.state.get('declined_changes', ()) and not self._saved_for(name)]
         if not gaps:
             return ''
         if cards:
             gaps.insert(0, ', '.join(cards) + (' is' if len(cards) == 1 else ' are') + ' ready on a card, not in the folder.')
         if saved:
-            gaps.insert(0, 'Saved ' + ', '.join(saved) + '.')
-        return '\n\n'.join(gaps)
+            gaps.insert(0, 'Saved ' + ', '.join(dict.fromkeys(saved)) + '.')
+        return '\n\n'.join(dict.fromkeys(gaps))
 
     def _written_by_command(self, name, root=None):
         """A command that succeeded in this turn can write a file without a writer's receipt. Look at the file."""
@@ -6002,8 +6063,8 @@ class Orchestrator:
             # What the app refused, for the final account. Work that starts later on the same file clears it.
             refused = self.state.setdefault('refused_writes', {})
             refused.pop(name, None)
-            if result.get('status') == 'invalid_action' and isinstance(result.get('error'), str):
-                refused[name] = result['error'].split('. ')[0].rstrip('.') + '.'
+            if result.get('status') == 'invalid_action':
+                refused[name] = True
         value = result.get('result') or {}
         # A write-up that stopped for missing material goes back to the main agent once in a turn; the second time,
         # its needs are the reply (see _document_answer). What to do next is told to the model in its tool result.
@@ -6861,6 +6922,12 @@ class Orchestrator:
                 check_calculation_inputs(args, inputs['execution_results'])
             else:
                 args['request'] += inputs['request']
+            # It works on the file that this request saved, not on an older file of that name. A reviewer always needs the file.
+            made = [path for c in self.state['children'] if c.get('run') in entry['inputs'] and c['action']['mode'] in ('document', 'tikz')
+                    and args['mode'] in REVIEWERS and (path := _written(c))]
+            args['files'] = list(dict.fromkeys([*made, *(self._saved_for(f) or f for f in args['files'])]))
+            if args.get('target'):
+                args['target'] = self._saved_for(args['target']) or args['target']
 
         def drop():
             self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != rid]

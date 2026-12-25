@@ -6431,13 +6431,13 @@ have an unreviewed argument written down as such.
 
 A plan is a proposal that the Assistant may depart from. Four things can refuse work: the user's own words,
 quoted, the files on disk, the saved verdicts, and a writer that still runs. A guess made while planning
-cannot. So the folder decides whether a file is new or changed (`_claim_destination`), a reviewed proof that the
+cannot. So a file that the plan calls new can be the user's own, to be changed, and the reverse (see below), a reviewed proof that the
 Assistant starts can stand for a planned one that ended without a verdict or can no longer start
 (`_inconclusive_proofs`, and the reply names its claim; a refuted lemma still rules out the proofs that need it), and a
 web limit belongs to its task: it does not spread to the request, and the Assistant can put one on a worker that it starts
 (`web_restriction` in `delegate`). The limit of the request comes from the user's words (`WEB_LIMIT`), also when no
-plan could be read, or when a plan of which some task could not go online does not start (`hand_back`). When the app refuses to write a file for good, the reply says so with the reason
-(`refused_writes`, `_delivery_shortfall`). An investigation reports in the chat and writes no file, so a plan that asks
+plan could be read, or when a plan of which some task could not go online does not start (`hand_back`). When the app refuses to write a file for good, the reply says so
+(`refused_writes`, `_delivery_shortfall`). The error itself is written for the Assistant, not for the user. An investigation reports in the chat and writes no file, so a plan that asks
 it for files is sent back. Neither a worker that fails nor a Write-up that delivers takes the
 Assistant's tools away: only the Assistant can tell whether the user also asked for a review or another file
 (`UNFINISHED`). The worker that the user selected still ends the turn. Three rounds in a row
@@ -6517,10 +6517,22 @@ the verdict it needs, or `_settle` reads in the user's words that the file needs
 condition cannot be read, or when the corrected plan still lists it under two different conditions. When only its
 writer is in doubt (one task ID used twice, an output that cannot be bound), the writer does not start and the file
 keeps what each of its writers waits for.
-The user's answer releases it. Two rows that differ only in their description are one file (`_single_rows`). The plan
-can be wrong about whether a file exists: `_claim_destination` looks in the folder. A file that
-this request saved, even with a gap, met its condition then, so a revision can complete it. The
-saved path decides which file that is, never the name asked for (`_saved_rows`).
+The user's answer releases it. Two rows that differ only in their description are one file (`_single_rows`), and its writer is told both. Among changes under different conditions, those that share the
+condition of the first belong to it.
+A file that this request saved, even with a gap, met its condition then, so a revision can complete it (`_saved_rows`).
+
+A file that the user already had changes only if they asked for that change or approve it. A new file never replaces it:
+if the name is taken, the new one gets a number. `saved_as` in the state (the path on disk: the requested name) is the
+only record of this. It is filled when the receipt of the save arrives and when a saved request resumes (`_follow_files`), and
+from then on every row of the plan names the file on disk. Compare paths and never translate names elsewhere. The
+requested name then means only the user's own file. An Assistant that uses it is told which file is its own, and if it
+repeats the call the user is asked (`_tell_whose`). Planned work that waits for the new file gets that file
+(`_start_planned_child`). When a plan calls a file new, an edit of it in the same plan is an edit of the new file
+(`_set_aside_later_edits`). The plan can also be wrong about the kind of a change. If the Assistant revises an existing file that
+the plan calls new, a second reading of the user's words decides (`_confirm_change`). Without a clear yes the Assistant is told to
+write a new file, and only if it repeats the call is the user asked. If it creates a file that the plan calls an edit, it is told once, and a repeated call saves a
+new file beside the older one (`_claim_destination`).
+
 A dependency on a
 document that was saved with a gap is met once a revision completes that same document
 (`_completed_later`). Until then its consumers wait. A file can also wait for another

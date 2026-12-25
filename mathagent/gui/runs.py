@@ -753,10 +753,13 @@ def stub(child):
 
 def frozen_parent(state, child_id):
     """The chain view a run's worker reads, frozen when it is delegated: the chain's keys and its other children as
-    stubs (``allocation: None`` so that the worker's allocation skips them; their count and outcomes stay)."""
+    stubs (``allocation: None`` so that the worker's allocation skips them; their count and outcomes stay). The files
+    they wrote stay too: the worker may read and correct them (source_tasks.admit_written)."""
     view = {key: copy.deepcopy(state[key]) for key in PARENT_KEYS if key in state}
     view['siblings'] = [{'id': c.get('id'), 'action': copy.deepcopy(c.get('action')), 'status': c.get('status'),
-                         'job_id': c.get('job_id'), 'batch_id': c.get('batch_id'), 'allocation': None}
+                         'job_id': c.get('job_id'), 'batch_id': c.get('batch_id'), 'allocation': None,
+                         **{key: {'outputs': copy.deepcopy(c[key].get('outputs'))}
+                            for key in ('document_result', 'revision_result') if c.get(key)}}
                         for c in state.get('children') or [] if isinstance(c, dict) and c.get('id') != child_id]
     return view
 

@@ -4255,11 +4255,12 @@ def current_plan(chat, state):
         return plan
     if (limit := later_restriction(chat, state['id'], plan.get('web_restriction'))) != plan.get('web_restriction'):
         plan['web_restriction'] = limit or 'none'
-    ids = _task_of(state)
+    ids, saved_as = _task_of(state), {asked: path for path, asked in state.get('saved_as', {}).items()}
     for item in chat['transcript'][chain_user_index(chat, state['id']) + 1:]:
         if not item.get('current_files') or item.get('discarded') or item['chain'] in plan.get('heard', ()):
             continue
         for said in item['current_files']:
+            said = dict(said, file=saved_as.get(said.get('file'), said.get('file')))
             rows = [r for r in (*(plan.get('deliverables') or ()), *plan.get('next_changes', ())) if r.get('kind') != 'reply']
             # A name that the plan no longer has was merged into another change. The condition then holds them all.
             for row in [r for r in rows if means_change(r, said)] or [r for r in rows if means_change(r, dict(said, change=None))]:

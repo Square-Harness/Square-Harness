@@ -148,9 +148,13 @@
   from them can now be read, reviewed and corrected. Before, the review was
   refused because the new paper was not one of your files.
 
-- If a file you asked for could not be written, the answer says so and gives the
-  reason. This holds for a document that has no name yet too, and for a file that
-  the plan did not list.
+- If you ask for a new file under a name that you already use, your file stays as
+  it is. The new one gets a number, and the corrections, reviews and conditions of
+  the same request go to it. Your older file changes only if you ask for that or
+  approve it. This also works when you limit the request to the files you attach.
+
+- If a file you asked for could not be written, the answer says so. This holds
+  for a document that has no name yet too, and for a file that the plan did not list.
 
 - A Write-up that does not compile, or is not finished, is no longer a dead end.
   The Assistant can read it, have it reviewed, correct it and finish it. An

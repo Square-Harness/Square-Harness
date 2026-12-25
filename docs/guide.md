@@ -656,6 +656,8 @@ answers cannot change what the harness is allowed to do:
 
 <!-- server -->
 - If the Assistant proposes an edit missing from the plan, it asks you to confirm.
+  If you ask for a new file and already have one of that name, yours stays as it is.
+  The new file gets a number, and what the same request does next concerns the new one.
   When the plan misses a new file, Square can save it directly if you named it
   and a separate check confirms the request. An unrequested new file needs your approval,
   except for a Write-up, a summary or a figure that the Assistant prepares for your request;
