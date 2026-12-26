@@ -136,7 +136,9 @@ Keep the explanation concise and put no prose outside the JSON object."""
 
 def evidence_policy(role):
     """Adds optional evidence-gathering instructions only to tool-enabled role calls."""
-    finish = ('Give the proof, a rigorous refutation, or the precise remaining gap.' if role == 'solver' else
+    finish = ('Give the proof, a rigorous refutation, or the precise remaining gap. A definition that neither the '
+              'request nor a source you opened gives is such a gap: name the term and stop. A definition found in a source '
+              'counts, cite it. A term that the user coined is in no source.' if role == 'solver' else
               'Assess the exact candidate independently. You may reopen a cited passage or recompute a result. '
               'For a critical dependency supported by a calculation, record its experiment ID and check the '
               'observed output. When ready, use submit_review if offered or return the required review JSON directly.')

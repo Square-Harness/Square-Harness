@@ -20,6 +20,8 @@ POLICY_VERSION = 1
 REPETITION_RECOVERY = ('A previous generation repeated a passage and was discarded. Work from the supplied '
                        'evidence. If a check is settled, move to the next open point. When the evidence supports '
                        'a conclusion, or an essential point remains unresolved, return the requested result.')
+CALL_RECOVERY = ('The previous reply to this step held a tool call whose arguments were not valid JSON. No call of that reply ran. '
+                 'Send the calls again, each with its complete arguments.')
 
 
 def prefer_different_upstream(payload, provider):

@@ -422,7 +422,7 @@ export function SharedChat() {
     return () => controller.abort()
   }, [])
   return <div className="shared-page paper">
-    <header className="shared-brand"><img src="/icon.svg" width="28" height="28" alt="" />Square Harness</header>
+    <header className="shared-brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="6" fill="var(--ink)" /><rect x="13" y="13" width="9" height="9" rx="1" fill="var(--on-ink)" /></svg>Square Harness</header>
     <main className="shared-sheet">
       {snapshot ? <Reader snapshot={snapshot} /> : <p role={error ? 'alert' : 'status'}>{error || 'Loading shared conversation…'}</p>}
     </main>

@@ -4,9 +4,10 @@
 """Role-specific views of immutable, scoped prior results.
 
 The frozen index is the scope authority. Only the assistant and explorer can browse
-it. Solver leads are fallible and optional. A proof reviewer receives only the
-task, the conversation as the user read it (proof_reference), selected
-primary-source text and the written candidate.
+it. Solver leads are fallible and optional. Whatever files a Proof names, its
+reviewer receives only the task, the conversation as the user read it
+(proof_reference), selected primary-source text and the written candidate. It can
+open the sources and computations of the conversation (conversation_view.evidence).
 """
 import hashlib
 import json
@@ -25,7 +26,6 @@ LEAD_END = 'END PRIOR RESEARCH LEADS'
 ASSISTANT_NOTE = ('Earlier records of this conversation or project, for reference only. None of them is the '
                   "current request, which is the user's latest message. In an answer, name a record by what it "
                   'is about; its entry id is only for read_index.')
-OBJECTIONS = '\n\nSelected review objections:\n'  # appended to a proof candidate by project_index.read_text
 # A reply written after one of these workers reports an attempt or a verdict. The solver
 # reads that record as a lead; a fresh reviewer never does.
 WITHHELD_REPLY_MODES = ('prove', 'quick_review', 'referee', 'detailed_review')
@@ -103,19 +103,6 @@ def _inert(text):
     return text.replace('PRIOR RESEARCH LEADS', 'prior research leads')
 
 
-def _lead_body(body, room):
-    """Earlier work within ``room`` characters. The objections to a rejected proof come first and the attempt is cut."""
-    note = '\n[excerpt of earlier work]'
-    attempt, mark, objections = body.rpartition(OBJECTIONS)
-    if not mark:
-        return body if len(body) <= room else body[:room - len(note)] + note
-    head = 'Review objections to this attempt (fallible): '
-    if len(head) + len(objections) > room * 3 // 4:
-        objections = objections[:room * 3 // 4 - len(head) - len(note)] + note
-    head += objections + '\nThe attempt:\n'
-    return head + (attempt if len(head) + len(attempt) <= room else attempt[:room - len(head) - len(note)] + note)
-
-
 def for_worker(root, view, objective, role, *, chat_id=None, preferred=(), max_chars=None, exclude=''):
     from . import project_index
     if max_chars is None:
@@ -128,27 +115,19 @@ def for_worker(root, view, objective, role, *, chat_id=None, preferred=(), max_c
                 bool(chat_id and entry.get('chat_id') == chat_id),
                 len(words & _words(entry.get('task', {}).get('text', '') + ' ' + entry.get('summary', ''))))
     entries = sorted((view or {}).get('entries', []), key=rank, reverse=True)
-    lines, ids = [], []
+    # Left out for these two: what is neither linked to the task, nor of this conversation, nor about its words.
+    related = [entry for entry in entries if role not in ('solver', 'assistant') or any(rank(entry))]
     room = max_chars - len(LEAD_START) - len(LEAD_END) - 100
+    if role == 'solver':
+        lines, ids, excerpts = _solver_lines(root, view, related, room, exclude)
+        return _brief(lines, ids, len(entries) - len(ids), excerpts)
     if role == 'assistant':
         room -= len(ASSISTANT_NOTE) + 100  # the note and the count of records left out
-    for entry in entries:
-        if role in ('solver', 'assistant') and not any(rank(entry)):
-            break  # ranked last: neither linked to the task, nor of this conversation, nor about its words
+    lines, ids = [], []
+    for entry in related:
         line = _inert(project_index.line(entry, room=max(0, room // 2)))
-        left = room - len(line) - 2
-        if left < 0:
+        if room - len(line) - 2 < 0:
             continue
-        if role == 'solver' and entry.get('kind') not in ('reference', 'source'):
-            if left < 400:
-                continue  # too little room for a useful part of the saved text: do not read it
-            try:
-                body = project_index.read_text(root, view, entry['id'])
-            except (ValueError, OSError):
-                continue
-            if not body or body in exclude:
-                continue
-            line += '\n' + _inert(_lead_body(body, left - 1))
         lines.append(line)
         ids.append(entry['id'])
         room -= len(line) + 2
@@ -156,9 +135,68 @@ def for_worker(root, view, objective, role, *, chat_id=None, preferred=(), max_c
     if role == 'assistant' and entries:
         left_out = [f'Earlier records not listed here: {omitted} (list_index lists them when available).'] if omitted else []
         lines = [ASSISTANT_NOTE, *lines, *left_out]
+    return _brief(lines, ids, omitted)
+
+
+def _brief(lines, ids, omitted, excerpts=()):
     text = ('\n'.join([LEAD_START, *lines, LEAD_END]) if lines else '')
-    return dict(text=text, entries=ids, omitted=omitted,
+    return dict(text=text, entries=ids, omitted=omitted, **({'excerpts': excerpts} if excerpts else {}),
                 sha256=hashlib.sha256(text.encode()).hexdigest())
+
+
+def _lead(root, view, entry):
+    """(title, saved text) of an earlier result, both whole. A check or a literature entry gives its title only."""
+    from . import project_index
+    title = project_index.line(entry).rpartition(' | entry id')[0]  # for read_index, which a solver does not have
+    return title, '' if entry.get('kind') in ('reference', 'source') else project_index.read_text(root, view, entry['id'])
+
+
+def _solver_lines(root, view, entries, room, exclude):
+    """The earlier results of a solver, best ranked first: (what it starts with, all their IDs, the IDs it can open).
+
+    ``room`` bounds the results it can use. Its first prompt holds at most START_CHARS of them, half of it for titles. It
+    can open every result that is not whole there."""
+    from .conversation_view import START_CHARS
+    start = min(room, START_CHARS - 300)  # beside the markers and the closing lines
+    chosen, beyond = [], 0
+    for number, entry in enumerate(entries):
+        if room < 400:  # too little for a useful part of a result
+            beyond = len(entries) - number
+            break
+        try:
+            title, text = _lead(root, view, entry)
+        except (ValueError, OSError):
+            continue
+        if not text and entry.get('kind') not in ('reference', 'source') or text and text in exclude:
+            continue
+        chosen.append((entry['id'], _inert(title), _inert(text)))
+        room -= len(title) + len(text)
+    lines, excerpts, titles, texts = [], [], start // 2, start - start // 2
+    for name, title, text in chosen:
+        note = f'\n[read_proof_evidence with id {name} opens the whole result]'
+        # Each title has an equal share. Results of one request begin alike, and end with how their answer begins.
+        longest = max(360, (start // 2) // len(chosen) - len(note) - 4)
+        head = title if len(title) <= longest else title[:longest // 3] + ' … ' + title[-(longest - longest // 3):]
+        if titles < len(head) + len(note) + 1:
+            break
+        titles -= len(head) + len(note) + 1
+        lines.append((name, title, text, head, note))
+    texts += titles
+    for number, (name, title, text, head, note) in enumerate(lines):
+        shown = text if len(text) < texts else text[:texts - 1] if texts >= 400 else ''
+        whole = head == title and shown == text
+        lines[number] = head + ('\n' + shown if shown else '') + ('' if whole else note)
+        texts -= len(shown) + 1 if shown else 0
+        if not whole:
+            excerpts.append(name)
+    unnamed = [name for name, *_ in chosen[len(lines):]]
+    if not lines:
+        return [], [name for name, *_ in chosen], unnamed  # a tiny window: the conversation's own records are the leads
+    if unnamed:
+        lines.append(f'{len(unnamed)} more earlier results: read_proof_evidence with id index names them.')
+    if beyond:
+        lines.append(f'{beyond} less related ones are not given here. The index also has those of this conversation.')
+    return lines, [name for name, *_ in chosen], excerpts + unnamed
 
 
 class IndexReader:
@@ -295,16 +333,68 @@ def proof_reference(context):
     """The conversation a delegated Proof's solver and reviewer both receive, beside the task and its pinned sources.
 
     The human's messages, the Assistant's replies of earlier turns (a statement to
-    prove may live there) and the file and web excerpts the controller read. Worker records,
-    tool traffic, hidden reasoning and a reply that reports an earlier proof or
-    review are strategy: they reach the solver alone, as leads.
+    prove may live there) and the file and web excerpts the controller read. The rest reaches the
+    solver as leads (proof_leads). The reviewer can open the sources among it, never a worker's
+    record or a reply that reports an earlier proof or review: they are strategy.
     """
     clean = {k: v for k, v in context.items() if k in
-             ('query', 'files', 'images', 'project_snapshot', 'project_note_status', 'notebook_source')}
+             ('query', 'files', 'images', 'project_snapshot', 'project_note_status', 'notebook_source', 'messages_scope')}
     clean['history'] = [message for turn in _turns(context.get('history', []))
                         for message in _shared(turn, replies=not _reports_verdict(turn))]
     clean['messages'] = list(_shared(context.get('messages', []), replies=False, current=True))
     return clean
+
+
+def proof_leads(context):
+    """What proof_reference leaves out: earlier workers' records, tool traffic and replies that report a verdict.
+
+    Only a Proof's solver starts with them. A definition can exist nowhere else. The Assistant's planning prose of the
+    current turn is not a result: its delegated statement already says what it concluded."""
+    leads = {'history': [], 'messages': [], 'messages_scope': context.get('messages_scope')}
+    for turn in _turns(context.get('history', [])):
+        verdict = _reports_verdict(turn)
+        for message in turn:
+            leads['history'].extend(_withheld(message, reply=verdict, current=False))
+    for message in context.get('messages', []):
+        leads['messages'].extend(_withheld(message, reply=False, current=True))
+    return leads
+
+
+def _withheld(message, *, reply, current):
+    if message.get('role') == 'tool' and not list(_shared([message], replies=False, current=current)):
+        yield {k: message[k] for k in ('role', 'tool_name', 'content') if k in message}
+    elif message.get('role') == 'assistant':
+        row = {k: message[k] for k in (('content',) if reply else ()) + ('tool_calls',) if message.get(k)}
+        if row:
+            yield {'role': 'assistant', **row}
+
+
+def solver_leads(brief, work, room, root, view=None):
+    """``work``: proof_leads. Returns the leads a solver starts from, {name: exact record it can open}, and two lists of
+    their names. ``public``: records whose words may reach a public search, that is public ones, and blocks of records
+    that are here one by one. ``evidence``: the sources and computations that a reviewer can open too. The
+    index selects the leads when this worker may use it. Otherwise they are the conversation's own records. Either way
+    they start within ``conversation_view.START_CHARS``, and the solver opens the rest."""
+    from . import conversation_view, project_index, proof_record
+    from .call_policy import text_token_estimate
+    work, proofs = conversation_view.with_proofs(work, lambda job: proof_record.saved(root, job), 'read_proof_evidence')
+    records = {**conversation_view.records(work, 'earlier-{}'), **proofs}
+    entries = {entry['id']: entry for entry in (view or {}).get('entries', [])}
+    for name in brief.get('excerpts') or ():
+        try:
+            title, text = _lead(root, view, entries[name])
+            records[name] = f'{text}\n\n[{title}]' if text else title  # the index shows how a record begins
+        except (KeyError, ValueError, OSError):
+            continue  # changed since this worker was assigned: the excerpt says what it was
+    names = {'public': conversation_view.public(work, 'earlier-{}'),
+             'evidence': conversation_view.evidence(work, 'earlier-{}')}
+    if brief.get('text') or not records:
+        return brief, records, names
+    view, folded = conversation_view.fit(conversation_view.named(work, 'earlier-{}'), text_token_estimate(' ' * room),
+                                         'read_proof_evidence', 'earlier-{}', conversation_view.start_tokens())
+    text = '\n'.join([LEAD_START, _inert(json.dumps(conversation_view.dialogue(view), ensure_ascii=False)), LEAD_END])
+    return dict(text=text, entries=[], omitted=len(folded), sha256=hashlib.sha256(text.encode()).hexdigest()), {
+        **records, **folded}, {**names, 'public': [*names['public'], *(name for name in folded if name not in records)]}
 
 
 def earlier_project_questions(root, view, entry_ids, chat_id):

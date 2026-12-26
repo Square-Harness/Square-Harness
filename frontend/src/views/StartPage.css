@@ -119,6 +119,10 @@
    its places. Under the text: a static theorem in its square, as tall as the pane and centred (--still), fainter in a
    conversation. None for more contrast. */
 .chat { isolation: isolate; }
+/* Each part of the pane draws its own text, over the square. Text drawn by the pane itself goes on an extra layer that
+   Safari keeps for what stands above a moving background, and it was seen to leave that layer blank: a project's page
+   without its title, notes and lists. No specificity: any other position wins. */
+:where(.chat > *) { position: relative; }
 .pane-figure-anchor { position: sticky; top: 0; z-index: -1; flex: none; height: 0; pointer-events: none; }
 .pane-figure { position: absolute; top: 0; left: 0; right: 0; overflow: hidden; }
 .pane-sig {

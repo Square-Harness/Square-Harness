@@ -1,0 +1,62 @@
+name: Desktop packaging tools
+description: Select the native package and install the pinned Rust and packaging tools
+inputs:
+  compile:
+    description: Also build the tools that only compiling the app needs
+    default: 'true'
+  cache:
+    description: Reuse the compiled tools and downloads of earlier test builds. Never in a release.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Select native package
+      shell: bash
+      run: |
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          macOS/ARM64) target=aarch64-apple-darwin; label=macOS-Apple-silicon ;;
+          macOS/X64)   target=x86_64-apple-darwin; label=macOS-Intel ;;
+          Linux/X64)   target=x86_64-unknown-linux-gnu; label=Linux-x86_64 ;;
+          *) exit 1 ;;
+        esac
+        {
+          echo "PACKAGE_TARGET=$target"
+          echo "PACKAGE_LABEL=$label"
+          echo "RUST_VERSION=1.93.1"
+          echo "ABOUT_VERSION=0.9.3"
+        } >> "$GITHUB_ENV"
+        echo "$RUNNER_TEMP/desktop-tools/bin" >> "$GITHUB_PATH"
+    - uses: ./.github/actions/tauri-cli
+    - name: Linux build dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+          libayatana-appindicator3-dev librsvg2-dev file
+    - name: Select Rust
+      shell: bash
+      run: |
+        rustup toolchain install "$RUST_VERSION" --profile minimal
+        rustup override set "$RUST_VERSION"
+    # Only reuse compiled CLIs for test builds. Always build the app from this checkout.
+    - name: Cache packaging tools
+      if: inputs.cache == 'true' && inputs.compile == 'true'
+      id: tools
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/desktop-tools/bin/cargo-about
+        key: desktop-tools-${{ runner.os }}-${{ env.ImageOS }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-about-cli-${{ env.ABOUT_VERSION }}
+    - name: Cache Cargo downloads
+      if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+        key: desktop-crates-${{ runner.os }}-${{ env.ImageOS }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('desktop/Cargo.lock') }}
+    - name: Install the licence collector
+      if: inputs.compile == 'true' && steps.tools.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        cargo install --locked --root "$RUNNER_TEMP/desktop-tools" "cargo-about@$ABOUT_VERSION" --features cli

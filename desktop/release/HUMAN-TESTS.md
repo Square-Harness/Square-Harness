@@ -87,9 +87,8 @@ dashboard after the tests.
    closes. Reopen: the work is there and can be resumed.
 9. **Offline.** Turn Wi-Fi off, open the app: your conversations open; a new
    question fails with a clear message. Turn Wi-Fi on again.
-10. **Updates.** **Workspace → Check for Updates…** says this build has no update
-    key and offers the Releases page. (Signed updates are tested on Linux with a
-    local test feed; a Mac update needs a signed release.)
+10. **Updates.** **Workspace → Check for Updates…** says that this build does not
+    look for updates and offers the release page.
 11. **Uninstall.** **Workspace → Model Provider… → Forget key** for each saved provider, quit, delete the
     app from Applications. Your folder (`~/SH test`) is still there. To remove
     everything else: `~/Library/Application Support/org.squareharness.desktop`.
@@ -102,8 +101,7 @@ Do steps 3 to 9 and 11 with the `.deb`, then with the AppImage (Linux paths:
 the app's data is in `~/.local/share/org.squareharness.desktop`).
 
 12. **.deb.** `sudo apt install ./Square-Harness-<version>-Linux-x86_64.deb`,
-    start it from the applications menu. **Workspace → Check for Updates…**
-    says to install the new `.deb` (expected).
+    start it from the applications menu.
 13. **AppImage.** `chmod +x` it and run it. If it says FUSE is missing, install
     `libfuse2t64` or run it with `--appimage-extract-and-run`.
 14. **Python Lab status on this kernel.** **Workspace → Python Lab Status**
@@ -112,12 +110,30 @@ the app's data is in `~/.local/share/org.squareharness.desktop`).
 15. **Signed update (AppImage).** Use two test versions signed with a
     disposable key and a local feed on `127.0.0.1`. Run the older version,
     start a long research task, then choose **Check for Updates…**,
-    **Download and Install**, **Restart Now**. Check the new version in
+    **Download** and restart. Check the new version in
     About and resume the paused research task.
     Repeat with a feed whose signature was altered: the dialog says the
     signature is not valid and nothing changes.
 16. **Uninstall.** `sudo apt remove square-harness` (or delete the AppImage);
     the work folder stays.
+
+## Release check
+
+Use the packages of the draft release, on a computer or account that never had
+Square Harness. On Linux, test the `.deb` and the AppImage. Write down the SHA-256 of
+each file you installed.
+
+1. Download the file with a browser and open it from there. On a Mac, macOS asks
+   once whether to open it and never says that it cannot check the app. For a
+   prerelease without Apple's certificate, use the commands of the runbook instead.
+2. Connect a model, ask a question, link a disposable project, accept one edit
+   and undo it.
+3. Restart the computer. The link and the history of changes are still there.
+4. Turn the network off and start the app. It opens without a message about updates.
+5. Once the feed offers the new version, start the previous public version in another
+   account and open some work. Choose **Later**, then **Check for Updates…** with a
+   file unsaved. The app names that file before it restarts. In a second copy,
+   choose **When I Quit** and press **⌘Q**. The next start is the new version.
 
 ## Both platforms before shipping
 

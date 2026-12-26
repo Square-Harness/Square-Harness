@@ -91,6 +91,11 @@ pub fn connect(
     Ok(socket)
 }
 
+/// Whether a command that quitting would stop is still running in any conversation.
+pub fn running(app: &AppHandle<Wry>) -> bool {
+    app.state::<Active>().commands.lock().unwrap().running()
+}
+
 pub fn shutdown(app: &AppHandle<Wry>) {
     app.state::<Active>().commands.lock().unwrap().shutdown();
 }

@@ -135,7 +135,7 @@ def _reader(author, cancel):
     workspace.cancelled = cancel.is_set
     # Only the author communicates with the parent. The independent reader stays isolated.
     workspace.report_blocker = None
-    workspace.pinned = set(base.pinned)
+    workspace.pinned, workspace.documents = set(base.pinned), dict(base.documents)
     workspace.excluded_files = set(base.excluded_files)
     workspace.selected_files_only = True
     workspace.result_chars = base.result_chars
@@ -169,10 +169,10 @@ def _configure(agent, role, exchange):
     w.schemas = schemas
 
 
-def _read(agent, files, goal, emit, state, save, requested, coverage_mode, locator):
+def _read(agent, files, goal, emit, state, save, requested, coverage_mode, locator, untooled):
     if files:
         return explore_sources(agent, files, goal, emit, state, save, requested=requested, replay_private=True,
-                               coverage_mode=coverage_mode, locator=locator)
+                               coverage_mode=coverage_mode, locator=locator, untooled=untooled)
     return agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True), None
 
 
@@ -442,7 +442,7 @@ def _isolated(author, reader, exchange, read, state, goal, question, checkpoint,
 
 
 def review(author, files, goal, emit, state, checkpoint, *, requested, coverage_mode=None, locator=None,
-           research_context=None, sources=None):
+           research_context=None, sources=None, untooled=None):
     """Run on a configured, scoped Explore worker. Preserve every completed stage on pause."""
     from .workers import _answer_tools
 
@@ -529,7 +529,8 @@ def review(author, files, goal, emit, state, checkpoint, *, requested, coverage_
             # question or reducing answer room. Do not copy stale private reasoning or tool calls.
             agent.optional_leads = sources.previous_reads(previous, 'author' if agent is author else 'researcher')
         try:
-            return _read(agent, files, objective, emit, state.get(key), save, requested, coverage_mode, locator)
+            return _read(agent, files, objective, emit, state.get(key), save, requested, coverage_mode, locator,
+                         untooled)
         finally:
             if previous:
                 agent.optional_leads = ''

@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 import re
 import unicodedata
 
-from .arxiv_source import _DOCUMENTCLASS, _INCLUDE, _TWO_ARGUMENTS, TEX_SUFFIXES, _member_name, member_path
+from .arxiv_source import _DOCUMENTCLASS, _INCLUDABLE, _INCLUDE, TEX_SUFFIXES, _find_member, _include_paths, member_path
 from .author_names import surname
 from .bib_inventory import inventory
 from .manuscript import TEX_LABEL, _active_tex
@@ -176,19 +176,15 @@ class Project:
             files[path] = True
             directory, found = _directory(path), []
             for match in _INCLUDE.finditer(self._read_by_latex(path, head)):
-                command, name = match[1], match[2] if match[2] is not None else match[4] or ''
-                searches, inner = [directory, base] if command == 'subfile' else [base, directory], base
-                if command in _TWO_ARGUMENTS:
-                    inner = member_path(directory if command.startswith('sub') else top, (name.strip() or '.') + '/.')
-                    name, searches = match[3] or '', [inner]
+                name, searches, inner = _include_paths(match, top, base, directory)
                 if not name.strip():
                     continue
-                target = next((t for t in (_member_name(d, name, self, {}) for d in searches if d is not None) if t), None)
+                target = _find_member(searches, name, self, {}, _INCLUDABLE)
                 if target:
                     found.append((self.open(target), inner))
                 else:
-                    tried = [p + end for d in searches if d is not None and (p := member_path(d, name)) for end in ('', '.tex')]
-                    missing.append(self._missing(name.strip(), searches[0] or '', path, tried))
+                    tried = [p + end for d in searches if (p := member_path(d, name)) for end in ('', '.tex')]
+                    missing.append(self._missing(name.strip(), searches[0] if searches else '', path, tried))
             pending.extend(reversed(found))
         self._trees[main, top, head] = list(files), missing
         return self._trees[main, top, head]

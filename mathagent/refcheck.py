@@ -1978,6 +1978,7 @@ def nested_checker(agent, emit=lambda kind, value: None, effort='high', *, share
             literature.restriction = getattr(parent, 'restriction', None)
             literature.excluded_url_keys = set(getattr(parent, 'excluded_url_keys', ()))
             literature.allowed_local_sources = getattr(parent, 'allowed_local_sources', None)
+            literature.share_findings_with(parent)
             if parent.assigned_sources is not None:
                 literature.assigned_sources = set(parent.assigned_sources)
             if shared:

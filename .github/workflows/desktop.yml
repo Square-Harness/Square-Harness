@@ -1,7 +1,6 @@
 name: Desktop app
 
-# Pull requests, pushes and manual builds only produce test artifacts.
-# A published release still requires explicit per-platform opt-in below.
+# Test packages for pull requests, pushes and manual builds. Releases have their own workflow.
 on:
   workflow_dispatch:
     inputs:
@@ -26,10 +25,10 @@ on:
       - 'LICENSE.md'
       - 'NOTICE'
       - '.github/workflows/desktop*.yml'
+      - '.github/actions/desktop-tools/**'
+      - '.github/actions/tauri-cli/**'
   pull_request:
     paths: *package-inputs
-  release:
-    types: [published]
 
 permissions:
   contents: read
@@ -48,49 +47,11 @@ jobs:
         os: ${{ fromJSON(inputs.intel_only && '["macos-26-intel"]' || '["macos-26","ubuntu-22.04"]') }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-      RUST_VERSION: '1.93.1'
-      TAURI_VERSION: '2.12.6'
-      ABOUT_VERSION: '0.9.3'
     steps:
       - uses: actions/checkout@v7
-      - name: Select native package
-        run: |
-          case "$RUNNER_OS/$RUNNER_ARCH" in
-            macOS/ARM64) target=aarch64-apple-darwin; label=macOS-Apple-silicon ;;
-            macOS/X64)   target=x86_64-apple-darwin; label=macOS-Intel ;;
-            Linux/X64)   target=x86_64-unknown-linux-gnu; label=Linux-x86_64 ;;
-            *) exit 1 ;;
-          esac
-          echo "PACKAGE_TARGET=$target" >> "$GITHUB_ENV"
-          echo "PACKAGE_LABEL=$label" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/desktop-tools/bin" >> "$GITHUB_PATH"
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev file
-      - name: Select Rust
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          rustup override set "$RUST_VERSION"
-      # Only reuse compiled CLIs for test builds. Always build the app from this checkout.
-      - name: Cache packaging tools
-        if: github.event_name != 'release'
-        id: tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ./.github/actions/desktop-tools
         with:
-          path: ${{ runner.temp }}/desktop-tools/bin
-          key: desktop-tools-${{ matrix.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-tauri-${{ env.TAURI_VERSION }}-about-cli-${{ env.ABOUT_VERSION }}
-      - name: Cache Cargo downloads
-        if: github.event_name != 'release'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-          key: desktop-crates-${{ matrix.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('desktop/Cargo.lock') }}
+          cache: 'true'
       - name: Cache verified Python downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -98,11 +59,6 @@ jobs:
             desktop/.cache/cpython-*.tar.gz
             desktop/.cache/wheels
           key: desktop-python-${{ env.PACKAGE_TARGET }}-${{ hashFiles('desktop/locks/*.lock', 'desktop/xtask/src/python.rs') }}
-      - name: Install packaging tools
-        if: steps.tools.outputs.cache-hit != 'true'
-        run: |
-          cargo install --locked --root "$RUNNER_TEMP/desktop-tools" "tauri-cli@$TAURI_VERSION"
-          cargo install --locked --root "$RUNNER_TEMP/desktop-tools" "cargo-about@$ABOUT_VERSION" --features cli
       - name: Check the release inputs
         working-directory: desktop
         run: cargo test --locked -p xtask
@@ -118,23 +74,7 @@ jobs:
           SQH_REQUIRE_PYTHON: "1"
         run: cargo test --workspace --locked
       - name: Self-test the installed package
-        shell: bash
-        run: |
-          set -euo pipefail
-          dist="desktop/dist/$PACKAGE_TARGET"
-          if [ "$RUNNER_OS" = macOS ]; then
-            mount="$RUNNER_TEMP/dmg"
-            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dist"/*.dmg
-            app="$RUNNER_TEMP/Square Harness.app"
-            cp -R "$mount/Square Harness.app" "$app"
-            hdiutil detach "$mount"
-            codesign --verify --deep --strict "$app"
-            "$app/Contents/MacOS/square-harness-desktop" --self-test
-          else
-            root="$RUNNER_TEMP/deb"
-            dpkg-deb -x "$dist"/*.deb "$root"
-            "$root/usr/bin/square-harness-desktop" --self-test
-          fi
+        run: desktop/release/self-test.sh "desktop/dist/$PACKAGE_TARGET"
       - uses: actions/upload-artifact@v7
         with:
           name: Square-Harness-${{ env.PACKAGE_LABEL }}
@@ -143,29 +83,7 @@ jobs:
 
   # Pushes and PRs already run these checks through ci.yml.
   sandbox:
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/desktop-checks.yml
     with:
       intel_only: ${{ inputs.intel_only || false }}
-
-  release:
-    name: Attach ${{ matrix.label }} to the release
-    needs: [build, sandbox]
-    strategy:
-      matrix:
-        label: [macOS-Apple-silicon, Linux-x86_64]
-    if: github.event_name == 'release' && github.repository == 'Square-Harness/Square-Harness' && vars.SQH_DESKTOP_TARGETS != ''
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: Square-Harness-${{ matrix.label }}
-          path: dist
-      - name: Upload the packages to the release
-        if: contains(fromJSON(vars.SQH_DESKTOP_TARGETS || '[]'), matrix.label)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY"

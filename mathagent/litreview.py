@@ -30,7 +30,7 @@ from .call_policy import allocate_call, CallContextError, prefer_different_upstr
 from .author_names import latin_key, surname as _surname
 from .jsonutil import complete_fields, loads, loads_single
 from .ledger import _atomic_write, _bytes
-from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title
+from .literature import ARXIV_ID, UNLIMITED_SOURCE, LiteratureError, _fold, _crossref_title, phrase, private_phrases, repeats, search_words
 from .model_limits import is_ds4, substantive_output, UNLIMITED_SECONDS, HOSTED_DS4
 from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, DeepInfraSilentStart, generation_window,
                         refusal_notices, rejected_before_inference)
@@ -1720,26 +1720,22 @@ class ReviewRunner(SurveyRunner):
         return offline, limited
 
     def _public_queries(self, queries):
-        """Reject long verbatim phrases from pinned or conversation text unless the human requested them.
+        """Reject long verbatim phrases from pinned or conversation text unless the human requested them. A worker kept apart
+        from the others' sources may repeat only its assignment: the message can hold a text meant for them.
 
         This guards copied private prose; it cannot decide whether every mathematical term is public."""
-        words = lambda text: re.findall(r'\w+', _fold(text))
-        phrase = lambda tokens: ' ' + ' '.join(tokens) + ' '
-        requested = phrase(words(self._review_question()))
-        private = [phrase(words(source['content'])) for source in self.state['sources']]
+        isolated = (self.state.get('reference_context') or {}).get('isolated')
+        requested = phrase(search_words(self.state['goal'] if isolated else self._review_question()))
+        private = [source['content'] for source in self.state['sources']]
         if self.state.get('reference_context'):
-            private.append(phrase(words(_reference_prompt(self.state['reference_context']))))
-            private.append(phrase(words(self.state['goal'])))
+            private.extend((_reference_prompt(self.state['reference_context']), self.state['goal']))
         prior = self.state.get('prior_passage_context')
         if prior:
-            private.extend(phrase(words(s)) for s in (prior['missing'], *(p.get('content', '') for p in prior['passages'])))
+            private.extend((prior['missing'], *(p.get('content', '') for p in prior['passages'])))
+        private = [form for text in private for form in private_phrases(text)]
         allowed = []
         for query in queries:
-            tokens = words(query)
-            width = min(5, len(tokens))
-            copied = bool(width >= 3 and any(phrase(tokens[i:i + width]) in text and phrase(tokens[i:i + width]) not in requested
-                                             for i in range(len(tokens) - width + 1) for text in private))
-            if copied or (prior and re.search(r'doc-[0-9a-f]{24}', query, re.I)):
+            if repeats(query, private, requested, getattr(self.literature, 'public_titles', ())) or (prior and re.search(r'doc-[0-9a-f]{24}', query, re.I)):
                 self._warn('A generated public query copied a long phrase from pinned source text and was not sent.')
             else:
                 allowed.append(query)
