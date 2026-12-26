@@ -44,7 +44,7 @@ HELD_RUN = 'Start this computation when you are ready.'
 # Modes a new message can no longer select. The sanity check is the Python check that Explore, Proof and Review run
 # themselves; a summary is @writeup with nothing after it, or a job the Assistant delegates. Both stay worker modes:
 # the Assistant still delegates summarize, and saved turns that selected either one still open and resume.
-RETIRED_CALLS = {'sanity_check': '@sanity_check is no longer a command: ask Explore to test the claim numerically.',
+RETIRED_CALLS = {'sanity_check': '@sanity_check is no longer a command: ask Exploration (@explore) to test the claim numerically.',
                  'summarize': '@summarize is no longer a command: use @writeup with nothing after it, or ask for a summary.'}
 PROOF_PREP_OUTPUT = 2048
 NOTE_FIRST_CALLS = 3  # a view, the write it prepares, a second note
@@ -408,6 +408,12 @@ def validated_mode_call(content, selection, files=()):
     if not query:
         raise ValueError('Add a request after selecting a mode')
     return query, mode
+
+
+def bare_mode_call(content, selection):
+    """Whether the message is the handle alone, once ``validated_mode_call`` accepted it: the request it returned is
+    then the harness's own, never shown as the person's words."""
+    return selection is not None and content.strip() in call_tokens(selection['mode'])
 
 
 class ModeOrchestrator(Orchestrator):
@@ -1743,7 +1749,7 @@ class ModeOrchestrator(Orchestrator):
     def _task_action(task, decision):
         return {'mode': task['mode'], 'request': task['request'], 'files': list(task.get('files', [])),
                 'effort': 'high' if task['mode'] == 'literature' else decision.get('effort') or 'high',
-                'reason': 'Planned with the request.',
+                'reason': 'It is part of what you asked for.',
                 **{key: task[key] for key in ('target', 'format', 'templates', 'continues_web_topic', 'execution_grant',
                                               'talk', 'suggested_name', *TASK_OPTIONS) if task.get(key)},
                 **({'output_folder': task['output_folder']} if 'output_folder' in task else {})}
@@ -2043,7 +2049,7 @@ class ModeOrchestrator(Orchestrator):
             prior_roles = decision.get('source_roles', ())
             state['proof_routing'] = {'status': 'running', 'source_roles': prior_roles}
             self._save()
-            self.emit('progress', 'Selecting the appropriate workflow…')
+            self.emit('progress', 'Reading your request…')
             # The previous reply offered the Proof of a famous open problem (the hub passes the offer still open as
             # agent.proof_offer_open; kept in the state for a resume): routing says whether this request accepts it.
             offer = state.setdefault('proof_offer', getattr(self.agent, 'proof_offer_open', None))
@@ -2132,8 +2138,8 @@ class ModeOrchestrator(Orchestrator):
                         if desktop is not None and desktop.scope else '')
             if decision.get('fallback') == 'provider_busy':
                 self._routing_fell_back = True
-                self.emit('notice', 'The model provider was busy while choosing a workflow, so this message is answered '
-                                    'directly.' + reviewed)
+                self.emit('notice', 'The model provider was busy, so the Assistant answers this message directly. '
+                                    'It can still start work for you.' + reviewed)
             elif decision.get('fallback') == 'unreadable_decision':
                 self.emit('notice', 'The plan for this message could not be read. The Assistant plans the work itself' + (
                     '.' if decision.get('web_restriction') == 'none' else ', without public web access.') + reviewed)

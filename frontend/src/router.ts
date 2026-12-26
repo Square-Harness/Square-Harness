@@ -36,13 +36,15 @@ export function openFileTab(key: string, target?: ViewerTarget) {
   else if (kind === 'file' || kind === 'document') openViewer(target?.kind === kind && target.path === path ? target : { kind, path })
 }
 
-/** A skill page held as a closable notebook tab ('page', selected "<mode>:<job id>"). */
+/** A worker's page held as a closable notebook tab ('page', selected "<mode>:<job id>", or "worker:<worker id>" for a
+ * worker whose record is the conversation's own). */
 export const PAGE_MODES = ['prove', 'literature', 'referee', 'writeup'] as const
 export type PageMode = typeof PAGE_MODES[number]
-export type NotebookPage = { mode: PageMode; id: string }
+export type NotebookPage = { mode: PageMode | 'worker'; id: string }
 export const pageKey = (page: NotebookPage) => page.mode + ':' + page.id
 export function parsePage(value: string | null | undefined): NotebookPage | null {
   const [mode, id] = (value || '').split(':')
+  if (mode === 'worker') return id ? { mode, id } : null
   return (PAGE_MODES as readonly string[]).includes(mode) && UUID.test(id || '') ? { mode: mode as PageMode, id } : null
 }
 export type LineRange = { start: number; end: number }
@@ -165,6 +167,15 @@ function subscribe(callback: () => void) {
   return () => window.removeEventListener('hashchange', callback)
 }
 
+/** What each conversation's notebook showed last: opened again, it comes back to it. */
+type Shown = Pick<Route, 'panel' | 'viewer' | 'result'>
+const lastShown = new Map<string, Shown>()
+const noteShown = () => {
+  const { id, panel, viewer, result } = parse(window.location.hash)
+  if (id && (panel || viewer || result)) lastShown.set(id, { panel, viewer, result })
+}
+if (typeof window !== 'undefined') noteShown()
+
 // From one conversation to another the address changes at once; the new conversation rises in when it is drawn
 // (pageMotion). This listener runs before the views' own (it is registered first, and in the capture phase).
 let shownHash = typeof window === 'undefined' ? '' : window.location.hash
@@ -181,10 +192,12 @@ if (typeof window !== 'undefined') window.addEventListener('hashchange', () => {
     const kept = workPreferences()
     if (kept.open && !madeToLink.has(after.id!) && window.matchMedia('(min-width: 640px)').matches) {
       const tab = !kept.tab || kept.tab === 'plan' ? 'contents' : kept.tab
-      window.history.replaceState(null, '', href(after.mode, after.id, after.tab, after.from, { tab, selected: null }, undefined, after.result))
+      const last: Shown = !after.result && lastShown.get(after.id!) || { panel: { tab, selected: null }, result: after.result }
+      window.history.replaceState(null, '', href(after.mode, after.id, after.tab, after.from, last.panel, last.viewer, last.result))
       shownHash = window.location.hash
     }
   }
+  noteShown()
   if (conversation(before) && conversation(after) && before.id !== after.id) setRise(true)
 }, true)
 
@@ -231,6 +244,14 @@ export function openWorkPanel(tab: WorkTab, selected: string | null = null, auto
   }
 }
 
+/** Open the notebook again where it was closed in this conversation; on `tab` when it was not open yet. */
+export function reopenWorkPanel(tab: WorkTab) {
+  const route = parse(window.location.hash), last = route.id && lastShown.get(route.id)
+  if (!last) { openWorkPanel(tab); return }
+  rememberWorkPanel({ open: true })
+  window.location.hash = href(route.mode, route.id, route.tab, route.from, last.panel, last.viewer, last.result)
+}
+
 /** Open a skill's page as a notebook tab beside the current conversation. */
 export function openNotebookPage(page: NotebookPage) {
   openWorkPanel('page', pageKey(page))
@@ -264,8 +285,8 @@ export function notebook(mode: Route['mode']): Mode {
 /** Citations keep the current conversation or job visible beside the source, and so does whatever replaces a viewer
  * already open beside a job (the switch between a LaTeX source and its PDF). */
 export function viewerHref(route: Route, target: ViewerTarget) {
-  if (CHAT_MODES.includes(route.mode) || (route.id && (target.lines || target.kind === 'document' || route.viewer))) {
-    return href(route.mode, route.id, route.tab, route.from, route.panel, target, target.lines ? route.result : undefined, route.project)
+  if (CHAT_MODES.includes(route.mode) || (route.id && (target.lines || target.place || target.kind === 'document' || route.viewer))) {
+    return href(route.mode, route.id, route.tab, route.from, route.panel, target, target.lines || target.place ? route.result : undefined, route.project)
   }
   const params = new URLSearchParams()
   if (route.mode === 'file' && route.from) params.set('from', route.from)
@@ -285,11 +306,14 @@ export type OpeningNote = { text: string; pdf?: string }
 /** undefined: the note a viewer still shows no longer holds. */
 export const openingNotes = new Map<string, OpeningNote | undefined>()
 export const OPENING_NOTE = 'square-opening-note'
+/** An open file, by its path, is to be read again. */
+export const READ_AGAIN = 'square-read-again'
 
 /** Open a file or document in the viewer. `keep` (the switch between a LaTeX source and its PDF) replaces the viewer
  * without asking about unsaved changes: they stay as a draft that the source shows again when it is reopened. `note`:
- * what the file says once it is open. */
-export function openViewer(target: ViewerTarget, { replace = false, keep = false, note = '' } = {}) {
+ * what the file says once it is open. `reread`: a file open already is read again, since another program can have changed
+ * it: the lines named are those of the file on the disk. */
+export function openViewer(target: ViewerTarget, { replace = false, keep = false, note = '', reread = false } = {}) {
   const route = parse(window.location.hash)
   const url = viewerHref(route, target)
   const say = () => {
@@ -297,6 +321,7 @@ export function openViewer(target: ViewerTarget, { replace = false, keep = false
     openingNotes.set(target.path, { text: note })
     window.dispatchEvent(new Event(OPENING_NOTE))
   }
+  if (reread) window.dispatchEvent(new CustomEvent(READ_AGAIN, { detail: target.path }))
   if (url === window.location.hash) {
     say()
     if (target.lines) window.dispatchEvent(new Event(REVEAL_LINES))
@@ -358,9 +383,18 @@ export function dropUnsavedFile(path: string) {
   unsaved.delete(path)
 }
 
+/** Tabs that close are not what the notebook comes back to: in `chat`, or in every conversation. */
+export function forgetShown(keys: string[], chat?: string) {
+  for (const [id, last] of lastShown) {
+    const front = fileTabKey(last) ?? (last.panel?.tab === 'page' ? last.panel.selected : null)
+    if ((!chat || id === chat) && front && keys.includes(front)) lastShown.delete(id)
+  }
+}
+
 /** What some notebook tabs showed was deleted (a file, a proof): the tabs close, in front or not (WorkPanel). */
 export const TABS_GONE = 'square-notebook-tabs-gone'
 export function closeGoneTabs(keys: string[]) {
+  forgetShown(keys)
   window.dispatchEvent(new CustomEvent(TABS_GONE, { detail: keys }))
 }
 

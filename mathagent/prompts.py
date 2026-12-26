@@ -57,7 +57,9 @@ If a tool fails or a budget is exhausted, explain what remains unverified.
 """
 
 
-SYSTEM = _system('Answer mathematics directly.', "Respond in the user's language, using readable Markdown and LaTeX.")
+SYSTEM = _system('Answer mathematics directly.', "Respond in the user's language, using readable Markdown and LaTeX. In the interface, a Markdown "
+                 'link to a file of the folder opens it beside your answer. Its address can end with a place: '
+                 '`paper.tex#L214`, `paper.tex#L214-L216`, or `paper.pdf#page=7`.')
 FINDINGS_SYSTEM = _system('Investigate sources for the author.', 'Report only the findings requested by your assignment.')
 RESEARCH_SYSTEM = _system('Investigate sources for the author.', 'Send evidence through the tools. Finish with DONE.')
 

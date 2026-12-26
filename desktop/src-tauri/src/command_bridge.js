@@ -50,7 +50,7 @@
       headers:{'Content-Type':'application/json'}, body:stringify({ticket:left ? result.ticket : result})
     })
     const data = await reply.json()
-    if (!reply.ok) throw Error(data.error || 'Unable to open the changes.')
+    if (!reply.ok) throw Error(data.error || 'Unable to open the edits.')
     return data
   }
   const {permission, pending, sent, linkNested} = mount(invoke)

@@ -7,9 +7,11 @@
 // same text. Anything else is shown as its text, never as a link to an empty address (the start page).
 import { experimentFile } from './artifacts.ts'
 
+/** Where a link opens its file: at lines of its text, or at a page of a PDF. */
+export type Place = { lines?: { start: number; end: number }; page?: number }
 export type LinkTarget =
   | { kind: 'web'; href: string }
-  | { kind: 'file'; path: string }
+  | { kind: 'file'; path: string } & Place
   | { kind: 'run'; href: string }
   | { kind: 'anchor'; id: string }
   | { kind: 'text' }
@@ -38,6 +40,16 @@ export const fileName = (url: string) => decoded(url.replace(/[?#][^]*$/, '').sp
 /** The folder of a file of the open folder ('' at its top): the folder its relative links start from. */
 export const folderOf = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
 
+/** The place a file's address ends with: its lines (#L12, #L12-L15), or a page of a PDF (#page=7). */
+function placeOf(at: string): Place {
+  const number = (text: string | undefined, before: string) => {
+    const value = text?.startsWith(before) ? Number(text.slice(before.length)) : NaN
+    return Number.isSafeInteger(value) && value > 0 ? value : null
+  }
+  const page = number(at, 'page='), [first, last, more] = at.split('-'), start = number(first, 'L'), end = last === undefined ? start : number(last, 'L')
+  return page ? { page } : start && end && end >= start && more === undefined ? { lines: { start, end } } : {}
+}
+
 /** `base`: the folder, relative to the open folder, that the text's relative links start from. An answer names files
  * from the open folder itself (''); a Markdown file names them from its own folder. */
 export function linkTarget(url: string, base = ''): LinkTarget {
@@ -50,8 +62,8 @@ export function linkTarget(url: string, base = ''): LinkTarget {
   if (served) return { kind: 'run', href: served }
   // Another scheme, an absolute or a network path: nothing in this folder the interface can open.
   if (!href || SCHEME.test(href) || /^[/\\]/.test(href)) return TEXT
-  const path = joined(base, decoded(href.replace(/[?#][^]*$/, '')))
+  const path = joined(base, decoded(href.replace(/[?#][^]*$/, ''))), at = href.includes('#') ? href.slice(href.indexOf('#') + 1) : ''
   if (!path) return TEXT
   const run = experimentFile(path)
-  return run ? { kind: 'run', href: run } : { kind: 'file', path }
+  return run ? { kind: 'run', href: run } : { kind: 'file', path, ...placeOf(at) }
 }

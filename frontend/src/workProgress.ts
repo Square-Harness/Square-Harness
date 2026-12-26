@@ -30,6 +30,10 @@ const REVIEW_PHASES: Record<string, string> = {
 const phaseLabel = (phase: string, pipeline?: string | null) =>
   (pipeline === REVIEW_PIPELINE ? REVIEW_PHASES[phase] : undefined) || PHASES[phase] || 'Working'
 
+/** Everything planned was done: the finished work itself says so. */
+export const finishedWell = (progress: WorkProgress, status: string) =>
+  !progress.partial && progress.completed >= progress.total && !['failed', 'error', 'paused', 'running'].includes(status)
+
 /** Operational coverage is not mathematical verification. */
 export function workProgressText(progress: WorkProgress, status: string, running = false, pipeline?: string | null) {
   if (progress.total <= 0) {

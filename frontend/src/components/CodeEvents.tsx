@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { SourceLink, sourceLink } from './Markdown'
-import { CopyButton } from './common'
+import type { Step } from '../workerSteps'
+import { CopyButton, leaveOpen, wasOpen } from './common'
+import { Literal, SourceLink, sourceLink } from './Markdown'
+import { StepList, stepSquare } from './SkillTab'
+import { Square, type Variant } from './Square'
 import './CodeEvents.css'
 
 const severities = ['high', 'medium', 'low'] as const
-export type Finding = {
+type Finding = {
   severity: typeof severities[number]; title: string; impact: string; correction: string
   location?: string; citation?: string
 }
@@ -38,54 +41,65 @@ export function presentation(value: unknown): Presentation | undefined {
   }
 }
 
-// Allow inline code without enabling links, images or markup from a finding.
-function codeSpans(text: string) {
-  return text.split(/(`[^`\n]+`)/).map((part, i) => i % 2 ? <code key={i}>{part.slice(1, -1)}</code> : part)
-}
+const RANKS: Record<Finding['severity'], string> = { high: 'High', medium: 'Medium', low: 'Low' }
 
-function FindingRow({ finding, first }: { finding: Finding; first: boolean }) {
+/** A finding under its number, in the red pen for a serious one: "correct 2" is enough to answer it. */
+function FindingRow({ finding, number, name }: { finding: Finding; number: number; name?: string }) {
   const { title, location, impact, citation, correction, severity } = finding
   const token = citation && sourceLink(citation)
-  return <details className="code-finding" open={first}>
-    <summary><span className={'code-rank ' + severity}>{severity}</span><strong>{codeSpans(title)}</strong></summary>
+  return <details className="code-finding" open={wasOpen(name) ?? number === 1} onToggle={(event) => leaveOpen(name, event.currentTarget.open)}>
+    <summary><span className={'code-tile code-' + severity}>{number}</span><strong><Literal>{title}</Literal></strong><span className="code-note">{RANKS[severity]}</span></summary>
     {location && (token ? <SourceLink token={token} label={location} /> : <code>{location}</code>)}
-    <p>{codeSpans(impact)}</p>
-    <p><b>Suggested fix</b> {codeSpans(correction)}</p>
+    <p><Literal>{impact}</Literal></p>
+    <p><b>Suggested fix</b> <Literal>{correction}</Literal></p>
   </details>
 }
 
-export function Findings({ findings, title = 'Review' }: { findings: Finding[]; title?: string }) {
+function Findings({ findings, title = 'Review', name }: { findings: Finding[]; title?: string; name?: string }) {
   const ordered = severities.flatMap(s => findings.filter(f => f.severity === s))
   return <section className="code-card" aria-label={title}>
-    <header><strong>{title}</strong><span>{ordered.length ? ordered.length + (ordered.length === 1 ? ' finding' : ' findings')
+    <header><strong>{title}</strong><span className="code-note">{ordered.length ? ordered.length + (ordered.length === 1 ? ' finding' : ' findings')
       : 'No findings reported'}</span></header>
-    {ordered.map((row, i) => <FindingRow key={i} finding={row} first={!i} />)}
+    {ordered.map((row, i) => <FindingRow key={i} finding={row} number={i + 1} name={name && name + ':' + i} />)}
   </section>
 }
 
-export function CodeCard({ event, live = false, replied = false }: { event: Presentation; live?: boolean; replied?: boolean }) {
-  if (event.kind === 'report_code_findings')
-    return <Findings findings={event.findings} title={event.independent ? 'Independent review' : 'Review'} />
-  if (event.kind === 'present_plan') return <details open className="code-card">
-    <summary><strong>{codeSpans(event.title)}</strong><span>Proposed plan</span></summary>
-    <ol>{event.steps.map((step, i) => <li key={i}>{codeSpans(step)}</li>)}</ol>
-    <footer>
-      {event.validation && <div><b>How to verify</b> {codeSpans(event.validation)}</div>}
-      <div className="code-reuse">
-        <CopyButton label="Copy plan" text={() => [event.title, ...event.steps.map((s, i) => (i + 1) + '. ' + s),
-          event.validation && 'How to verify\n' + event.validation].filter(Boolean).join('\n')} />
-      </div>
-    </footer>
+const KINDS: Record<Progress['status'], Step['kind']> = { completed: 'done', in_progress: 'now', pending: 'next' }
+/** The Assistant's own list, in the three lists of a worker's page. What it did not tick by the end is left open: the
+ * work may have gone further than its ticks. */
+const LISTS: Record<'live' | 'saved', [string, Step['kind'][]][]> = {
+  live: [['Done', ['done']], ['Now', ['now']], ['Still to do', ['next']]],
+  saved: [['Done', ['done']], ['Left open', ['now', 'next']]],
+}
+
+function ProgressCard({ rows, live, open }: { rows: Progress[]; live: boolean; open: boolean }) {
+  const steps = rows.map((row): Step => ({ title: <Literal>{row.step}</Literal>, kind: KINDS[row.status] }))
+  const left = steps.filter(step => step.kind !== 'done')
+  const at: Variant = live ? 'running' : 'partial'
+  return <details className="code-card" open={open && left.length > 0}>
+    <summary><Square variant={left.length ? at : 'complete'} /><span className="code-steps"><strong>The Assistant’s steps</strong>
+      <span className="code-squares" aria-hidden="true">{steps.map((step, i) => <Square key={i} variant={stepSquare(step, at)} size={11} />)}</span>
+      <span className="code-note" aria-live="polite">{steps.length - left.length} of {steps.length} done</span>
+      {!live && left.length > 0 && <span className="code-note code-left">{left.length === 1 ? <>Left open: {left[0].title}</> : left.length + ' left open'}</span>}</span></summary>
+    <div className="code-lists">{LISTS[live ? 'live' : 'saved'].map(([label, kinds]) => [label, steps.filter(step => kinds.includes(step.kind))] as const)
+      .filter(([, list]) => list.length).map(([label, list]) => <div key={label} className="sk-group">
+        <p className="sk-label"><span>{label}</span></p><StepList steps={list} at={at} /></div>)}</div>
   </details>
-  const count = event.steps.filter(s => s.status === 'completed').length
-  const active = live && event.steps.find(s => s.status === 'in_progress')
-  const saved = !live && count !== event.steps.length
-  return <details className="code-card code-progress" open={live && count !== event.steps.length}>
-    <summary><strong>{saved ? 'Last progress update' : 'Assistant progress'}</strong>
-      <span aria-live="polite">{saved && replied && 'Reply sent · '}{count} of {event.steps.length} steps</span></summary>
-    <progress max={event.steps.length} value={count} aria-label="Assistant progress" />
-    <ul>{event.steps.map((row, i) => <li key={i} className={saved && row.status === 'in_progress' ? 'previous' : row.status} aria-current={row === active ? 'step' : undefined}>
-      <span aria-label={saved && row.status === 'in_progress' ? 'Last reported step' : row.status.replace('_', ' ')} role="img">{row.status === 'completed' ? '✓' : row === active ? '◉' : '○'}</span>
-      <div>{codeSpans(row.step)}</div></li>)}</ul>
+}
+
+/** `name`: what the reader opened in it is so again (`wasOpen`). Of a list of steps: `live`, its reply is being written;
+ * `open`, it shows what is left without a click. */
+export function CodeCard({ event, name, live = false, open = false }: { event: Presentation; name?: string; live?: boolean; open?: boolean }) {
+  if (event.kind === 'report_code_findings')
+    return <Findings findings={event.findings} title={event.independent ? 'Second reading' : 'Review'} name={name} />
+  if (event.kind === 'update_plan') return <ProgressCard rows={event.steps} live={live} open={open} />
+  return <details open={wasOpen(name) ?? true} onToggle={(event) => leaveOpen(name, event.currentTarget.open)} className="code-card">
+    <summary><Square variant="ready" /><strong><Literal>{event.title}</Literal></strong><span className="code-note">Proposed plan</span></summary>
+    <ol className="code-plan">{event.steps.map((step, i) => <li key={i}><span className="code-tile">{i + 1}</span><span><Literal>{step}</Literal></span></li>)}</ol>
+    <footer>
+      {event.validation && <p><b>How to verify</b> <Literal>{event.validation}</Literal></p>}
+      <CopyButton label="Copy plan" text={() => [event.title, ...event.steps.map((s, i) => (i + 1) + '. ' + s),
+        event.validation && 'How to verify\n' + event.validation].filter(Boolean).join('\n')} />
+    </footer>
   </details>
 }

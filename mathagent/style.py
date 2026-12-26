@@ -1294,7 +1294,7 @@ class StyleRunner(ResearchRunner):
     def _report(self):
         s = self.state
         profile = s.get('profile')
-        out = ['# Writing style', '', '**Model description of your style: read it and correct what does not sound like you.**', '',
+        out = ['# Writing Style', '', '**Model description of your style: read it and correct what does not sound like you.**', '',
                f'Status: `{s["status"]}`. Phase: `{s["phase"]}`. Job ID: `{s["id"]}`.', '',
                s.get('stop_reason', 'The style is being condensed.'), '',
                f'Style name: `{s.get("style_name")}`' + (f'; saved to `{s["saved_to"]}`.' if s.get('saved_to') else '; not saved yet.')]

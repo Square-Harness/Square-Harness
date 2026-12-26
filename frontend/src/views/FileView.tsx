@@ -23,7 +23,7 @@ import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
 import { fileLines } from '../selections'
 import { useDraftQuotes } from '../quoteDrafts'
 import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
-import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, fileTabKey, filesDeleted, href, leaveFile, linkedKey, openingNotes, OPENING_NOTE, openResult, openViewer, parse, REVEAL_LINES, useRouteValue, type LineRange, type OpeningNote, type ViewerTarget } from '../router'
+import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, fileTabKey, filesDeleted, href, leaveFile, linkedKey, openingNotes, OPENING_NOTE, openResult, openViewer, parse, READ_AGAIN, REVEAL_LINES, useRouteValue, type LineRange, type OpeningNote, type ViewerTarget } from '../router'
 import { useInFront, useOnScreen } from '../keptTabs'
 import { Beside } from '../components/SideBySide'
 import { folderOf } from '../links'
@@ -219,6 +219,8 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
   </header>
 }
 
+const isGone = (reason: unknown) => reason instanceof ApiError && reason.status === 404
+
 /**
  * A file of the workspace: a PDF in the browser's viewer, fitted to the width; Markdown rendered; other text as
  * text, coloured for TeX and code; an image as it is. Markdown and text files are edited in place: click in the
@@ -242,6 +244,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   const setDraft = useCallback((text: string) => put({ text }), [put])
   const setError = useCallback((error: string) => put({ error }), [put])
   const [snapshot, setSnapshot] = useState<CitedDocument | null>(null)
+  // Deleted, moved or renamed since it was opened: it stays as it is shown, and is said to be.
+  const [gone, setGone] = useState(false)
   const [editing, setEditing] = useState(!!given && !given.when)
   const [recheck, setRecheck] = useState(0)
   // Rendered Markdown notes: where a double-click opens the editor, and the questions asked from them.
@@ -299,6 +303,12 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     window.addEventListener(OPENING_NOTE, tell)
     return () => window.removeEventListener(OPENING_NOTE, tell)
   }, [requestedPath, onScreen])
+  useEffect(() => {
+    if (linked) return  // compared with the disk by itself
+    const again = (event: Event) => { if ((event as CustomEvent<string>).detail === requestedPath) setRecheck((n) => n + 1) }
+    window.addEventListener(READ_AGAIN, again)
+    return () => window.removeEventListener(READ_AGAIN, again)
+  }, [requestedPath, !linked])
   useEffect(() => { if (shown) setNote(shown.note ? { text: shown.note } : undefined) }, [shown])
   // A write-up kept with its job: whether its copy in the folder holds an earlier version, and the copy under way.
   const [outdated, setOutdated] = useState(false)
@@ -481,10 +491,10 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       setSnapshot(doc); setLines(cited)
       if (!panel) document.title = doc.title + ' · Square Harness'
     }
-    setError(''); setLines(undefined)
+    setError(''); setGone(false); setLines(undefined)
     load().catch((reason: Error) => {
       if (!active) return
-      if (!linked) { setError(reason.message); return }
+      if (!linked) { setError(kind === 'file' && isGone(reason) ? `There is no ${displayPath(requestedPath)} in your folder.` : reason.message); return }
       keepDraft()
       void unreadable(linked, reason).then((change) => { if (active) setStale(change) })
     })
@@ -528,7 +538,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     if (!open || linked) return
     if (writeup) { setRecheck((n) => n + 1); return }  // its copy may have come into the folder
     let active = true
-    readFile(open).then((value) => { if (active) refreshFile(value) }, () => { /* a file that is gone stays as it is shown */ })
+    readFile(open).then((value) => { if (active) { setGone(false); refreshFile(value) } }, (reason) => { if (active && isGone(reason)) setGone(true) })
     return () => { active = false }
   }, [filesChanged])
 
@@ -954,6 +964,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       }
       return
     }
+    // A PDF no longer in the folder is no build of its source: the source opens at its start.
+    if (gone) { openViewer({ kind: 'file', path: file.pair }, { keep: true }); return }
     const location = window.location.href
     setSwitching('Opening…'); setError('')
     try {
@@ -1291,9 +1303,9 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
   // The source's draft parked by the switch to this PDF: said here, since nothing else on screen shows it.
   const parked = file?.kind === 'pdf' && file.pair && drafts.has(keyOf(file.pair)) ? file.pair.split('/').pop() : ''
   // A write-up kept with its job: said, with what brings it into the folder.
-  const kept = writeup && (file?.kind === 'pdf' ? 'Write-up · not in your folder'
-    : outdated ? 'Write-up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
-    : 'Write-up · not in your folder yet: Save, Compile or Reply copies it there')
+  const kept = writeup && (file?.kind === 'pdf' ? 'Write-Up · not in your folder'
+    : outdated ? 'Write-Up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
+    : 'Write-Up · not in your folder yet: Save, Compile or Reply copies it there')
   const download = !file || linked ? undefined : !writeup ? fileDownloadUrl(path, file.kind === 'pdf' ? file.sha256 : undefined)
     : file.kind === 'pdf' ? writeup.pdfDownload || writeup.pdfUrl : writeup.texUrl
   const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + (linked && !file?.updated_at ? '' : ' · ') : '')
@@ -1434,6 +1446,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
           </header>
         )}
         {notices}
+        {gone && file && <p className="warning-note file-view-switch-note" role="status">{file.name} is no longer in your folder. {dirty
+          ? 'Your changes are not saved: copy your text, or put the file back.' : 'This is how it was when it was last read here.'}</p>}
         {fixed && file?.text !== undefined && <p className="muted small file-view-fixed">Read-only. {file.note}</p>}
         {compared && <section className="file-view-compare" aria-label={before === undefined ? 'The file on disk and your text' : 'The version before and the file now'}>
           <p className="muted small"><span className="changes-removed">−</span> {before === undefined ? 'on disk' : 'before'} · <span className="changes-added">+</span> {before === undefined ? 'your text' : 'now'}</p>

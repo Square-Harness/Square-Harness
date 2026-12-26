@@ -94,13 +94,28 @@ let first = ''
 export const FIRST_CHANGE = 'square-first-change'
 export const firstAsked = (key: string) => first === key
 export const firstShown = () => { first = '' }
-/** From the desktop card (command_card.js): show a file in the editor, at the first change left to review in it; without
+/** The row To review is asked to show (Review.tsx). */
+let wanted = ''
+export const REVIEW_ASKED = 'square-review-asked'
+export const takeAsked = () => { const id = wanted; wanted = ''; return id }
+/** From a line of the conversation (command_card.js): show these files, those left to review first. Several left to review
+ * open To review, on the first of them; one opens itself, at its first change. */
+export function showFilesInEditor(chat: string, paths: string[]): boolean {
+  const list = state.chat === chat ? state.list : null
+  const left = list?.files.filter((item) => paths.some((path) => item.path === path || item.was === path)) ?? []
+  if (left.length < 2) return !!paths.length && showInEditor(chat, left[0]?.path ?? paths[0])
+  wanted = left[0].id
+  openWorkPanel('review')
+  window.dispatchEvent(new Event(REVIEW_ASKED))
+  return true
+}
+/** Show a file in the editor, at the first change left to review in it; without
  * `path`, the first file left to review. False when there is nothing to show: the card then opens itself. */
 export function showInEditor(chat: string, path: string | null): boolean {
   const list = state.chat === chat ? state.list : null, folder = list?.folder ?? linkedRevision(chat)
   if (parse(window.location.hash).id !== chat || !folder || path === null && !list?.files.length) return false
   const row = list?.files.find((item) => path === null ? inFile(item) : item.path === path || item.was === path)
-  if (path === null ? !row : row && !inFile(row)) { openWorkPanel('review'); return true }
+  if (path === null ? !row : row && !inFile(row)) { wanted = row?.id ?? ''; openWorkPanel('review'); window.dispatchEvent(new Event(REVIEW_ASKED)); return true }
   const key = linkedKey(folder, row?.path ?? path!)
   first = row && !hasDraft(key) ? key : ''
   openViewer({ kind: 'folder', folder, path: row?.path ?? path! })

@@ -15,7 +15,7 @@ import type { Acts, Block, Compared, DiffHandle } from '../editor/DiffEditor'
 import { loadDiffEditor, texPathOf } from '../editor/FileEditor'
 import { useInFront } from '../keptTabs'
 import { readLinkedFile } from '../linkedFile'
-import { comparedOf, firstAsked, firstShown, FIRST_CHANGE, inFile, readReview, redoOf, refreshReview, requestOf, reviewAct, showInEditor, useReview, type ReviewFile, type ReviewRow } from '../toReview'
+import { comparedOf, firstAsked, firstShown, FIRST_CHANGE, inFile, readReview, redoOf, refreshReview, REVIEW_ASKED, requestOf, reviewAct, showInEditor, takeAsked, useReview, type ReviewFile, type ReviewRow } from '../toReview'
 import { closeFile, linkedKey, moveTabs, openViewer, type ViewerTarget } from '../router'
 import { FileViewer, openable, ViewerHead, ViewerPanel, type ShownFile } from '../views/FileView'
 import { ChangesNav, chosenLayout, DiffView, LAYOUT, NONE, OverviewRuler, useBlocks, useSplit, type Layout } from './Changes'
@@ -105,6 +105,17 @@ export function ReviewPanel({ chat }: { chat: string }) {
       pick(next ? { folder, row: next } : null)
     }
     settled.current.clear()
+  }, [files, folder])
+  // A line of the conversation, or of the files, asks for one of them. Read again when the list comes: it can be late.
+  useEffect(() => {
+    const show = () => {
+      if (!files) return
+      const id = takeAsked(), row = files.find((item) => item.id === id)
+      if (row) pick({ folder, row })
+    }
+    show()
+    window.addEventListener(REVIEW_ASKED, show)
+    return () => window.removeEventListener(REVIEW_ASKED, show)
   }, [files, folder])
   const row = picked && files?.find(({ id }) => id === picked.row.id)
 

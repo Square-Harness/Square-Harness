@@ -35,8 +35,8 @@ FINAL = ('finished', 'failed', 'stopped', 'cancelled')
 ACTIVE = ('waiting', 'running', 'pausing')          # what a process carries
 PLANNED = ('proposed', 'scheduled')                 # not started (stage 3): a proposal, or work scheduled after runs
 # What an ended run keeps of ``frozen``: its destination, which still decides who may read its result
-# (Hub._endpoint_refusal). The rest served to run or resume the worker, which a final state rules out.
-ENDED_FROZEN = ('transport',)
+# (Hub._endpoint_refusal), and its Reasoning level, which its page says. The rest served to run or resume the worker, which a final state rules out.
+ENDED_FROZEN = ('transport', 'reasoning_effort')
 # What a record keeps of ``frozen`` in the conversation: what decides whether, where and with which sources it may
 # start or resume. The rest of what its worker was given is in the run's own file (store.run_part).
 HEADER_FROZEN = ('transport', 'reasoning_effort', 'web_restriction', 'source_roles', 'excluded_urls')

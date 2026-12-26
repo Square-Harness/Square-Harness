@@ -24,6 +24,7 @@ import posixpath
 import re
 import threading
 import unicodedata
+from urllib.parse import quote
 import zlib
 
 from . import conversation_view, manuscript, images
@@ -60,7 +61,7 @@ LEGACY_PIPELINES = {'review-v1': 'review', 'journal-v1': 'review'}
 V4_PIPELINE = 'review-v4'
 READINGS_PIPELINE = 'review-readings-v1'
 SKILLS = {'quick': 'review-quick', 'review': 'review', 'typos': 'typo-check'}
-TITLES = {'quick': 'Proof check', 'review': 'Referee report', 'typos': 'Typos and presentation', 'explain': 'Explanation'}
+TITLES = {'quick': 'Proof Check', 'review': 'Referee report', 'typos': 'Typos and presentation', 'explain': 'Explanation'}
 CONVERSATION = 'conversation.md'  # the text under review stands in messages of the conversation (_conversation_source)
 MANUSCRIPT_VARIANTS = ('review', 'typos')  # they need a pinned manuscript
 LEVELS = ('low', 'medium', 'high')  # of a quick check; a review and a typo check have none
@@ -144,7 +145,7 @@ def runner_for_state(state):
     """The runner that resumes a saved referee job (older jobs keep the generic research loop)."""
     variant = variant_for_state(state)
     if state.get('pipeline') in RETIRED_PIPELINES:
-        raise ValueError('This explanation was written by an earlier Explain and cannot be resumed. '
+        raise ValueError('This explanation was written by an earlier version of Explanation and cannot be resumed. '
                          'Ask @explain again in a conversation.')
     if variant == 'review' and state.get('pipeline') == V4_PIPELINE:
         from .referee import RefereeRunner
@@ -1578,15 +1579,15 @@ class ReviewBase(ResearchRunner):
         stated = [u['name'] for u in mapping['units'] if not u['proofs']][:8] if name is None else [name]
         raise WorkerInputError(
             'Nothing to check: no proof was found' + (f' (the source states {", ".join(stated)} without proof)' if stated else '') +
-            '. Quick review checks proofs; it did not judge whether the statements or formulas themselves are true. '
-            'Paste the statement with its proof, ask Explore (@explore) to test a formula numerically, '
+            '. Proof Check checks proofs; it did not judge whether the statements or formulas themselves are true. '
+            'Paste the statement with its proof, ask Exploration (@explore) to test a formula numerically, '
             'or @prove to look for a proof.', code='no_proof', details={'checked': False})
 
     def _one_result_only(self, candidates, source):
         names = [u['name'] for u in candidates]
         listed = ', '.join(names[:15]) + (f' and {len(names) - 15} more' if len(names) > 15 else '')
         raise WorkerInputError(
-            f'Quick review checks one proof at a time, and {source["path"]} contains {len(names)} proofs ({listed}). '
+            f'Proof Check checks one proof at a time, and {source["path"]} contains {len(names)} proofs ({listed}). '
             f'Nothing was checked. Say which result to check (for example "{names[0]}"), or use @detailed_review '
             'to check the proofs of the whole document.',
             code='one_result_only', details={'source': source['path'], 'proofs': names, 'suggested_mode': 'detailed_review'})
@@ -2019,8 +2020,14 @@ class ReviewBase(ResearchRunner):
 
     # -- report helpers -----------------------------------------------------------------------
 
-    def _loc(self, source_id, a, b):
-        return f'[{source_id}:L{a}-L{b}]' if a != b else f'[{source_id}:L{a}]'
+    def _linked(self, text, source_id, a, b):
+        """A place as the report writes it: a link that opens the file there, when it is a file of the folder."""
+        source = self._source(source_id)
+        if not source.get('file'):
+            return text
+        page = sum(1 for start in source.get('pages') or [] if start <= a)
+        at = f'page={page}' if page else f'L{a}' if a == b else f'L{a}-L{b}'
+        return f'[{text}]({quote(source["path"])}#{at})'
 
     def _where(self, source_id, a, b, unit=None):
         """A location a mathematician can follow: the part of the result, the lines, the page of a PDF."""
@@ -2038,7 +2045,8 @@ class ReviewBase(ResearchRunner):
 
     def _issue_lines(self, cluster, source_id, show_passes=True, unit=None):
         lines = []
-        where = self._where(source_id, cluster['start_line'], cluster['end_line'], unit)
+        at = cluster['start_line'], cluster['end_line']
+        where = self._linked(self._where(source_id, *at, unit), source_id, *at)
         status = {'confirmed': 'confirmed by an independent re-check', 'unconfirmed': 'not re-checked',
                   'undecided': 'the re-check could not decide', 'rejected': 'rejected by the re-check',
                   'uncertainty': 'a point the reviewer could not decide'}.get(cluster.get('status'), '')
@@ -2209,6 +2217,7 @@ class QuickReviewRunner(ReviewBase):
         sid = unit['source']
         verdict, clusters = self._unit_verdict(unit['id'])
         s['verdict'] = verdict
+        s['unweighed'] = sum(c['status'] == 'unconfirmed' for c in clusters)
         # In pass order, not completion order: concurrent passes finish in any order.
         usable = [s['checks'][key] for key in sorted(s['checks']) if s['checks'][key].get('usable')]
         coverage = self._check_coverage(unit['id'])
@@ -2284,7 +2293,8 @@ class QuickReviewRunner(ReviewBase):
             body += ['', '## Objections raised and rejected', '']
             for cluster in rejected:
                 confirm = s['confirms'].get(cluster['key'], {})
-                body += [f'- {self._where(sid, cluster["start_line"], cluster["end_line"], unit).capitalize()}: '
+                at = cluster['start_line'], cluster['end_line']
+                body += [f'- {self._linked(self._where(sid, *at, unit).capitalize(), sid, *at)}: '
                          f'{_clip(cluster["evidence"], 600)} — *rejected:* {_clip(confirm.get("argument", ""), 800)}']
         if usable:
             body += ['', '## What each pass saw', '']
@@ -4059,7 +4069,8 @@ class PaperReviewRunner(ReviewBase):
 
     def _issue_lines(self, cluster, source_id, show_passes=True, unit=None):
         lines = []
-        where = self._where(source_id, cluster['start_line'], cluster['end_line'], unit)
+        at = cluster['start_line'], cluster['end_line']
+        where = self._linked(self._where(source_id, *at, unit), source_id, *at)
         running = self.state['phase'] != 'done'
         awaited = cluster.get('effect') in P.MAJOR_EFFECTS or cluster['key'] in self.state['adjudications']
         unconfirmed = ('checked against the paper' if self._minor_check(cluster) else
@@ -4262,7 +4273,8 @@ class PaperReviewRunner(ReviewBase):
             if title.startswith('Errors'):
                 out += ['*Each correction was checked against the paper; check it again before changing a formula.*', '']
             for c in chosen:
-                text = f'- {self._place(sid, c["start_line"], c["end_line"])}: ' + (f'"{c["quote"]}" — ' if c['quote'] else '') + c['comment']
+                at = c['start_line'], c['end_line']
+                text = f'- {self._linked(self._place(sid, *at), sid, *at)}: ' + (f'"{c["quote"]}" — ' if c['quote'] else '') + c['comment']
                 out.append(text + (f' *Suggested:* {c["suggestion"]}' if c.get('suggestion') else ''))
             out.append('')
         return out
@@ -4286,7 +4298,7 @@ class PaperReviewRunner(ReviewBase):
         if found:
             out += ['The manuscript contains text that gives instructions to its reviewer or to an AI system. It was '
                     'treated as part of the manuscript and not followed; this report is unaffected by it.', '']
-            out += [f'- {self._where(sid, f["line"], f["line"]).capitalize()}'
+            out += [f'- {self._linked(self._where(sid, f["line"], f["line"]).capitalize(), sid, f["line"], f["line"])}'
                     + (' (in a TeX comment, not printed)' if f.get('comment') else '') + f': “{f["text"]}”' for f in found]
         else:
             out += ['A check remarked that the manuscript contains instructions addressed to its reviewer; they were '
@@ -4366,7 +4378,8 @@ class PaperReviewRunner(ReviewBase):
             appendix += ['', '### Objections raised and rejected by the second opinion', '']
             for cluster in rejected:
                 confirm = s['confirms'].get(cluster['key'], {})
-                appendix += [f'- *{cluster["unit_name"]}*, {self._where(sid, cluster["start_line"], cluster["end_line"])}: '
+                at = cluster['start_line'], cluster['end_line']
+                appendix += [f'- *{cluster["unit_name"]}*, {self._linked(self._where(sid, *at), sid, *at)}: '
                              f'{_clip(cluster["evidence"], 500)} — *rejected:* {_clip(confirm.get("argument", ""), 600)}']
         citations = s.get('citations') or []
         if citations:
@@ -4384,7 +4397,8 @@ class PaperReviewRunner(ReviewBase):
                     cluster = next((c for c in settled if c['start_line'] <= line <= c['end_line'] and not c['unlocated']), None)
                     note = (f' ({outcome.get(cluster["status"], cluster["status"])})' if cluster else
                             ' (the passage could not be located; not reported as a comment)')
-                appendix.append(f'- {r["source"] or "A cited result"} ({self._place(sid, r["start_line"], r["end_line"])}): '
+                at = r['start_line'], r['end_line']
+                appendix.append(f'- {r["source"] or "A cited result"} ({self._linked(self._place(sid, *at), sid, *at)}): '
                                 f'{names[r["assessment"]]}{note}.')
         if s.get('cited_checks'):
             appendix += ['', '### Cited results looked up in their source', '']
@@ -4483,7 +4497,8 @@ class PaperReviewRunner(ReviewBase):
             body += [f'### {title}: {decisions[row["decision"]]}', '',
                      '> ' + row['prior_comment'].replace('\n', '\n> '), '', row['answer'], '']
             if row['located']:
-                body += [self._where(source['id'], row['start_line'], row['end_line']).capitalize() + ': “' + row['quote'] + '”', '']
+                at = row['start_line'], row['end_line']
+                body += [self._linked(self._where(source['id'], *at).capitalize(), source['id'], *at) + ': “' + row['quote'] + '”', '']
         if not s.get('followup_responses'):
             body += ['*No completed response is available yet.*', '']
         return body, ['## Scope', '', 'Only the selected passages were reread for this reply. '

@@ -86,6 +86,13 @@ struct Proposal {
     observed_inputs: Vec<String>,
 }
 
+impl Proposal {
+    /// The command asks for the network in a message that ruled it out.
+    fn against_offline(&self) -> bool {
+        self.offline_only && self.needs_network
+    }
+}
+
 #[derive(Clone, Hash, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Folder {
@@ -275,6 +282,8 @@ struct Job {
     full: bool,
     offline: bool,
     policy_reason: String,
+    /// Waits only because Ask first asks for every command.
+    ask_first: bool,
     worker_active: bool,
 }
 
@@ -576,7 +585,7 @@ impl Session {
     ) -> Result<Execution, String> {
         let root = &binding.root;
         let permissions = self.permissions_for(binding);
-        if proposal.offline_only && proposal.needs_network {
+        if proposal.against_offline() {
             let ask = "The network is off for this message. This command asks to use it.";
             return Err(match &proposal.review_reason {
                 Some(other) => format!("{ask} {other}"),
@@ -594,14 +603,14 @@ impl Session {
         };
         if !proposal.eligible || proposal.review_reason.is_some() {
             return Err(proposal.review_reason.clone().unwrap_or_else(|| {
-                "This turn has a limited scope or was resumed. Review the command before running it.".into()
+                "This reply was resumed, or its message sets a limit. Review the command before running it.".into()
             }));
         }
         let turn = self
             .turns
             .get(&(chat.to_string(), proposal.turn_id.clone()))
             .filter(|t| t.epoch == self.epoch(binding))
-            .ok_or("This request has no active automatic permission from the desktop composer.")?;
+            .ok_or("Square cannot link this command to a message you just sent. Review it before running it.")?;
         if proposal.workspace != root.path {
             return Err("The request belongs to a different workspace.".into());
         }
@@ -627,6 +636,7 @@ impl Session {
                 Path::new("")
             },
             &self.python,
+            &self.path_env,
             &turn.sources,
             login,
         )?;
@@ -901,6 +911,7 @@ impl Commands {
                 view["command"] = json!(j.proposal.command);
                 view["reason"] = json!(j.proposal.reason);
                 view["model"] = json!(j.model);
+                view["ask_first"] = json!(j.ask_first);
                 if j.is_clone && j.status == "finished" {
                     view["cloned"] = json!(true);
                 }
@@ -1467,6 +1478,8 @@ impl Commands {
                 return Err("Only a scoped check can include source inputs.".into());
             }
             let decision = session.plan(&req.chat, &p, &folder, &scope);
+            let ask_first =
+                matches!(session.permissions_for(&scope), Permissions::Ask) && !p.against_offline();
             let (plan, policy_reason) = match decision {
                 Ok(execution) => {
                     let why = match &execution {
@@ -1521,6 +1534,7 @@ impl Commands {
                 full: matches!(&plan, Some(Execution::Host(_) | Execution::Offline(..))),
                 offline,
                 policy_reason,
+                ask_first,
                 worker_active: false,
                 started: None,
                 started_at_ms: None,

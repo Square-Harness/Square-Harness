@@ -119,7 +119,7 @@ def _examined_statement(finding):
 
 def _source_fallback(evidence):
     """Quote whole attributed findings. A fragment cannot represent a possibly retracted result."""
-    labels = {'explore': 'Explore’s proposed argument', 'literature': 'From the literature review',
+    labels = {'explore': 'Exploration’s proposed argument', 'literature': 'From the literature review',
               'check': 'From the reference check', 'prove': 'From the proof attempt', 'quick_review': 'From the paper review'}
     parts = ['Synthesis is incomplete. See the saved findings under Work and evidence.']
     covered = []

@@ -426,11 +426,12 @@ def compile_document(text, call, emit=lambda kind, value: None, cancel=None, dea
         remaining = COMPILE_SECONDS if deadline is None else min(COMPILE_SECONDS, deadline - time.monotonic())
         if remaining <= 0:
             break
-        emit('notice', 'Compiling the document with latexmk' if not round_no else f'Compiling the repaired document ({round_no})')
+        emit('document_step', ('compile', 'Compiling the document with latexmk' if not round_no
+                              else f'Compiling the repaired document ({round_no})'))
         result = compile_latex(text, timeout=remaining, cancel=cancel, synctex=True)
         if not result['available'] or result['ok'] or round_no == REPAIR_ROUNDS:
             break
-        emit('notice', 'Repairing the LaTeX errors')
+        emit('document_step', ('repair', 'Repairing the LaTeX errors'))
         repaired = repair(text, result['errors'], call)
         if repaired is None:
             break

@@ -14,7 +14,7 @@ import { hasDraft } from '../fileDrafts'
 import { loadDiffEditor } from '../editor/FileEditor'
 import type { Block, Compared, DiffHandle, Fold as FoldedLines } from '../editor/DiffEditor'
 import { FileViewer, ViewerHead, ViewerPanel, type ShownFile } from '../views/FileView'
-import { ErrorNote, Loading, Modal } from './common'
+import { ErrorNote, Loading, Modal, useLoad } from './common'
 import { ChevronIcon, UndoIcon } from './Icons'
 import { diffSource, rowPassage } from './FileQuote'
 import { QUOTE_SEND, ReplySelection, type Picked, type QuoteSend } from './ReplyQuote'
@@ -34,6 +34,13 @@ export const changesId = (revision: string) => 'changes:' + revision
  * laterRevisions), provided by the conversation's view. */
 export const LaterRevisions = createContext<Map<string, string>>(new Map())
 
+/** Said in place of a revision's changes once its file was written again: `later`, the revision that has the latest
+ * ones ('' when the file was created anew). */
+export function LaterRevision({ later }: { later: string }) {
+  return <span className="muted small revision-later">Modified again later in this conversation
+    {later && <>{': '}<button type="button" className="link-btn" onClick={() => openResult(changesId(later))}>see the latest changes</button></>}</span>
+}
+
 /** The live file and the exact saved changes, including revisions saved before prose diffs were available. A card
  * whose file was written again later in the conversation says so instead: only the latest change to a file keeps its
  * versions. */
@@ -42,8 +49,7 @@ export function RevisionActions({ outputs }: { outputs: NonNullable<TranscriptIt
   return <>
     <DocumentActions outputs={outputs} lead={outputs.revision && later === undefined && <button type="button"
       className="btn btn-small btn-primary" onClick={() => openResult(changesId(outputs.revision!))}>View changes</button>} />
-    {later !== undefined ? <span className="muted small revision-later">Modified again later in this conversation
-      {later && <>{': '}<button type="button" className="link-btn" onClick={() => openResult(changesId(later))}>see the latest changes</button></>}</span>
+    {later !== undefined ? <LaterRevision later={later} />
       : outputs.reverted && <span className="muted small revision-reverted">Reverted {ago(outputs.reverted)}</span>}
   </>
 }
@@ -54,7 +60,8 @@ function stateNote(revision: Revision): ReactNode {
   if (revision.reverted && revision.current === 'before') return <p className="changes-state">These changes were reverted {ago(revision.reverted)}: they are shown faded, as the revision saved them.</p>
   if (revision.current === 'before') return <p className="changes-state">The file is back to its version before these changes: they are shown faded, as the revision saved them.</p>
   return <p className="changes-state changes-scope">The file before this revision, compared with the file as it is now
-    {revision.current === 'changed' ? ': the edits made to it since, yours included, are among the changes.' : '.'}</p>
+    {revision.current === 'changed' ? ': the edits made to it since, yours included, are among the changes.' : '.'}
+    {revision.partly_reverted && ' Part of what the revision did was put back since: it is no longer among the changes, and what it said of them was written before.'}</p>
 }
 
 export const NONE: number[] = []
@@ -152,7 +159,10 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     return !!passage
   }, [folder, path])
   const quotable = !!data?.diff && !!data.rows && data.current !== 'missing' && data.current !== 'before'
-  const revertable = data && !data.reverted && data.current !== 'missing' && data.current !== 'before' && canRevert(chat, card)
+  const standing = data && !data.reverted && data.current !== 'missing' && data.current !== 'before'
+  const revertable = standing && canRevert(chat, card)
+  // The controls go with the person's next message: the panel says so, or they look lost.
+  const past = standing && card !== null && card >= 0 && chat.transcript.slice(card + 1).some((entry) => entry.role === 'user')
   const changed = conflict || data?.current === 'changed'
   const revertAll = async () => {
     setBusy(true); setFailure(''); setNote('')
@@ -167,7 +177,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
       else setFailure((reason as Error).message)
     } finally { setBusy(false) }
   }
-  // A block put back is an edit of the file like the user's own: the diff read again no longer has it. A file changed
+  // A block put back changes the file: the diff read again no longer has it. A file changed
   // since the diff was read is refused, and the diff is read again.
   const digest = data?.digest
   const revertBlock = useCallback(async (block: number) => {
@@ -264,6 +274,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
         {!data && !error && <Loading />}
         {data && <>
           {stateNote(data)}
+          {past && <p className="changes-state">These changes could be reverted here until your next message. To undo or adjust one now, ask for it in the conversation.</p>}
           {/* The reply beside this panel already says it; here the changes themselves come first. */}
           {data.summary && (data.diff && data.rows
             ? <details className="work-fold changes-summary"><summary>What changed, in words</summary><Markdown>{data.summary}</Markdown></details>
@@ -282,6 +293,23 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     {dialog}
   </ViewerPanel>
 }
+
+/** The changes of a revision on its worker's page, to read: the tab View changes opens puts them back. */
+export function RevisionDiff({ chat, revision }: { chat: string; revision: string }) {
+  const tick = useTick('files')
+  const folder = useApp().status?.workspace_path
+  const { data, error } = useLoad(() => api.revision(chat, revision), [chat, revision], tick)
+  if (error) return <ErrorNote>{error}</ErrorNote>
+  if (!data) return <Loading />
+  return <div className="changes-view">
+    {stateNote(data)}
+    {data.diff && data.rows ? <DiffTable rows={data.rows} path={data.path} reverted={data.compared === 'saved' && data.current === 'before' ? 'all' : NONE}
+      busy={false} split={false} onLine={ignore} onJump={() => openFile((folder ? folder + '/' : '') + data.path)} onCopyNotice={ignore} />
+      : data.summary && <Markdown>{data.summary}</Markdown>}
+    {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
+  </div>
+}
+const ignore = () => {}
 
 export type Layout = 'inline' | 'split'
 export const LAYOUT = 'square-changes-layout'
@@ -580,7 +608,7 @@ export const DiffView = ({ rows, path }: { rows: DiffRow[]; path: string }) =>
 const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]}–${numbers[numbers.length - 1]}` : `line ${numbers[0]}`
 
 /** The document with its changes: unchanged lines, then each changed block (its removed and added lines) as one group,
- * whose Revert appears on hover or focus while the changes can be reverted; a block already put back is faded. A run
+ * with its Revert while the changes can be reverted; a block already put back is faded. A run
  * of unchanged lines the server folded opens from either end, FOLD_STEP lines at a time, while its text was sent, and
  * its Hide folds it again. `split`: side by side, the version before left and the file now right, a block's removed
  * and added lines face to face (the place of a line one side has alone is hatched on the other). */

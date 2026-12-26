@@ -4,6 +4,8 @@
 // What the tick tables of a typo check's report are, and the message their ticked rows make: no interface here
 // (components/TickTables.tsx draws the boxes).
 
+import type { TranscriptItem } from './api'
+
 export const TICK = '☐'
 
 type Cell = { text: string; code: boolean }
@@ -54,9 +56,30 @@ const text = (node?: HastNode): string => node ? (node.value ?? (node.children |
 const cells = (row: HastNode) => (row.children || []).filter(cell => cell.tagName === 'td' || cell.tagName === 'th')
 const rows = (table: HastNode) => (table.children || []).flatMap(part => part.tagName === 'tr' ? [part] : (part.children || []).filter(row => row.tagName === 'tr'))
 
-/** Replace the last column of tick tables by controls. On the check's own page (`bound` false: the text is a typo
- * report, no row has an edit) every table ending with the box column is one, and the column is hidden there. In a
- * conversation (`bound`) a table is one only if `numberTicks` numbered a row of it: a reply holds other tables too,
+/** Of a correction's two texts, the words that differ, each marked in its cell: what stands between the words they begin
+ * with and those they end with. Only the display changes: the row's own texts are elsewhere (`TickRow`). */
+function markDifference(from: HastNode, to: HastNode) {
+  const words = (value: string) => value.split(/(\s+)/)
+  const a = words(text(from)), b = words(text(to))
+  let start = 0, end = 0
+  while (start < Math.min(a.length, b.length) && a[start] === b[start]) start++
+  while (end < Math.min(a.length, b.length) - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++
+  if (!start && !end) return
+  for (const [cell, all] of [[from, a], [to, b]] as const) {
+    const changed = all.slice(start, all.length - end).join('')
+    // A cell is one run of code or of text; anything richer is left as it is.
+    const only = cell.children?.length === 1 ? cell.children[0] : undefined
+    const holder = only?.tagName === 'code' ? only : cell
+    if (!changed.trim() || holder.children?.length !== 1 || holder.children[0].type !== 'text') continue
+    holder.children = [{ type: 'text', value: all.slice(0, start).join('') },
+      { type: 'element', tagName: 'mark', properties: { className: ['tick-word'] }, children: [{ type: 'text', value: changed }] },
+      { type: 'text', value: all.slice(all.length - end).join('') }]
+  }
+}
+
+/** Replace the last column of tick tables by controls. Where nothing can be sent (`bound` false: a typo report read
+ * outside its conversation) every table ending with the box column is one, and the column is hidden there. In a
+ * conversation and on the check's page beside it (`bound`) a table is one only if `numberTicks` numbered a row of it: a reply holds other tables too,
  * and a checklist with its own ☐ column is not a report. */
 export function rehypeTickTables({ bound = false }: { bound?: boolean } = {}) {
   const visit = (node: HastNode) => {
@@ -72,6 +95,12 @@ export function rehypeTickTables({ bound = false }: { bound?: boolean } = {}) {
         const last = cells(row).at(-1)!
         last.properties = { ...last.properties, dataTick: keys[i] }
       })
+      const corrects = text(header[1]).trim() === 'Text' && text(header[2]).trim() === 'Suggested'
+      if (corrects) for (const row of body) {
+        const [, from, to] = cells(row)
+        markDifference(from, to)
+        to.properties = { ...to.properties, className: ['tick-suggested'] }
+      }
       const last = header.at(-1)!
       last.properties = { ...last.properties, dataTickAll: JSON.stringify(keys) }
       // Every table of the report as wide as the text, so that the boxes of all its tables line up on the right.
@@ -102,6 +131,42 @@ export function tickedMessage(list: TickRow[], manuscript: string | null) {
   return Array.from(files, ([file, group]) => instructions(group, file)).join('\n\n')
 }
 
+/** How the message begins, and how it is known again once sent. */
+const ASKS = 'Apply exactly these corrections to '
+const heading = (manuscript: string | null) => `${ASKS}${manuscript ? code(manuscript) : 'the manuscript of the check above'}, and nothing else:`
+
+/** What names a correction wherever it is shown: its line of the message that asks for it, under its file. */
+export const correctionKey = (row: TickRow) => instructions([row], row.manuscript ?? null).replace('\n1. ', '\n')
+
+/** The corrections a message asked for (one that tickedMessage wrote), by their keys. */
+function sentCorrections(message: string) {
+  const keys: string[] = []
+  let file = ''
+  for (const line of message.split('\n')) {
+    if (line.startsWith(ASKS)) file = line
+    else if (file && line) keys.push(file + '\n' + line.slice(line.indexOf('. ') + 2))
+  }
+  return keys
+}
+
+/** The corrections this conversation asked for, by their keys: 'sent', or 'reverted' once the file they changed was put
+ * back as it was, or the part of it they changed. */
+export function askedCorrections(transcript: TranscriptItem[]) {
+  const asked = new Map<string, 'sent' | 'reverted'>()
+  let last: string[] = []
+  for (const item of transcript) {
+    if (item.role === 'user') {
+      last = item.content && !item.discarded ? sentCorrections(item.content) : []
+      for (const key of last) asked.set(key, 'sent')
+    } else if (item.role === 'route' && item.outputs?.document) {
+      const { document, reverted, put_back = [] } = item.outputs
+      const file = heading(document) + '\n', undone = new Set(put_back.map(correctionKey))
+      for (const key of last) if (reverted ? key.startsWith(file) : undone.has(key)) asked.set(key, 'reverted')
+    }
+  }
+  return asked
+}
+
 function instructions(list: TickRow[], manuscript: string | null) {
   const lines = list.map((row, index) => {
     const [place, first, second] = row.cells
@@ -111,8 +176,8 @@ function instructions(list: TickRow[], manuscript: string | null) {
     if (what === 'Formula') line = `${code(first.text)} (${second?.text || 'to check'}): correct this formula only if it is wrong`
     else if (second?.text) line = second.code ? `${code(first.text)} → ${code(second.text)}` : `${code(first.text)}: ${second.text}`
     else line = `${code(first.text)}: ${row.cells[3]?.text || 'correct it'}`
-    return `${index + 1}. ${place?.text || ''}: ${line}${many ? ' (the same correction at each of these places)' : ''}`
+    // One line for each, also when its passage runs over two lines of the source.
+    return `${index + 1}. ${place?.text || ''}: ${line.replaceAll('\n', ' ')}${many ? ' (the same correction at each of these places)' : ''}`
   })
-  return `Apply exactly these corrections to ${manuscript ? code(manuscript) : 'the manuscript of the check above'}, and nothing else:\n`
-    + lines.join('\n')
+  return heading(manuscript) + '\n' + lines.join('\n')
 }
