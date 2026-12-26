@@ -589,6 +589,18 @@ def editor_lines(text):
     return text.translate(_NOT_LINE_ENDS)
 
 
+def compiler_source(text, encoding):
+    """(text, codec) to compile a decoded source with the files beside it. In the 8-bit encoding it declares it is
+    compiled as it is: its \\input files are in that encoding too, and converting the source alone breaks them."""
+    if encoding not in (None, FALLBACK, 'utf-16'):
+        try:
+            if _declared_encoding(text.encode(encoding), 'source.tex') == encoding:
+                return text, encoding
+        except (UnicodeEncodeError, ValueError):
+            pass
+    return unicode_source(text, encoding), 'utf-8'
+
+
 def schema(name, description, properties, required=()):
     return {'type': 'function', 'function': {'name': name, 'description': description,
         'parameters': {'type': 'object', 'properties': properties,

@@ -5140,6 +5140,10 @@ def root_file(base, relative):
     return path
 
 
+# The bibliography, index or glossary beside a LaTeX source, where a compile error or a click in the PDF can lead.
+TYPESET = ('.bbl', '.ind', '.gls', '.tikz', '.pgf')
+
+
 def view_kind(path, *, base=None):
     """How the viewer shows a file: PDF, Office, Markdown, plain text, or image."""
     suffix = source_suffix(path)
@@ -5149,7 +5153,7 @@ def view_kind(path, *, base=None):
         return 'image'
     if Path(path).suffix.lower() in MARKDOWN:
         return 'markdown'
-    if suffix in ATTACHMENT_TEXT and not is_source_archive(path):
+    if suffix in ATTACHMENT_TEXT and not is_source_archive(path) or suffix in TYPESET:
         return 'text'
     if base is not None and admitted_source(base, path):
         return 'text'
@@ -5159,7 +5163,7 @@ def view_kind(path, *, base=None):
 def _file_bytes(base, path, limit, *, viewer=False):
     """Recheck the bytes actually delivered if this is a registered text source."""
     data = source_bytes(path, limit)
-    if not (viewer and path.suffix.lower() in MARKDOWN) and not _listable(base, path, data=data):
+    if not (viewer and path.suffix.lower() in (*MARKDOWN, *TYPESET)) and not _listable(base, path, data=data):
         raise FileExistsError('The source has changed. Attach it again before continuing.')
     return data
 
@@ -5358,7 +5362,7 @@ def raw_file(base, relative, download=False):
     return path.read_bytes(), 'application/pdf' if kind == 'pdf' else types.get(path.suffix.lower(), 'application/octet-stream'), path.name
 
 
-def save_text(base, relative, content, sha256, *, root=None):
+def save_text(base, relative, content, sha256):
     """Save the viewer's edit of a text file, in the encoding it was read in, if nobody changed it since
     (`sha256` is the digest the viewer read). The replacement is atomic and keeps the file's permissions."""
     path = root_file(base, relative)
@@ -5391,8 +5395,8 @@ def save_text(base, relative, content, sha256, *, root=None):
         raise ValueError(too_large)
     from ..revisions import replace_file, replace_source
     try:
-        if path.suffix.lower() in MARKDOWN and not admitted_source(base, path, data=current):
-            # The viewer already edits .markdown even when it is outside the planner's text types.
+        if path.suffix.lower() in (*MARKDOWN, *TYPESET) and not admitted_source(base, path, data=current):
+            # The viewer already edits these even when they are outside the planner's text types.
             replace_file(path, data, sha256)
         else:
             replace_source(base, path, data, sha256)
@@ -5401,7 +5405,7 @@ def save_text(base, relative, content, sha256, *, root=None):
     digest = hashlib.sha256(data).hexdigest()
     if path.suffix.lower() == '.tex':
         from . import texsync
-        texsync.source_saved(root or base, relative, sha256, digest)
+        texsync.source_saved(base, relative, sha256, digest)
     return {'sha256': digest, 'size': len(data)}
 
 

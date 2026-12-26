@@ -1515,8 +1515,9 @@ refused with a short message and the buttons redraw to the current state.
   PDF opens the source at the point you last clicked or jumped to (or a third of
   the way down the view once you scroll). ⌘+click (Ctrl+click) a line of the
   source opens the PDF there, and ⌘+click (Ctrl+click) the PDF opens the source
-  at that line, in an `\input` file of the same folder when the text comes from
-  one. The place you land on flashes. The buttons appear only for such a pair.
+  at that line, in the `\input` file or the `.bbl` beside the source when the text comes from
+  one. A part LaTeX writes itself, such as the table of contents, opens the source at an estimated line. A link in a
+  PDF (a table of contents entry, a reference, a citation) goes to its place, and a web address opens in a new tab. The place you land on flashes. The buttons appear only for such a pair.
   A LaTeX source that starts a document can be compiled from the viewer, with or
   without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
   on a Mac) saves
@@ -1525,7 +1526,17 @@ refused with a short message and the buttons redraw to the current state.
   the editor stays open. Saving again with the shortcut during a build saves
   your edits and queues one build of the latest saved version. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
-  that file opens), and the line is marked in red in the margin. A PDF already
+  that file opens), and the line is marked in red in the margin.
+  LaTeX reads every file of the source's folder, whatever its kind, and `../` files up to the folder the interface
+  was started on. Hidden files and symbolic links are left out, there too: a document that reads one does not compile. TeX Live before 2026 refuses `../` paths.
+  A changed file that LaTeX read outside that folder, such as a style in your own TeX folder, makes **Compile** build again.
+  A `biber.conf` beside the source is ignored, because it can send Biber's output over one of your files; the one in
+  your home folder is read.
+  In a folder with more than 300 files or 50 MB, a `./` path written in a `../` file may not be found: write it without `./`.
+  A reference or citation that is not defined yet, or an error in the bibliography file, does not stop the PDF: it is
+  replaced, and a line above it says what is missing. If you save a change while it compiles, you get the PDF of the
+  version before, with a note to compile again. **Open this PDF** in the note shows it as it is. A PDF that the viewer
+  built is replaced without asking, even if you edited the source in another program. Any other PDF already
   beside the source may belong to another document. If the editor cannot verify
   the association, **Open existing PDF** lets you inspect that file separately.
   **Compile a copy** creates a numbered source and PDF together on success.
@@ -3696,7 +3707,7 @@ the file, even if the original already had errors. Python is compiled without
 execution. JSON is parsed and nonstandard numbers such as `NaN` are refused.
 These checks cannot establish whether the program works or the data is correct.
 
-A standalone LaTeX document is compiled with its local inputs. If the
+A standalone LaTeX document is compiled with the files of its folder, as **Compile** does. If the
 original compiled and the revision still fails after repair, the original is
 kept. If the original already failed, the revision can be saved with a warning.
 A successful LaTeX revision saves the compiled PDF beside its source when

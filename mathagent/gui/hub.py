@@ -2817,7 +2817,7 @@ class Hub:
         try:
             path, pdf_path = workspace.path(record['path']), workspace.path(record['pdf'], pdf=True)
             encoding = revisions.decode_text(revisions.blob(self.root, chat_id, record['id'], 'before') or b'', path.name)[1]
-            checker = revisions.Checker(path, 'tex', encoding)
+            checker = revisions.Checker(path, 'tex', encoding, base=self.base)
             ok, message = checker(text)
             if not ok or checker.pdf is None:
                 return 'The PDF was not recompiled' + (': ' + message.splitlines()[0] if message else '.')
@@ -2832,7 +2832,7 @@ class Hub:
                 revisions.replace_file(pdf_path, checker.pdf, expected)
                 revisions.update(self.root, chat_id, record['id'], partial_pdf_sha=revisions.sha256(checker.pdf))
                 from . import texsync
-                texsync.remember(self.base, self.root, path, path.read_bytes(), checker.pdf, checker.synctex_result)
+                texsync.remember(self.base, path, path.read_bytes(), checker.pdf, checker.synctex_result)
         except (OSError, ValueError) as exc:
             return f'The PDF was not recompiled: {exc}'
         return ''
@@ -3425,7 +3425,7 @@ class Hub:
         outdated = bool(document and entry.get('source_sha')
                         and revisions.sha256(document.encode('utf-8')) != entry['source_sha'])
         from . import texsync
-        pdf = texsync.pair_of(self.base, self.root, entry['tex'])
+        pdf = texsync.pair_of(self.base, entry['tex'])
         return {'tex': entry['tex'], 'pdf': pdf, 'outdated': outdated}
 
     def _writeup_assets(self, job_id, *, required=False):
@@ -3504,7 +3504,7 @@ class Hub:
                         tex, fresh = copy, False  # the copy as it is: nothing new is copied
                     elif wanted and expected:
                         revisions.replace_file(copy, document, expected)  # only a copy the user left as it was
-                        texsync.source_saved(self.root, earlier['tex'], expected, revisions.sha256(document))
+                        texsync.source_saved(self.base, earlier['tex'], expected, revisions.sha256(document))
                         tex, replaced = copy, True
                 except (FileExistsError, LookupError, ValueError, OSError):
                     tex = None
@@ -3554,9 +3554,9 @@ class Hub:
                     'replaced': False, 'kept': None}
         if edit is not None:
             # The user's edit, saved as the viewer saves one: over the text just copied, or the copy left as copied.
-            store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()), root=self.root)
+            store.save_text(self.base, relative(tex), edit, revisions.sha256(tex.read_bytes()))
         self.bus.publish('files', path=relative(tex))
-        built = texsync.compile_source(self.base, self.root, relative(tex))
+        built = texsync.compile_source(self.base, relative(tex))
         published_pdf = built['ok']
         if (not built['ok'] and not replaced and not pdf.exists() and (state.get('outputs') or {}).get('pdf')
                 and not edit and not unverified_figures(state)):

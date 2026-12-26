@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Compile** in the file viewer builds what LaTeX builds in your folder. It reads every file beside the source
+  (`.py`, `.dat`, `.pgf`, `.txt`, more than 300 files, more than 50 MB, any depth) and `../` files inside your
+  workspace, a Latin-1 document with its Latin-1 chapters, and a document beside a file named `document.tex`. A
+  revision checks its LaTeX the same way. A large image folder named with `./` works, and a change to a file read by
+  an absolute path or in your own TeX folder is no longer missed.
+- An undefined reference or citation, or an error in the `.bib` file, no longer keeps the old PDF or gives none: the
+  PDF is replaced, and a line above it names what is missing. A document that turns SyncTeX off gets its PDF. A save
+  during a compile no longer discards the build: you get the PDF of the version before, and a line opens it and says to
+  compile again. A PDF that Compile made is replaced without asking, even if you edited the source in another program.
+  Stopping Square Harness stops its compiles.
+- The links of a PDF work in the viewer: table of contents, references, citations and web addresses. A click in the
+  bibliography opens the `.bbl` beside the source. Opening another folder no longer makes the viewer forget which
+  PDFs it built.
+
 - The Memory page no longer loses what you type (bug-reports#38). Closing the
   page or a note with an unsaved edit asks first. If the note, or your
   instructions, change or disappear in another window meanwhile, your text

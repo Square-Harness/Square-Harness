@@ -5,10 +5,11 @@
 
 A shared name identifies a candidate, not a build. Only a recorded PDF and its source (including subsequent
 editor saves) switch with each other. The exact build and inputs identify the SyncTeX map. Replacing another
-PDF requires confirmation. Never replace a PDF with a build that loses references it resolved."""
+PDF requires confirmation. A build the user asks for always replaces the PDF it made: what it leaves undefined is said."""
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from .. import documents, revisions, texfiles, texlive
 from ..ledger import LedgerError, _atomic_write, _directory, _read
-from ..tools import decode_text, publish_new, unicode_source, unlink_if_unchanged
+from ..tools import compiler_source, decode_text, publish_new, unlink_if_unchanged
 from ..writeup import compile_latex
 from . import store
 from .store import VIEW_RAW_BYTES, VIEW_TEXT_BYTES, file_sha, root_file
@@ -31,7 +32,7 @@ QUERY_SECONDS = 10
 NEARBY = 25  # lines tried after, then before, a line SyncTeX places nowhere (a blank line, a comment)
 _HEAD = 200_000  # bytes read to see whether a .tex file starts a document
 _DOCUMENT = re.compile(rb'^[^%\n]*\\documentclass', re.M)
-_SCRATCH = re.compile(r'/square-writeup-[^/]+/(?:\./)?(.+)$')
+_SCRATCH = re.compile(r'.*/square-writeup-[^/]+/(?:\./)?(.+)$')
 _locks, _guard = {}, threading.Lock()
 
 
@@ -71,8 +72,13 @@ def _lock(key):
         return _locks.setdefault(key, threading.Lock())
 
 
-def _folder(root, tex, create=False):
-    base = Path(root)
+def _canonical(relative):
+    """One spelling for one file, the one root_file opens: a//b, ./a/b and a/b/ are a/b."""
+    return Path(relative.strip('/')).as_posix() if isinstance(relative, str) else relative
+
+
+def _folder(base, tex, create=False):
+    base = Path(base)
     for part in ('.mathagent', 'synctex', _sha(tex.encode('utf-8'))[:40]):
         base = base / part
         if base.is_symlink() or base.exists() or create:
@@ -80,17 +86,25 @@ def _folder(root, tex, create=False):
     return base
 
 
-def _record(root, tex):
-    """(what the kept SyncTeX data describes, the data) for a source, or (None, None)."""
+def _record(base, tex):
+    """(what the kept SyncTeX data describes, the data) for a source, or (None, None). Records are kept at the
+    interface root, whichever folder is open. Earlier versions kept them in the folder open at the time."""
+    places = [Path(base), *(Path(base, *Path(tex).parts[:n]) for n in range(1, len(Path(tex).parts)))]
+    found = [record for place in places if (record := _record_in(place, tex))[0]]
+    return max(found, key=lambda record: record[2])[:2] if found else (None, None)
+
+
+def _record_in(place, tex):
     try:
-        folder = _folder(root, tex)
+        folder = _folder(place, tex)
         meta = json.loads(_read(folder / 'meta.json'))
         data = texfiles.PinnedFile(folder / 'document.synctex.gz')
+        written = (folder / 'meta.json').stat().st_mtime_ns
     except (OSError, ValueError, LedgerError):
-        return None, None
+        return None, None, 0
     if isinstance(meta, dict) and meta.get('tex') == tex and meta.get('pdf') == Path(tex).with_suffix('.pdf').as_posix():
-        return meta, data
-    return None, None
+        return meta, data, written
+    return None, None, 0
 
 
 def _linked(meta, source_sha, pdf_sha):
@@ -98,21 +112,22 @@ def _linked(meta, source_sha, pdf_sha):
             and source_sha in (meta.get('tex_sha'), meta.get('saved_sha')))
 
 
-def verified_build(root, tex, source_sha, pdf_sha):
+def verified_build(base, tex, source_sha, pdf_sha):
     """Pin the exact map checked here, including when a later compile replaces it."""
-    meta, data = _record(root, tex)
+    meta, data = _record(base, tex)
     return (meta, data) if _linked(meta, source_sha, pdf_sha) else None
 
 
-def built_here(root, tex, pdf_sha):
+def built_here(base, tex, pdf_sha):
     """Whether these exact bytes are the last PDF built here from this path. The user can have edited the source
     in another program since: the PDF is still this document's, and a new build can replace it."""
-    meta = _record(root, tex)[0]
+    meta = _record(base, tex)[0]
     return meta is not None and pdf_sha is not None and meta.get('pdf_sha') == pdf_sha
 
 
-def pair_of(base, root, relative, *, digest=None):
+def pair_of(base, relative, *, digest=None):
     """Return a partner only for a recorded build. A name match alone never enables source navigation."""
+    relative = _canonical(relative)
     try:
         if relative.lower().endswith('.pdf'):
             output = root_file(base, relative)
@@ -123,7 +138,7 @@ def pair_of(base, root, relative, *, digest=None):
             found = None
             for name in store.siblings(output, '.tex'):
                 tex = Path(relative).with_name(name).as_posix()
-                meta = _record(root, tex)[0]
+                meta = _record(base, tex)[0]
                 if not meta or meta['pdf'] != relative:
                     continue
                 source = root_file(base, tex)
@@ -137,7 +152,7 @@ def pair_of(base, root, relative, *, digest=None):
         pdf = sibling(base, relative)
         if not pdf:
             return None
-        meta = _record(root, relative)[0]
+        meta = _record(base, relative)[0]
         source, output = root_file(base, relative), root_file(base, pdf)
         if meta and source.stat().st_size <= VIEW_TEXT_BYTES and output.stat().st_size <= VIEW_RAW_BYTES:
             if _linked(meta, digest or file_sha(source), file_sha(output)):
@@ -147,47 +162,54 @@ def pair_of(base, root, relative, *, digest=None):
     return None
 
 
-def source_saved(root, tex, before, after):
+def source_saved(base, tex, before, after):
     """Carry the association across an editor save without changing the digest of the actual build.
     Never wait on a running compile. A missed update safely requires confirmation next time."""
     if not tex.lower().endswith('.tex') or before == after:
         return
+    tex = _canonical(tex)
     try:
         with _guard:
-            meta, _ = _record(root, tex)
+            meta, data = _record(base, tex)
             if meta and before in (meta.get('tex_sha'), meta.get('saved_sha')):
                 meta['saved_sha'] = after
-                _atomic_write(_folder(root, tex) / 'meta.json', json.dumps(meta).encode('utf-8'))
+                _write_map(base, meta, data)
     except (OSError, ValueError, LedgerError):
         pass  # The source was already saved.
 
 
 def build_record(tex, source_sha, pdf_sha, result):
-    if not result or not result.get('synctex') or not pdf_sha:
+    if not result or not result.get('ok') or 'synctex' not in result or not pdf_sha:
         return None
     meta = {'tex': tex, 'pdf': Path(tex).with_suffix('.pdf').as_posix(),
             'tex_sha': source_sha, 'pdf_sha': pdf_sha, 'inputs': result['input_digests'],
-            'unresolved': revisions.unresolved(result)}
-    return meta, result['synctex']
+            'main': result['main'], 'unresolved': revisions.unresolved(result), 'missing': _warnings(result)}
+    return meta, result['synctex'] or b''  # \\synctex=0 in the document: a build of ours without a map
 
 
-def _store_map(root, meta, data):
-    folder = _folder(root, meta['tex'], create=True)
-    _atomic_write(folder / 'document.synctex.gz', data)
+def _store_map(base, meta, data):
     with _guard:
-        _atomic_write(folder / 'meta.json', json.dumps(meta).encode('utf-8'))
+        _write_map(base, meta, data)
 
 
-def remember(base, root, source, source_bytes, pdf_bytes, result):
+def _write_map(base, meta, data):
+    """Under _guard: an editor save rewrites the record while a compile can replace it."""
+    folder = _folder(base, meta['tex'], create=True)
+    _atomic_write(folder / 'document.synctex.gz', data)
+    _atomic_write(folder / 'meta.json', json.dumps(meta).encode('utf-8'))
+
+
+def remember(base, source, source_bytes, pdf_bytes, result):
     """Keep the map from the worker's actual compile for the first visit to its PDF."""
-    if not result or not result.get('synctex'):
+    if not result:
         return
     tex = Path(source).relative_to(base).as_posix()
     with _lock(tex):
-        _store_map(root, *build_record(tex, _sha(source_bytes), _sha(pdf_bytes), result))
+        if record := build_record(tex, _sha(source_bytes), _sha(pdf_bytes), result):
+            _store_map(base, *record)
 
 
-def restore(root, source, meta, data):
+def restore(source, meta, data):
     """Restore only the saved build of the two files still present after undo or publication."""
     tex = meta['tex']
     if not source.as_posix().endswith('/' + tex) or meta.get('pdf') != Path(tex).with_suffix('.pdf').as_posix():
@@ -196,7 +218,7 @@ def restore(root, source, meta, data):
         pdf = source.with_suffix('.pdf')
         if (not source.is_symlink() and not pdf.is_symlink() and source.is_file() and pdf.is_file()
                 and _linked(meta, file_sha(source), file_sha(pdf))):
-            _store_map(root, meta, data)
+            _store_map(source.as_posix()[:-len(tex) - 1] or '/', meta, data)
 
 
 def _lost(keys, meta, pdf_sha):
@@ -206,7 +228,7 @@ def _lost(keys, meta, pdf_sha):
     return [key for key in keys if key not in known]
 
 
-def newly_unresolved(base, root, source, pdf_bytes, keys):
+def newly_unresolved(base, source, pdf_bytes, keys):
     """_lost for the PDF now beside `source` (its bytes) and the keys a new build of that source leaves undefined."""
     if not keys:
         return []
@@ -215,7 +237,7 @@ def newly_unresolved(base, root, source, pdf_bytes, keys):
     except ValueError:
         return list(keys)
     with _lock(tex):
-        meta = _record(root, tex)[0]
+        meta = _record(base, tex)[0]
     return _lost(keys, meta, _sha(pdf_bytes))
 
 
@@ -251,11 +273,11 @@ def _query(data, requests):
         return
 
 
-def _place(data, line, count):
+def _place(data, line, count, main='document.tex'):
     """Where SyncTeX puts a line of the main source in the PDF: page, point and box (PDF points from the page's top
     left), from the line or the nearest one after it, then before it, that produced output."""
     nearby = [*range(line, min(count, line + NEARBY) + 1), *range(line - 1, max(0, line - NEARBY), -1)]
-    for block in _query(data, (['view', '-i', f'{candidate}:0:document.tex', '-o', '{pdf}'] for candidate in nearby)):
+    for block in _query(data, (['view', '-i', f'{candidate}:0:{main}', '-o', '{pdf}'] for candidate in nearby)):
         try:
             found = {key: float(block[key]) for key in ('x', 'y', 'h', 'v', 'W', 'H')}
             return {'page': int(block['Page']), **found}
@@ -264,18 +286,24 @@ def _place(data, line, count):
     return None
 
 
-def _inputs_current(source, digests):
-    """Whether the recorded inputs of a build of `source` are unchanged beside it (a file LaTeX read under the
-    scratch document's name is the one of the source's own name: revisions.job_files)."""
+def _beside(tex, name, main='document.tex'):
+    """The path of a file a build of `tex` read, `name` as the scratch document `main` names it. A file read under the
+    scratch document's name is the one of the source's own name (revisions.job_files)."""
+    job = Path(main).stem + '.'
+    if name.startswith(job) and Path(name).suffix in revisions.JOB_SUFFIXES:
+        name = Path(tex).stem + Path(name).suffix
+    return os.path.normpath(os.path.join(os.path.dirname(tex), name))
+
+
+def _inputs_current(base, source, digests, main='document.tex'):
+    """Whether the recorded inputs of a build of `source` are unchanged beside it."""
     if not isinstance(digests, dict):
         return False
-    folder = source.parent
     try:
+        tex = source.relative_to(Path(base).resolve()).as_posix()
         for name, digest in digests.items():
-            if name.startswith('document.') and Path(name).suffix in revisions.JOB_SUFFIXES:
-                name = source.stem + Path(name).suffix
-            path = root_file(folder, name)
-            if path.stat().st_size > revisions.ASSET_BYTES or _sha(path.read_bytes()) != digest:
+            place = _beside(tex, name, main)  # an absolute name is outside the folders the interface shows
+            if file_sha(Path(place) if os.path.isabs(place) else root_file(base, place)) != digest:
                 return False
     except (OSError, LookupError, ValueError):
         return False
@@ -284,36 +312,45 @@ def _inputs_current(source, digests):
 
 def _first_error(result):
     for error in result.get('errors') or []:
-        where = f" (line {error['line']})" if error.get('line') and error.get('file') == 'document.tex' else ''
+        where = f" (line {error['line']})" if error.get('line') and error.get('file') == result['main'] else ''
         return error['message'] + where
     return 'see the LaTeX log'
 
 
-def _build(root, tex, pdf_rel, source, pdf, text, meta, pdf_sha, *, copy_from=None):
+def _warnings(result):
+    """What a PDF that was written still lacks, in words: '' when nothing."""
+    keys = revisions.unresolved(result)
+    said = [f'Undefined citations or references: {", ".join(keys)}.'] if keys else []
+    return ' '.join([*said, *revisions.warning_texts(result)])
+
+
+OVERTAKEN = ('The source or one of its files changed during the compilation: the PDF shows the version before the change. '
+             'Compile again to update it.')
+
+
+def _build(base, tex, source, pdf, text, pdf_sha, *, copy_from=None):
     """Compile `text`, the saved bytes of `source` (with SyncTeX), and replace the PDF whose digest is `pdf_sha` with
-    the build, or create it (pdf_sha None). The PDF is kept when the build leaves citations or references undefined
-    that it resolves, or when the source, an input or the PDF changed meanwhile. Under the caller's lock of `tex`.
-    Returns (compile_latex's result, the build's SyncTeX data or None when the PDF was not written, a note)."""
+    the build, or create it (pdf_sha None). The PDF is kept when it changed meanwhile.
+    Under the caller's lock of `tex`. Returns (compile_latex's result, the build's SyncTeX data (empty when the
+    document turns it off) or None when the PDF was not written, a note)."""
     decoded, encoding = decode_text(text, source.name)
     original = copy_from or source
-    jobs = revisions.job_files(original)
+    name = revisions.job_name(original)
+    jobs = revisions.job_files(original, name)
+    content, codec = compiler_source(decoded, encoding)
     assets = revisions.assets(source.parent, exclude=(original, original.with_suffix('.pdf'))) + jobs
     with COMPILE_SLOTS:
-        result = compile_latex(unicode_source(decoded, encoding), assets=assets, timeout=COMPILE_SECONDS, synctex=True)
-    # A first PDF replaces nothing, so no reference it resolved can be lost.
-    lost = _lost(revisions.unresolved(result), meta, pdf_sha) if result.get('ok') and pdf_sha is not None else []
-    if lost:
-        return result, None, ('The existing PDF was kept: compiled here, the source leaves these citations or '
-                              f'references undefined: {", ".join(lost[:5])}{", ..." if len(lost) > 5 else ""}.')
-    if not (result.get('ok') and result.get('synctex')):
+        result = compile_latex(content, assets=assets, timeout=COMPILE_SECONDS, synctex=True, folder=original.parent,
+                               base=base, name=name, codec=codec)
+    if not result.get('ok'):
         return result, None, ''
     try:
-        if text != original.read_bytes() or not _inputs_current(original, result['input_digests']):
-            raise FileExistsError('The source or one of its inputs changed during compilation.')
+        # The build is still the PDF of the version it read: keep it, say so, and the next compile brings it up to date.
+        overtaken = text != original.read_bytes() or not _inputs_current(base, original, result['input_digests'], result['main'])
         if copy_from:
             # Keep job-name inputs such as a .bbl with the copy. Never leave a half-published pair.
-            files = [(source.with_suffix(Path(name).suffix), data) for name, data in jobs
-                     if name in result['input_digests']]
+            files = [(source.with_suffix(Path(job).suffix), data) for job, data in jobs
+                     if job in result['input_digests']]
             published = {}
             try:
                 for path, data in [*files, (source, text), (pdf, result['pdf'])]:
@@ -325,9 +362,15 @@ def _build(root, tex, pdf_rel, source, pdf, text, meta, pdf_sha, *, copy_from=No
         else:
             revisions.replace_file(pdf, result['pdf'], pdf_sha)
     except FileExistsError:
-        return result, None, 'The source, its inputs, or the PDF changed during compilation. No PDF was replaced.'
-    _store_map(root, *build_record(tex, _sha(text), _sha(result['pdf']), result))
-    return result, result['synctex'], ''
+        return result, None, 'The PDF changed during the compilation, so this build was not saved. Compile again.'
+    meta, data = build_record(tex, _sha(text), _sha(result['pdf']), result)
+    with _guard:  # an editor save during the compile left its digest on the record this one replaces
+        try:
+            meta['saved_sha'] = file_sha(source)
+        except OSError:
+            pass  # the PDF is written: without the digest the next compile asks before replacing it
+        _write_map(base, meta, data)
+    return result, data, ' '.join(filter(None, (OVERTAKEN if overtaken else '', meta['missing'])))
 
 
 def target_pdf(base, relative):
@@ -343,12 +386,18 @@ def target_pdf(base, relative):
     return folder + path.stem + '.pdf'
 
 
-def _located(errors, tex):
-    """compile_latex's errors with their files named from the interface root: the scratch document.tex is `tex`,
-    another file (an \\input) is in the source's folder."""
-    folder = tex.strip('/').rsplit('/', 1)[0] + '/' if '/' in tex.strip('/') else ''
-    return [{**error, 'file': None if not error.get('file') else tex if error['file'] == 'document.tex'
-             else folder + error['file'].removeprefix('./')} for error in errors]
+def _located(result, tex):
+    """compile_latex's errors with their files named from the interface root: the scratch document is `tex`, another
+    file (an \\input) is in the source's folder."""
+    tex, main = tex.strip('/'), result.get('main', 'document.tex')
+    return [{**error, 'file': None if not error.get('file') else tex if error['file'] == main
+             else _beside(tex, _scratch_name(error['file']), main)} for error in result.get('errors') or []]
+
+
+def _scratch_name(path):
+    """A file a build read, named from the folder it compiled."""
+    found = _SCRATCH.search(path)
+    return found.group(1) if found else path
 
 
 def _check_confirmation(rebuild, confirmed_sha, pdf_sha):
@@ -357,9 +406,10 @@ def _check_confirmation(rebuild, confirmed_sha, pdf_sha):
         raise FileExistsError('The PDF changed or its version could not be verified. Check it again before replacing it.')
 
 
-def compile_source(base, root, tex, rebuild=False, confirmed_sha=None, *, copy=False):
+def compile_source(base, tex, rebuild=False, confirmed_sha=None, *, copy=False):
     """Build the saved source beside it, or create a numbered source/PDF pair on a successful copy.
     Replacing an unverified PDF requires confirmation of its digest. Skip a current build."""
+    tex = _canonical(tex)
     pdf_rel = target_pdf(base, tex)
     if pdf_rel is None:
         raise ValueError('Only a LaTeX source that starts a document (\\documentclass) can be compiled here')
@@ -377,7 +427,7 @@ def compile_source(base, root, tex, rebuild=False, confirmed_sha=None, *, copy=F
     answer = {'pdf': pdf_rel, 'ok': False, 'compiled': False, 'errors': [], 'note': '', 'needs_rebuild': False}
     with _lock(tex):
         text = original.read_bytes()
-        meta = _record(root, tex)[0]
+        meta = _record(base, tex)[0]
         try:
             existing = root_file(base, pdf_rel)
         except LookupError:
@@ -389,13 +439,15 @@ def compile_source(base, root, tex, rebuild=False, confirmed_sha=None, *, copy=F
                 raise ValueError('The PDF beside this source exceeds the viewer file size limit.')
             pdf_sha = file_sha(existing)
         _check_confirmation(rebuild, confirmed_sha, pdf_sha)
-        owned = _linked(meta, _sha(text), pdf_sha)
+        owned = bool(meta) and meta.get('pdf_sha') == pdf_sha  # ours, even when the source was edited elsewhere since
         if pdf_sha is not None and not owned and not rebuild:
             return {**answer, 'needs_rebuild': True, 'pdf_sha': pdf_sha,
                     'note': f'{pdf.name} may belong to another document. Confirm to replace it with a new build.'}
-        if owned and meta.get('tex_sha') == _sha(text) and _inputs_current(source, meta.get('inputs')):
+        # A PDF that lacks something is built again: what it lacked may be there now.
+        if owned and not meta.get('missing') and meta.get('tex_sha') == _sha(text) and _inputs_current(base, source, meta.get('inputs'),
+                                                                                 meta.get('main', 'document.tex')):
             return {**answer, 'ok': True, 'note': 'The PDF is already up to date.'}
-        result, built, note = _build(root, tex, pdf_rel, source, pdf, text, meta, pdf_sha,
+        result, built, note = _build(base, tex, source, pdf, text, pdf_sha,
                                      copy_from=original if copy else None)
     if not result.get('available'):
         note = texlive.unavailable_message(compile_request=True)
@@ -403,12 +455,13 @@ def compile_source(base, root, tex, rebuild=False, confirmed_sha=None, *, copy=F
         note = 'The existing PDF was left unchanged.'
     return {**answer, 'ok': built is not None, 'compiled': built is not None, 'note': note,
             **({'tex': tex} if copy and built is not None else {}),
-            'errors': [] if result.get('ok') else _located(result.get('errors') or [], requested)}
+            'errors': [] if result.get('ok') else _located(result, requested)}
 
 
-def forward(base, root, tex, line, unsaved=False, rebuild=False, confirmed_sha=None):
+def forward(base, tex, line, unsaved=False, rebuild=False, confirmed_sha=None):
     """Only ok=True permits switching. Compile a stale linked source first, unless the editor holds a draft.
     A pre-existing file of unknown origin is left alone unless the user confirmed its exact digest."""
+    tex = _canonical(tex)
     pdf_rel = sibling(base, tex)
     if pdf_rel is None or not pdf_rel.lower().endswith('.pdf'):  # only from the source side of a pair
         raise ValueError('This file has no PDF of the same name beside it')
@@ -420,11 +473,11 @@ def forward(base, root, tex, line, unsaved=False, rebuild=False, confirmed_sha=N
     compiled, note = False, ''
     with _lock(tex):
         text = source.read_bytes()
-        meta, data = _record(root, tex)
+        meta, data = _record(base, tex)
         pdf_sha = file_sha(pdf)
         _check_confirmation(rebuild, confirmed_sha, pdf_sha)
-        owned = _linked(meta, _sha(text), pdf_sha)
-        known = (owned and meta.get('tex_sha') == _sha(text) and _inputs_current(source, meta.get('inputs')))
+        owned = bool(meta) and meta.get('pdf_sha') == pdf_sha  # ours, even when the source was edited elsewhere since
+        known = (owned and meta.get('tex_sha') == _sha(text) and _inputs_current(base, source, meta.get('inputs'), meta.get('main', 'document.tex')))
         needs_rebuild = not owned and not unsaved
         if not owned and (unsaved or not rebuild):
             note = 'The existing PDF may belong to another document. Open it separately or compile a copy.'
@@ -432,28 +485,34 @@ def forward(base, root, tex, line, unsaved=False, rebuild=False, confirmed_sha=N
             note = ('The PDF shows the saved version. The position in your unsaved draft is approximate.' if known
                     else 'The PDF is out of date. Save your changes and compile to see them.')
         elif not known:
-            result, built, note = _build(root, tex, pdf_rel, source, pdf, text, meta, pdf_sha)
+            result, built, note = _build(base, tex, source, pdf, text, pdf_sha)
             if built is not None:
-                data, known, compiled, needs_rebuild = built, True, True, False
+                meta, data = _record(base, tex)
+                known, compiled, needs_rebuild = True, True, False
+                note = OVERTAKEN if note.startswith(OVERTAKEN) else ''  # what the PDF lacks is said below
                 pdf_sha = _sha(result['pdf'])
             elif not result.get('available'):
                 note = texlive.unavailable_message() + ' The existing PDF was left unchanged.'
             elif not note:
                 note = f'The PDF could not be recompiled ({_first_error(result)}). The existing PDF was left unchanged.'
     count = decode_text(text, source.name)[0].count('\n') + 1
-    place = _place(data, min(line, count), count) if known and not unsaved else None
+    place = _place(data, min(line, count), count, meta.get('main', 'document.tex')) if known and not unsaved else None
     if known and place is None and not note:
-        note = 'This line has no place in the PDF (it is in the preamble or produces no output).'
+        note = ('This line has no place in the PDF (it is in the preamble or produces no output).' if data else
+                'This document turns SyncTeX off (\\synctex=0): the position is approximate.')
+    if known and meta.get('missing'):
+        note = ' '.join(filter(None, (meta['missing'], note)))
     return {'pdf': pdf_rel, 'ok': known, 'compiled': compiled, 'note': note, 'needs_rebuild': needs_rebuild,
             **({'pdf_sha': pdf_sha} if known or needs_rebuild else {}),
             **(place or {'fraction': (min(line, count) - 1) / max(1, count - 1)})}
 
 
-def inverse(base, root, pdf_rel, page, x, y, fraction):
+def inverse(base, pdf_rel, page, x, y, fraction):
     """The source of a PDF and the line at a point of a page (PDF points from the page's top left): from the kept
     SyncTeX data when it describes this PDF (in an \\input file of the source's folder, that file), otherwise the line
     at `fraction` of the source. Returns {'tex', 'line', 'approximate'}."""
-    tex = pair_of(base, root, pdf_rel)
+    pdf_rel = _canonical(pdf_rel)
+    tex = pair_of(base, pdf_rel)
     if tex is None or not tex.lower().endswith('.tex'):  # only from the PDF side of a pair
         raise ValueError('This PDF has no verified source. Open the source file separately.')
     _check_point(page, x, y, fraction)
@@ -461,24 +520,26 @@ def inverse(base, root, pdf_rel, page, x, y, fraction):
     if source.stat().st_size > VIEW_TEXT_BYTES or pdf.stat().st_size > VIEW_RAW_BYTES:
         raise ValueError('This source or PDF exceeds the viewer file size limit.')
     with _lock(tex):
-        meta, data = _record(root, tex)
-    text = source.read_bytes()
+        meta, data = _record(base, tex)
+    text, generated = source.read_bytes(), None
     if not _linked(meta, _sha(text), file_sha(pdf)):
         raise ValueError('This PDF has no verified source. Open the source file separately.')
-    if meta.get('tex_sha') == _sha(text) and _inputs_current(source, meta.get('inputs')):
+    if meta.get('tex_sha') == _sha(text) and _inputs_current(base, source, meta.get('inputs'), meta.get('main', 'document.tex')):
         found = _source_at(data, page, x, y)
-        if found and found[0] == 'document.tex':
+        if found and found[0] == meta.get('main', 'document.tex'):
             return {'tex': tex, 'line': found[1], 'approximate': False}
         if found:
-            # An \input file of the source's folder: open it there.
-            folder = tex.rsplit('/', 1)[0] + '/' if '/' in tex else ''
+            # A file the source reads: open it there. One LaTeX wrote itself (a table of contents) exists nowhere else.
+            place = _beside(tex, found[0], meta.get('main', 'document.tex'))
             try:
-                root_file(base, folder + found[0])
-                return {'tex': folder + found[0], 'line': found[1], 'approximate': False}
+                root_file(base, place)
+                if store.view_kind(place, base=base) != 'unsupported':
+                    return {'tex': place, 'line': found[1], 'approximate': False}
             except (ValueError, LookupError, OSError):
-                pass
+                generated = Path(found[0]).name
     count = decode_text(text, source.name)[0].count('\n') + 1
-    return {'tex': tex, 'line': _estimate(fraction, count), 'approximate': True}
+    return {'tex': tex, 'line': _estimate(fraction, count), 'approximate': True,
+            **({'generated': Path(generated).suffix} if generated else {})}
 
 
 def _check_point(page, x, y, fraction):

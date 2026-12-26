@@ -22,6 +22,7 @@ import errno
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -35,8 +36,8 @@ from pathlib import Path
 
 from . import texcheck, texfiles, tools
 from .ledger import _ID, _atomic_write, _directory, _read, _regular
-from .tools import (FALLBACK, SKIP, TEXT, _WRITE_LOCK, _declared_encoding, decode_text, is_source_archive, schema,
-                    source_suffix, unicode_source)
+from .tools import (FALLBACK, SKIP, TEXT, _WRITE_LOCK, _declared_encoding, compiler_source, decode_text, is_source_archive,
+                    schema, source_suffix)
 
 MAX_BYTES = 20 * 1024 * 1024  # the largest file revised, as an upload
 PDF_BYTES = 20_000_000
@@ -45,12 +46,13 @@ CHECKS = 8  # check_document calls in one run
 LOOKS = 3  # look_document calls in one run
 LOOK_IMAGES = 2  # the images of one look: the page, and the picture alone when the line is in one
 COMPILE_SECONDS = 60
-# What a LaTeX document may read beside it: inputs, packages, bibliographies, figures.
+# What a LaTeX document usually reads beside it, copied first: inputs, packages, bibliographies, figures.
 ASSET_SUFFIXES = frozenset({'.tex', '.sty', '.cls', '.bib', '.bst', '.bbx', '.cbx', '.def', '.clo', '.cfg',
                             '.png', '.jpg', '.jpeg', '.pdf', '.eps'})
+# How much is copied into a build. LaTeX reads the rest in place (texfiles.expose): nothing is out of its reach.
 ASSET_FILES, ASSET_BYTES, ASSET_DEPTH = 300, 50 * 1024 * 1024, 3
 # What LaTeX reads under the document's own name: a bibliography, index or glossary typeset by an earlier run.
-JOB_SUFFIXES = ('.bbl', '.ind', '.gls')
+JOB_SUFFIXES = ('.bbl', '.ind', '.gls', '.bib')
 DIFF_ROWS = 20000
 EXPANDABLE_CHARS = 1_500_000  # unchanged lines sent with a diff, so that the viewer can unfold them
 CONTEXT = 3
@@ -416,8 +418,8 @@ class Draft:
 def assets(folder, exclude=()):
     """The files a LaTeX document in `folder` may read (inputs, packages, bibliographies, figures), as (relative
     path, bytes) pairs for writeup.compile_latex: up to ASSET_FILES files and ASSET_BYTES in all, ASSET_DEPTH folders
-    deep, hidden files, symbolic links and `exclude` left out."""
-    base, found, total = Path(folder), [], 0
+    deep, hidden files, symbolic links and `exclude` left out. The usual kinds (ASSET_SUFFIXES) come first."""
+    base, paths, found, total = Path(folder), [], [], 0
     excluded = {Path(p) for p in exclude}
     for current, dirs, files in os.walk(base, followlinks=False):
         here = Path(current)
@@ -426,27 +428,37 @@ def assets(folder, exclude=()):
                          and not (here / d).is_symlink())
         for name in sorted(files):
             path = here / name
-            if (name.startswith('.') or path in excluded or path.suffix.lower() not in ASSET_SUFFIXES
-                    or path.is_symlink() or not path.is_file()):
+            if (name.startswith('.') or path in excluded or path.is_symlink() or not path.is_file()):
                 continue
+            paths.append(path)
+    for path in sorted(paths, key=lambda path: (path.suffix.lower() not in texfiles.SOURCES, path.suffix.lower() not in ASSET_SUFFIXES)):
+        if len(found) >= ASSET_FILES:
+            break
+        try:
             size = path.stat().st_size
-            if len(found) >= ASSET_FILES:
-                return found
-            if total + size > ASSET_BYTES:
-                continue
-            found.append((path.relative_to(base).as_posix(), path.read_bytes()))
-            total += size
+            if total + size <= ASSET_BYTES:
+                found.append((path.relative_to(base).as_posix(), path.read_bytes()))
+                total += size
+        except OSError:
+            continue  # LaTeX says so if the document needs it
     return found
 
 
-def job_files(path):
+def job_name(path):
+    """A name for the scratch document that no file beside the source has: \\input{document} reads that file."""
+    taken = {name.split('.')[0].lower() for name in os.listdir(Path(path).parent)}
+    return next(name for name in itertools.chain(('document',), (f'document-{n}' for n in itertools.count(1)))
+                if name not in taken)
+
+
+def job_files(path, name='document'):
     """The files beside a LaTeX source that LaTeX reads under the document's own name (JOB_SUFFIXES), as assets
-    named after the scratch compile's document.tex: a folder that holds paper.bbl and no .bib keeps its citations."""
+    named after the scratch document (`name`): a folder that holds paper.bbl and no .bib keeps its citations."""
     found = []
     for suffix in JOB_SUFFIXES:
         beside = Path(path).with_suffix(suffix)
         if beside.is_file() and not beside.is_symlink() and beside.stat().st_size <= MAX_BYTES:
-            found.append(('document' + suffix, beside.read_bytes()))
+            found.append((name + suffix, beside.read_bytes()))
     return found
 
 
@@ -485,7 +497,7 @@ def _synctex_rows(synctex):
                 yield from piece.decode('utf-8', errors='replace').splitlines()
 
 
-def page_of(synctex, line):
+def page_of(synctex, line, main='document.tex'):
     """The page (from 1) of a compiled document that holds a line of its main source, from its SyncTeX data: the last
     page with output from that line, or from the first line after it that produced any. Beamer records a whole frame
     at its \\end{frame}; of a frame shown in steps, the last page is the one with every step. None when no line from
@@ -493,7 +505,7 @@ def page_of(synctex, line):
     record, best, page, found = None, None, 0, None
     try:
         for row in _synctex_rows(synctex):
-            if record is None and row.startswith('Input:') and row.endswith('/document.tex'):
+            if record is None and row.startswith('Input:') and row.endswith('/' + main):
                 tag = row.split(':', 2)[1]
                 record = re.compile(r'[\[(vhxkg$]' + re.escape(tag) + r',(\d+)[,:]')
             elif row[:1] == '{' and row[1:].isdigit():
@@ -612,7 +624,7 @@ def frames(text):
         at = stop
 
 
-def shipped(synctex):
+def shipped(synctex, main='document.tex'):
     """[(page, file, line)]: for each page of a compiled document, the source line LaTeX was reading when it
     shipped the page, from the SyncTeX data; `file` is None for the main source, the name of an \\input file
     otherwise. Beamer ships the pages of a frame at the frame's end."""
@@ -621,7 +633,7 @@ def shipped(synctex):
         for row in _synctex_rows(synctex):
             if row.startswith('Input:'):
                 tag, _, path = row[6:].partition(':')
-                files[tag] = None if path.endswith('/document.tex') else path.rsplit('/', 1)[-1]
+                files[tag] = None if path.endswith('/' + main) else path.rsplit('/', 1)[-1]
             elif row[:1] == '{' and row[1:].isdigit():
                 page = int(row[1:])
             elif page is not None and row[:1] == '[':
@@ -634,7 +646,7 @@ def shipped(synctex):
     return pages
 
 
-def slides(text, synctex=None):
+def slides(text, synctex=None, main='document.tex'):
     """A Beamer source as its reader sees it: one row a frame, {'frame': its number in the source (from 1), 'pages':
     its pages in the compiled PDF, 'first', 'last': its lines, 'title'}. `pages` is None without SyncTeX data (the
     file was not compiled), and a frame shown in steps (\\pause, overlays, allowframebreaks) has several. A page
@@ -647,7 +659,7 @@ def slides(text, synctex=None):
     rows = [{'frame': number, 'pages': [] if synctex else None, 'first': first, 'last': last, 'title': title}
             for number, (first, last, title) in enumerate(found, 1)]
     extra = []
-    for page, file, line in shipped(synctex) if synctex else ():
+    for page, file, line in shipped(synctex, main) if synctex else ():
         row = None if file else next((row for row in rows if row['first'] <= line <= row['last']), None)
         if row is None:
             same = extra and extra[-1]['pages'][-1] == page - 1 and (extra[-1].get('file'), extra[-1]['first']) == (file, None if file else line)
@@ -786,7 +798,7 @@ def _compile_errors(result):
     lines = []
     for error in result['errors'][:6]:
         where = error.get('file')
-        place = ('' if not error.get('line') else f"line {error['line']}: " if where == 'document.tex'
+        place = ('' if not error.get('line') else f"line {error['line']}: " if where == result.get('main', 'document.tex')
                  else f"{where}, line {error['line']}: " if where else '')
         lines.append(place + error['message'])
     return '\n'.join(lines) or 'LaTeX produced no PDF'
@@ -796,15 +808,22 @@ def _invalid_constant(token):
     raise ValueError(f'{token} is not a JSON number')
 
 
+def warning_texts(result):
+    """What went wrong beside LaTeX (the bibliography) in a build that has its PDF."""
+    return [error['message'].rstrip('.') + (f" ({error['file']}, line {error['line']})" if error['file'] else '') + '.'
+            for error in result['warnings']]
+
+
 class Checker:
     """The check of a file's format, run on a version of its text: a LaTeX document is compiled with the files
     beside it, Python is compiled without execution and JSON is parsed. Its last successful TeX compile keeps the PDF and
     the citations and references that PDF leaves undefined."""
 
-    def __init__(self, path, fmt, encoding=None, cancel=None, image_refs=()):
+    def __init__(self, path, fmt, encoding=None, cancel=None, image_refs=(), base=None):
         from . import images
         self.path, self.fmt, self.encoding, self.cancel = Path(path), fmt, encoding, cancel
-        self.pdf, self.synctex_result, self.unresolved = None, None, []
+        self.pdf, self.synctex_result, self.unresolved, self.warnings = None, None, [], []
+        self.base = base  # the interface root, up to which the document may read ../ files
         self._assets, self._built = None, None
         self._original_layout, self._views = None, {}
         self.slots = images.MAX_IMAGES - len(image_refs)
@@ -863,22 +882,29 @@ class Checker:
             return None, 'This format has no check.'
         if '\\documentclass' not in text:
             return None, 'This file is part of a larger document (it has no \\documentclass): it is not compiled alone.'
-        from .writeup import compile_latex
         if self._assets is None:
+            self._name = job_name(self.path) if self.path.is_absolute() else 'document'
             self._assets = (assets(self.path.parent, exclude=(self.path, self.path.with_suffix('.pdf')))
-                            + job_files(self.path))
-        result = compile_latex(unicode_source(text, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
-                               cancel=self.cancel, synctex=True)
-        self.synctex_result = result if result.get('synctex') else None
+                            + job_files(self.path, self._name))
+        result = self._compile(text, synctex=True)
+        self.synctex_result = result if result['ok'] else None
         self._built = (text, result)
         if not result['available']:
             return None, 'LaTeX (latexmk) is not installed here: the file cannot be compiled.'
         if result['ok']:
             self.pdf = result['pdf'] if result['pdf'] and len(result['pdf']) <= PDF_BYTES else None
-            self.unresolved = unresolved(result)
+            self.unresolved, self.warnings = unresolved(result), warning_texts(result)
             return True, ''
         self.pdf = None
         return False, _compile_errors(result)
+
+    def _compile(self, text, **options):
+        """Compile a version of the document where its file is. A new document has no folder yet, only a name."""
+        from .writeup import compile_latex
+        source, codec = compiler_source(text, self.encoding)
+        return compile_latex(source, assets=self._assets, timeout=COMPILE_SECONDS, cancel=self.cancel, codec=codec,
+                             folder=self.path.parent if self.path.is_absolute() else None, base=self.base,
+                             name=self._name, **options)
 
     def check_slides(self, text, *, original=False):
         """A successful compile can introduce a layout defect. Only those introduced by this revision fail it."""
@@ -956,7 +982,7 @@ class Checker:
         if self.fmt != 'tex':
             return None
         built = self._built[1] if self._built and self._built[0] == text and self._built[1].get('ok') else {}
-        return slides(text, built.get('synctex'))
+        return slides(text, built.get('synctex'), built.get('main', 'document.tex'))
 
     def can_look(self, text):
         """Whether a page of this LaTeX document can be rendered here (the model must still be one that reads images)."""
@@ -984,7 +1010,7 @@ class Checker:
             raise ValueError('LaTeX (latexmk) is not installed here: the file cannot be compiled.')
         if not result['ok']:
             raise ValueError('Your working copy does not compile, so there is no page to show:\n' + _compile_errors(result))
-        page = page_of(result.get('synctex') or b'', line)
+        page = page_of(result.get('synctex') or b'', line, result['main'])
         image = pdf_figures.page_image(result['pdf'], page) if page else None
         if image is None or len(image) > images.MAX_IMAGE_BYTES:
             raise ValueError(f'No page could be shown for line {line}: it prints nothing, or its page could not be rendered.')
@@ -999,8 +1025,7 @@ class Checker:
             raise ValueError('No room for another rendered page in the current image allowance.')
         if picture and self.slots:
             first, last, hidden = picture
-            other = compile_latex(unicode_source(hidden, self.encoding), assets=self._assets, timeout=COMPILE_SECONDS,
-                                  cancel=self.cancel)
+            other = self._compile(hidden)
             box = (pdf_figures.changed_box(result['pdf'], other['pdf'], page)
                    if other['ok'] and other.get('page_count') == pages else None)
             close = pdf_figures.page_image(result['pdf'], page, box=(box[0] - 6, box[1] - 6, box[2] + 6, box[3] + 6)) if box else None
@@ -1457,7 +1482,7 @@ def restore_build(root, chat_id, record, path, side):
                 or meta.get('pdf_sha') != record.get(side + '_pdf_sha')
                 or record.get(side + '_sha') not in (meta.get('tex_sha'), meta.get('saved_sha'))):
             return
-        texsync.restore(root, path, meta, texfiles.PinnedFile(folder / (side + '.synctex.gz')))
+        texsync.restore(path, meta, texfiles.PinnedFile(folder / (side + '.synctex.gz')))
     except (OSError, ValueError):
         pass  # The files are durable. A missing or unreadable map does not authorize replacement.
 

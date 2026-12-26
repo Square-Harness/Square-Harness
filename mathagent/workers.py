@@ -1929,7 +1929,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                          f'{ENCODING_NAMES.get(encoding, encoding)}), so it cannot be changed here without damaging '
                          'them. Open it in an editor, save it as UTF-8, then ask again.')
     working = text.replace('\r\n', '\n')  # the worker edits \n lines; the saved file gets its own line breaks back
-    checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel, image_refs=agent.image_refs)
+    checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel, image_refs=agent.image_refs,
+                                base=host.base if fmt == 'tex' else None)
     before_build = after_build = None
     pdf_path, before_pdf, before_pdf_sha = path.with_suffix('.pdf'), None, None
     keep_pdf = ''
@@ -1941,8 +1942,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             before_pdf = pdf_path.read_bytes()
             before_pdf_sha = revisions.sha256(before_pdf)
             tex = path.relative_to(host.base).as_posix()
-            before_build = texsync.verified_build(root, tex, before_sha, before_pdf_sha)
-            if not before_build and not texsync.built_here(root, tex, before_pdf_sha):
+            before_build = texsync.verified_build(host.base, tex, before_sha, before_pdf_sha)
+            if not before_build and not texsync.built_here(host.base, tex, before_pdf_sha):
                 before_pdf = None
                 keep_pdf = (f'{pdf_path.name} may belong to another document. It was left unchanged. '
                             'Use Compile in the source editor to make a copy or confirm replacement.')
@@ -2081,12 +2082,14 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     if tools.generic_source_name(path):
         tools.generic_source_text(after)
     pdf = checker.pdf if fmt == 'tex' and ok is True else None
+    if pdf is not None:
+        warnings.extend(checker.warnings)
     if keep_pdf:
         pdf = None
         warnings.append(keep_pdf)
     if pdf is not None and before_pdf is not None:
         from .gui import texsync
-        lost = texsync.newly_unresolved(host.base, root, path, before_pdf, checker.unresolved)
+        lost = texsync.newly_unresolved(host.base, path, before_pdf, checker.unresolved)
         if lost:
             # The PDF beside the source may hold what this build could not resolve (its bibliography, say).
             pdf = None
@@ -2185,7 +2188,7 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
                 if pdf is None or revisions.sha256(pdf) != wanted:
                     raise ValueError('The compiled PDF was not kept before the interruption.')
                 # An interrupted save can predate the association check. Recheck even on resume or merge.
-                if record.get('before_pdf_sha') and not texsync.built_here(root, tex, record['before_pdf_sha']):
+                if record.get('before_pdf_sha') and not texsync.built_here(host.base, tex, record['before_pdf_sha']):
                     raise ValueError('The existing PDF may belong to another document.')
                 revisions.replace_file(pdf_path, pdf, record['before_pdf_sha'])
             revisions.restore_build(root, host.chat_id, record, path, side)
@@ -2193,7 +2196,7 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
             pdf_name = None
             warnings.append(f'{pdf_path.name} was left as it is: {exc}')
     if not pdf_name and record.get('format') == 'tex':
-        texsync.source_saved(root, tex, previous, record[side + '_sha'])
+        texsync.source_saved(host.base, tex, previous, record[side + '_sha'])
     return revisions.update(root, host.chat_id, record['id'], kind='revise', published=True, published_at=_now(),
                             pdf=pdf_name, warnings=warnings, published_side=side)
 
@@ -2240,7 +2243,8 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
         notes = [f'{name} was edited while it was being revised: those edits were merged into the revision line by '
                  'line. Check the file where they meet it: a sentence or a formula may read wrongly.']
         merged_pdf = None
-        checker = checker or revisions.Checker(path, record.get('format', ''), encoding, cancel=host.cancel)
+        checker = checker or revisions.Checker(path, record.get('format', ''), encoding, cancel=host.cancel,
+                                                base=host.base if record.get('format') == 'tex' else None)
         if checker.applies(text):
             ok, message = checker(text)
             if record['format'] in revisions.PARSED_FORMATS and ok is not True:
