@@ -5070,7 +5070,9 @@ class Orchestrator:
             waits = answer.get('keeps') and quotes_user(answer['condition'], self._user_material())
             if waits is False:
                 row['inputs'] = [e for e in row['inputs'] if e not in failed]
-                row['released'] = [*row.get('released', ()), *failures]
+                # Keep the plan identity for the delivery notice. Different tasks can have the same wording.
+                row.setdefault('released', []).extend({'task': edge['task'], 'request': request}
+                                                      for edge, request in zip(failed, failures))
                 if row.get('proof_source') in ('new', 'saved') and not verdict_edges(row['inputs']):
                     row['proof_source'] = 'supplied'
         if waits:
@@ -6003,7 +6005,7 @@ class Orchestrator:
     def _replacements(self, item):
         """Say what this file relies on when it differs from the plan. Users see requests, not the names inside a plan."""
         from .proof_routing import PROOF_INPUTS
-        children = self._task_results(self.state.get('proof_routing') or {})[1]
+        tasks, children, _ = self._task_results(self.state.get('proof_routing') or {})
         planned = {(children.get(e['task']) or {}).get('run', e['task']) for e in item.get('inputs') or ()
                    if e.get('task') and e.get('if_partial') in PROOF_INPUTS}
         proofs = [c for c in self.state['children'] if c['action']['mode'] == 'prove' and c.get('run')]
@@ -6017,7 +6019,35 @@ class Orchestrator:
         return [f"{item['file']} {'has another condition' if item.get('inputs') else 'no longer waits for a verdict'}, "
                 f"because you wrote: {words}"] * bool(words) + [
             f"{item['file']} relies on {why}. Its claim: {claim}" for claim in others] + [
-            f"{item['file']} was planned after work that did not succeed: {work}" for work in item.get('released') or () if work != EARLIER_STEP]
+            note for release in item.get('released') or ()
+            if (note := self._release_notice(item['file'], release, tasks, children))]
+
+    def _release_notice(self, name, release, tasks, children):
+        """Only describe a separate review. Matching inputs do not prove that two assignments asked the same
+        question, and this notice cannot release a file. Earlier saves kept only the request."""
+        from .router import evidence_ready
+        if isinstance(release, str):
+            release = {'request': release}
+        request, key = release.get('request'), release.get('task')
+        if not request or request == EARLIER_STEP:
+            return ''
+        failure = f'{name} was planned after work that did not succeed: {request}'
+        if not key or key in children:
+            return failure  # An attempted task keeps its own failure.
+        task = next((t for t in tasks if t.get('id') == key and t.get('request') == request), {})
+        path = _written(children.get(task.get('manuscript')) or {})
+        if not path or task.get('mode') not in REVIEWERS:
+            return failure
+        writer = next((c for c in reversed(self.state['children']) if _written(c) == name), {})
+        inputs = dict(writer.get('source_key') or ())
+        if not all(inputs.get(f) for f in (path, *(task.get('files') or ()))):
+            return failure
+        for child in self.state['children']:
+            if (child['status'] == 'complete' and child['action']['mode'] == task['mode']
+                    and evidence_ready(task['mode'], child.get('result')) and dict(child.get('source_key') or ()) == inputs):
+                return (f'The original review step for {name} was blocked. A separate review finished '
+                        f'on the same version of {path} given to the writer of {name}.')
+        return failure
 
     def _parent_delivery(self):
         """Only the Assistant can account for its own file tools, even after a worker succeeded.

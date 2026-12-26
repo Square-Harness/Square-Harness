@@ -1084,6 +1084,8 @@ def _write_run(root, chat_id, run_id, part, value, *, only_existing=False):
     with _run_lock(path):
         if only_existing and not _kept(path):
             return False
+        if part == 'end' and _kept(path):
+            return False  # Even before the chat recorded it, the first outcome is final.
         _atomic_write(path, data)
     return True
 
@@ -1408,6 +1410,7 @@ def _release_ended(root, chat):
     shows. A finish or failure still needs its files until its chain records the result (_needs_files)."""
     records = chat.get('runs') if isinstance(chat.get('runs'), dict) else {}
     working = {rid for rid, part, _ in _run_files(root, chat['id']) if part == 'work'}
+    stopped = []
     for rid, record in records.items():
         if not isinstance(record, dict) or record.get('state') not in runs.FINAL:
             continue
@@ -1420,10 +1423,14 @@ def _release_ended(root, chat):
                     _stopped_child(chat, record, _read_run(root, chat['id'], rid, 'work') or {})
                 except (OSError, ValueError):
                     pass  # A stop must not fail on the unreadable progress of the work it ends.
-            # Once the chain is archived its cards already hold the same fields.
-            origin = record.get('origin') or {}
-            if 'agent_view' in record and not chain_state(chat, origin.get('chain') or origin.get('turn') or record.get('for')):
-                del record['agent_view']
+            if 'agent_view' in record:
+                stopped.append(record)
+    # A stop can close an older chain in this very write. Its card needs the worker's view before we release it.
+    _archive_closed(chat)
+    for record in stopped:
+        origin = record.get('origin') or {}
+        if not chain_state(chat, origin.get('chain') or origin.get('turn') or record.get('for')):
+            del record['agent_view']
 
 
 def without_notes(snapshot):
@@ -3499,6 +3506,8 @@ def settle_runs(root, chat_id, *, live=None, expected_version=None):
     _ensure_runs(root, chat, live)
     if chat.get('state_version') != before:
         _save_chat(root, chat)
+    else:
+        _sweep_runs(root, chat)  # A late duplicate may have arrived after its first result was consumed.
     return chat
 
 
@@ -3543,7 +3552,16 @@ def adopt_run_work(root, chat_id, run_id, checkpoint, frozen):
 
 def save_run_work(root, chat_id, run_id, child):
     """A worker's progress, in its run's own file. False once the run has ended and its file is gone."""
-    return _write_run(root, chat_id, run_id, 'work', child, only_existing=True)
+    if _write_run(root, chat_id, run_id, 'work', child, only_existing=True):
+        return True
+    # A late save can race with removal. Only consult the conversation in this exceptional path, after the file lock.
+    try:
+        record = (load_chat(root, chat_id).get('runs') or {}).get(run_id)
+    except NotFound:
+        record = None
+    if record and record.get('state') in runs.FINAL:
+        return False
+    raise ValueError(f'the saved progress of {run_id} is unavailable')
 
 
 def run_for_child(root, chat_id, child_id):
@@ -4459,6 +4477,11 @@ def child_view(chat, child, work=None):
     checkpoint = ((record or {}).get('checkpoint') or (record or {}).get('agent_view')
                   or (work(record) if work is not None and (record or {}).get('state') in (*runs.ACTIVE, 'paused') else None))
     if not isinstance(checkpoint, dict):
+        # Even without a readable checkpoint, keep the child on its own card.
+        if record and record.get('id') and child.get('card_index') is None:
+            index, _ = _run_card(chat, record['id'])
+            if index is not None:
+                return {**child, 'card_index': index}
         return child
     # The stub's transaction state wins; the worker's own fields (job id, card index, progress…) are newer in the
     # checkpoint.
@@ -4508,10 +4531,7 @@ def _set_chain(chat, state):
             for key in [key for key in chat['history'][-1] if key.startswith('unstarted_')]:
                 del chat['history'][-1][key]
         if previous.get('id') and previous['id'] != ident:
-            if chain_open(chat, previous):
-                chat.setdefault('chains', {})[previous['id']] = previous
-            else:
-                _archive_chain(chat, previous)
+            chat.setdefault('chains', {})[previous['id']] = previous  # archived at save if already closed
         chat['assistant_state'] = state
     if (previous.get('id'), previous.get('status')) != (ident, (state or {}).get('status')):
         _bump(chat)
@@ -4520,7 +4540,7 @@ def _set_chain(chat, state):
 
 def _settle_chains(chat):
     """Close waiting chains with no open run or pending event as complete, failed, out of budget or stopped.
-    A closed chain in `chains` is archived and leaves it (W6). Scheduled runs whose
+    A closed chain in `chains` is archived when the chat is saved (_archive_closed). Scheduled runs whose
     predecessors have ended become due first, in the same write (W9, `_settle_scheduled`)."""
     _settle_scheduled(chat)
     chains = _chain_map(chat)
@@ -4536,6 +4556,11 @@ def _settle_chains(chat):
         if (state.get('id') and state.get('status') in ('stopped', 'failed', 'budget_exhausted')
                 and not state.get('desktop_submission_started')):
             _return_answers(chat, state['id'])
+
+
+def _archive_closed(chat):
+    """W6: after the worker lanes have been restored, archive the older chains that ended."""
+    chains = _chain_map(chat)
     for ident, state in list(chains.items()):
         if not chain_open(chat, state):
             del chains[ident]

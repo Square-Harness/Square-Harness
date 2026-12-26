@@ -563,14 +563,14 @@ def run_worker(host, parent, budget, action, child, save):
     def referred(room, start=None):
         said, folded = conversation_view.fit(
             {'history': context.get('history', []) if context.get('messages_scope') == 'current_turn' else [],
-             'messages': context['messages']}, room, *reader, start)
+             'messages': context['messages'], 'messages_scope': 'current_turn'}, room, *reader, start)
         archive.update(folded)
         return (('SCOPED ASSIGNMENT (only the supplied inputs are available):\n'
                  if numerical_assignment or child.get('isolate_sources') and context['query'] == action['request'] else
                  'ORIGINAL USER REQUEST (reference):\n')
                 + context['query'] +
                 '\n\nEXACT CONVERSATION (reference; worker outputs are fallible):\n' +
-                json.dumps(said['history'] + said['messages'], ensure_ascii=False)
+                json.dumps(conversation_view.dialogue(said), ensure_ascii=False)
                 + ('\n' + conversation_view.POINTERS if folded or proofs else ''))
     reference = referred(parent.agent.ctx // 4, conversation_view.start_tokens())
 

@@ -6377,9 +6377,7 @@ class Hub:
         delegation), its own agent and pool, the handle as its carrier (4.2, 4.4, 4.10). `frozen`, `child`: what it was
         given and its saved state (store.run_part). Without what it was given, its sources and limits are unknown."""
         chat_id = handle.chat_id
-        view = frozen.get('parent')
-        if not child.get('action') or not isinstance(view, dict):
-            raise ValueError('This run has no saved work to continue.')
+        view = frozen['parent']  # checked before admission by RunExecutor._run_thread
         refusal = self._endpoint_refusal(record, {} if 'transport' in frozen else store.load_chat(self.root, chat_id))
         if refusal is not None:
             # Before any model client exists: the run pauses by itself with the reason (Resume all checks first).

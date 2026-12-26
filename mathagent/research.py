@@ -35,7 +35,7 @@ from .model_limits import (input_limit, is_ds4, output_limit, substantive_output
                            HOSTED_DS4, ProviderChanged)
 from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient, check_dispatch,
                         rejected_before_inference, retry_generation_call)
-from . import images
+from . import conversation_view, images
 
 
 class ResearchBudget(AgentError):
@@ -157,14 +157,11 @@ def _reference_snapshot(value):
 def _reference_prompt(value):
     """Render exact context once, retaining the full snapshot for storage.
 
-    Assistant history is normally a prefix of messages. Reference that prefix
-    instead of sending every earlier report twice. Nonduplicate history stays
-    verbatim, including native tool identifiers and any additional fields.
+    Older snapshots can include the history as a prefix of messages. Reference
+    it once. Separate turns stay verbatim, even when the user repeats a request.
     """
     context, _, _ = _reference_snapshot(value)
-    history = context.get('history')
-    if type(history) is list and context['messages'][:len(history)] == history:
-        context['history'] = {'same_as_messages_prefix': len(history)}
+    conversation_view.compact_history(context)
     return json.dumps(context, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 

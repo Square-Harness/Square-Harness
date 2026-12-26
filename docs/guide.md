@@ -1958,7 +1958,10 @@ it, and what you change in it.
    message sent while a reply is being written is answered right after it.
 2. **Results come back by themselves.** When a job ends, the Assistant reads its
    result and reports it in a new message, or starts the next piece of work.
-   Each result goes back to the message it answers.
+   Each result goes back to the message it answers. If the planned review
+   could not start, the delivery notice can also show that a separate review
+   finished on the same versions of the files given to the report writer.
+   Open the review card to see what it checked.
 3. **Pause, Resume and Stop**, on the right of the text box, act on everything
    in the conversation, the reply being written included; Pause turns into
    Resume when only paused work is left. A reply paused before it wrote anything
@@ -1968,9 +1971,12 @@ it, and what you change in it.
    answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume** continues it. A job whose progress cannot be saved (a full
-   disk) pauses the same way before its next model call. Once a conversation
-   reaches 32 MiB, the interface refuses new messages, card starts and reviews
-   before calling the model. This counts the full conversation after restoring
+   disk) pauses the same way before its next model call. If a worker cannot
+   read its saved inputs or progress, restore access to the files and press
+   **Resume** to continue from its last saved step. Stopping an older worker
+   keeps its saved timeline and usage on its card.
+   Once a conversation reaches 32 MiB, the interface refuses new messages,
+   card starts and reviews before calling the model. This counts the full conversation after restoring
    repeated text, so the file on disk may be smaller. A Linux server running
    low on memory can refuse a request earlier. You can try again after other
    work finishes. Your draft stays in the box so you can copy it into a new

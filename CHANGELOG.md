@@ -19,6 +19,16 @@
   copies is reduced when you use it again. Version 1.5.0 cannot open a
   conversation that has unfinished work saved by this version.
 
+- A worker pauses if its saved inputs or progress become unavailable. Resume
+  tries again when the files are back. Stopping a worker from an earlier
+  message keeps its timeline and usage on one card. If the worker reports its
+  result twice, the conversation keeps the first result.
+
+- Repeating a message in a new turn no longer interrupts a worker reading
+  the conversation. When a planned review was blocked but a separate review
+  finished on the same files as the report writer received, the delivery
+  notice now distinguishes the two.
+
 - Stop holds when a worker finishes at the same moment. Before, its result could
   start a new reply.
 

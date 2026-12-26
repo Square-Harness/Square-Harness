@@ -338,7 +338,7 @@ def proof_reference(context):
     record or a reply that reports an earlier proof or review: they are strategy.
     """
     clean = {k: v for k, v in context.items() if k in
-             ('query', 'files', 'images', 'project_snapshot', 'project_note_status', 'notebook_source')}
+             ('query', 'files', 'images', 'project_snapshot', 'project_note_status', 'notebook_source', 'messages_scope')}
     clean['history'] = [message for turn in _turns(context.get('history', []))
                         for message in _shared(turn, replies=not _reports_verdict(turn))]
     clean['messages'] = list(_shared(context.get('messages', []), replies=False, current=True))
@@ -350,7 +350,7 @@ def proof_leads(context):
 
     Only a Proof's solver starts with them. A definition can exist nowhere else. The Assistant's planning prose of the
     current turn is not a result: its delegated statement already says what it concluded."""
-    leads = {'history': [], 'messages': []}
+    leads = {'history': [], 'messages': [], 'messages_scope': context.get('messages_scope')}
     for turn in _turns(context.get('history', [])):
         verdict = _reports_verdict(turn)
         for message in turn:
@@ -392,7 +392,7 @@ def solver_leads(brief, work, room, root, view=None):
         return brief, records, names
     view, folded = conversation_view.fit(conversation_view.named(work, 'earlier-{}'), text_token_estimate(' ' * room),
                                          'read_proof_evidence', 'earlier-{}', conversation_view.start_tokens())
-    text = '\n'.join([LEAD_START, _inert(json.dumps(view['history'] + view['messages'], ensure_ascii=False)), LEAD_END])
+    text = '\n'.join([LEAD_START, _inert(json.dumps(conversation_view.dialogue(view), ensure_ascii=False)), LEAD_END])
     return dict(text=text, entries=[], omitted=len(folded), sha256=hashlib.sha256(text.encode()).hexdigest()), {
         **records, **folded}, {**names, 'public': [*names['public'], *(name for name in folded if name not in records)]}
 

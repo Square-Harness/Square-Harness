@@ -283,6 +283,19 @@ def text_of(record):
         return record
 
 
+def compact_history(context):
+    """Only older snapshots can include history in messages. In separate turns a repeat is a new message."""
+    history, messages = context.get('history'), context.get('messages')
+    if (context.get('messages_scope') != 'current_turn' and isinstance(history, list) and isinstance(messages, list)
+            and history and messages[:len(history)] == history):
+        context['history'] = {'same_as_messages_prefix': len(history)}
+
+
+def dialogue(view):
+    """The two parts of a fitted context as one list, counting a shared prefix once."""
+    return view['messages'] if isinstance(view['history'], dict) else view['history'] + view['messages']
+
+
 def _between(row):
     """Whether a record is work between two replies, not the dialogue."""
     return row.get('role') == 'tool' or row.get('role') == 'assistant' and not row.get('content')
@@ -299,9 +312,7 @@ def fit(context, room, tool, name='{}', start=None, *, asked_now=False):
 
     start = room if start is None else min(start, room)
     context, archive = dict(context), {}
-    history, messages = context.get('history'), context.get('messages')
-    if isinstance(history, list) and history and isinstance(messages, list) and messages[:len(history)] == history:
-        context['history'] = {'same_as_messages_prefix': len(history)}
+    compact_history(context)
     groups = [group for group in ('history', 'messages') if isinstance(context.get(group), list)]
     size = sum(_size(context[group]) for group in groups)
     work = sum(_size(row) for group in groups for row in context[group] if between(group, row))

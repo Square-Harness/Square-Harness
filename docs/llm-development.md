@@ -2611,17 +2611,23 @@ alone through `store.run_part`, which also reads what an earlier version saved
 inline: a damaged result must not cost the progress, nor the reverse. A read
 that fails for a passing reason raises `OSError`: pause, and keep the event. A
 worker that cannot read its own files pauses with that reason
-(`RunExecutor._run_thread`).
+(`RunExecutor._run_thread`). Check the parent and action before admission.
+The header alone cannot restore the parent. Only a legacy run without an
+origin chain can adopt a full child from the chat. A missing work file
+during a save also pauses the worker unless the run has already ended.
+Read the chat for that check only after releasing the run file lock.
 
 Keep the order of writes. The files of a new run come before its header. An
 outcome is in the run's file before the conversation is told, so a failed chat
 write cannot lose a finished result: the next write that touches the runs, or
 the end of the Assistant's step, records it once (`store._settle_ends`,
 `settle_runs`). With neither, the run reads paused until Resume or a new
-message. A second report of the same end changes nothing. Files go when no
-saved state needs them (`_sweep_runs`), and after their conversation: a
-deletion marks the folder first, so that one it could not finish is finished at
-the next deletion or start (`sweep_deleted_runs`). Decide it on the records,
+message. The first saved outcome wins even if a second arrives before the
+chat write succeeds. Restore a stopped worker's view before archiving an
+older chain in the same save (`_release_ended`, `_archive_closed`).
+Remove files when no saved state needs them (`_sweep_runs`). Deleting
+a conversation marks its folder first, so an interrupted deletion finishes
+at the next deletion or start (`sweep_deleted_runs`). Decide it on the records,
 never on the files present: a worker may be about to write its first one.
 
 A choice based on the state of the runs, and the write that applies it, see one
@@ -2637,6 +2643,9 @@ The saved context of a worker is a position (`seen`) in the log of the request
 that delegated it (`conversation_view.position`, `resolve`), never a copy. That
 log is append-only: `history` never changes and `messages` only grow. Any code
 that edits or removes a saved message of an open request breaks its workers.
+Keep `messages_scope` through worker and proof views. With `current_turn`,
+identical messages in consecutive turns remain separate. Only a shared
+prefix of an older snapshot can stand for its history (`compact_history`).
 
 A conversation has two size bounds. Both count the restored JSON including
 repeated text. `store.CHAT_BYTES` (32 MiB) is the upper admission limit. A chat
@@ -6788,7 +6797,11 @@ has been consumed. `gui.runs.failed_requirements` and
 `store._settle_scheduled` propagate a failed requirement through dependent
 tasks, including those waiting only for an intervening task to finish.
 A `prerequisite_failed` job cannot start automatically or through Run now.
-Independent branches can continue.
+Independent branches can continue. For a delivered file, `_release_notice`
+distinguishes a blocked review from a separate completed review when the
+reviewer and writer received the same source versions, including the planned
+manuscript. Keep the failed task's identity in `released`. This notice never
+satisfies a dependency or overrides a failed review.
 
 For an explicitly selected skill, keep the supporting research for a single
 answer with its owner. A planned task in the same delegation batch can start

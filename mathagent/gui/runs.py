@@ -1113,9 +1113,8 @@ class RunExecutor:
                 with self._lock:
                     expected = self._expected.pop((chat_id, record['id']), None)
                 self._carry(handle, record['id'])
-                if (not all(store.run_has(self.hub.root, chat_id, record, part) for part in ('work', 'start'))
-                        or not (record.get('origin') or {}).get('chain')):
-                    # A run saved before stage 2: its child (in the chain) holds its work; it moves into the record.
+                if not (record.get('origin') or {}).get('chain'):
+                    # Only a pre-stage-2 chain holds the complete child. Never replace missing work with a stub.
                     checkpoint = {**copy.deepcopy(child), 'call_id': call_id}
                     record = store.adopt_run_work(self.hub.root, chat_id, record['id'], checkpoint, frozen())
                 if not (record.get('state') == 'waiting' and record.get('boot') == BOOT and expected is not None):
@@ -1189,7 +1188,12 @@ class RunExecutor:
             record = (store.load_chat(self.hub.root, chat_id).get('runs') or {}).get(run_id) or {}
             frozen, child = (store.run_part(self.hub.root, chat_id, record, part, strict=True) or {}
                              for part in ('start', 'work'))
-            target = (child.get('action') or {}).get('target')
+            # A missing start can still yield its header. Neither that nor a missing checkpoint is a worker failure.
+            if not isinstance(frozen.get('parent'), dict):
+                raise ValueError(f'the saved inputs of {run_id} are unavailable')
+            if not child.get('action'):
+                raise ValueError(f'the saved progress of {run_id} is unavailable')
+            target = child['action'].get('target')
             if record.get('skill') == 'revise' and isinstance(target, str) and target:
                 # A revision reads its file when it starts: it waits before, so that it never loses another's edit.
                 try:

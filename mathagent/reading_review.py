@@ -38,9 +38,7 @@ def _inline_context(context):
 def _reading_context(context, *, tools=True):
     """Index the delegated snapshot, never the live chat. Keep human premises and native message IDs inline."""
     index, archive = dict(context), {}
-    history = context.get('history')
-    if isinstance(history, list) and context['messages'][:len(history)] == history:
-        index['history'] = {'same_as_messages_prefix': len(history)}
+    conversation_view.compact_history(index)
     for group in ('history', 'messages'):
         if not isinstance(index.get(group), list):
             continue
