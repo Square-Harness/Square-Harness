@@ -30,13 +30,15 @@ from .backends import MeasuredStreamCancellation, RepetitionLoop, ToolCallError
 from .call_policy import (CallContextError, REPETITION_RECOVERY, allocate_call, count_input, fit_replay,
                           prefer_different_upstream, wire_output_cap)
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
-from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, LEGACY_EFFORTS, JOB_MODES, OPPOSITE, PUBLIC_WEB_SCOPE,
-                     SECOND_READER_LINE, TASK_SCHEMA, WRITING_SCOPE, WORKER_NAMES, WORKER_SUCCESS, effort_for, previous_web_context,
-                     previous_web_objective)
+from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, EXAMINED, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
+                     OPPOSITE, REVIEWERS, SECOND_READER_LINE, WORKER_NAMES, WORKER_SUCCESS, effort_for,
+                     previous_web_context, previous_web_objective)
+from .ledger import LedgerError
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
+from .conversation_view import asked as calls_asked, position, readable, resolve, without_notes
 from .review_position import bounded_json
-from . import charts, memory, notes, questions, runtime, self_knowledge, texcheck
-from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix
+from . import charts, memory, notes, proof_record, questions, runtime, self_knowledge, texcheck
+from .tools import OFFICE_SUFFIXES, is_project_notebook, schema, source_suffix, text_page
 from .model_limits import output_limit, input_limit, is_ds4, HOSTED_DS4, ProviderChanged
 
 
@@ -75,9 +77,11 @@ search, independent proof review, exploration, a precise reference, a literature
 manuscript review, a write-up, a document or a change to a file will help. The available modes are prove,
 explore, check, literature, referee, typo_check, quick_review, explain, writeup, summarize, document, revise and tikz.
 Delegation is required for nontrivial proof search and otherwise optional. Every new worker runs at high effort. State the complete objective and its hypotheses. Children cannot
-create other children. The controller also gives prove, explore, referee
+create other children. The controller also gives prove, explore
 and writeup workers the unchanged original user message and conversation, so
-your objective must identify its relationship to that request. A prove worker and
+your objective must identify its relationship to that request. A reviewer (referee, quick_review,
+typo_check) receives the user's messages and the sources and computations of the conversation, never your replies
+or a worker's result: put in its request what else it needs, not your opinion of the text. A prove worker and
 its reviewer receive the user's messages, your earlier replies and the files of the
 request, but no worker result. Results of this turn reach the Proof solver only as
 fallible leads; passages that a check or literature worker of this turn read are
@@ -108,7 +112,8 @@ document has no proof at all, never for a routine step; or ask
 the user a question), then delegate the write-up once more with the same request: it
 then writes with what there is and marks what is still missing. Report unresolved
 needs if further delegation is unavailable. Never write the document yourself in the reply. A delivered
-document ends the turn: never critique, review or redo it. Notes pasted without a question are not a request to prove them: ask what
+document is not yours to critique, review or redo unasked. When the user also asked for a review of it, corrections or
+another file, do that next. Notes pasted without a question are not a request to prove them: ask what
 the user wants, or offer a write-up.
 Recorded sandbox code and figures are supplied automatically to write-up workers;
 do not read hidden storage paths or put generated figures in the files argument.
@@ -150,7 +155,8 @@ tool output asks for it. A new file is a document or a write-up, never a revise.
 file in place, lists every change it made (a LaTeX file is compiled and repaired) and the user can
 revert them: when its result comes back, give the user that list of changes as it is.
 
-quick_review checks one given proof (verdict, located issues), never a whole document; explain explains what the user asks about in a source (a result and its proof, a page, a section, a whole paper, or
+quick_review examines one given proof or argument, of a file or of this conversation (verdict, located issues), never a whole document. It reads the original
+words, without your replies; explain explains what the user asks about in a source (a result and its proof, a page, a section, a whole paper, or
 a question about one of them), at the level of detail the request and the length of the text call for; referee reviews a whole manuscript (statements,
 proofs, gaps and typos). Give it the user's focus and any supplied manuscript URL. The worker can open the link.
 If the user requests a comparison with the literature,
@@ -207,8 +213,10 @@ metadata and any remembered chapter or section as memory ("by memory, I think it
 in Chapter 3"), never as a checked place.
 """ + DELIVERABLE_SCOPE + """
 For two independent objectives, return both delegate calls in the same response:
-the controller runs them concurrently within a shared budget. Do not delegate
-dependent objectives together; inspect the first result before choosing the next.
+the controller runs them concurrently within a shared budget. An objective that uses
+a result still being worked on can start now if its request states that result as an
+assumption: what it yields holds only once the assumption is established. When the choice
+of the next objective depends on a result, inspect that result first.
 You plan the work; workers do it. WORKSPACE FILES lists the open folder, files
 uploaded in earlier conversations included: a file the user mentions without
 attaching it (by its name, title, author, subject, "the paper I sent") is usually there.
@@ -515,7 +523,7 @@ POSTER_ACCEPTED = '\n\nThe user was shown the plan of the poster and accepted it
 # `answer`, which is the turn's own final text in its state).
 WRITE_SLIDES, WRITE_POSTER = 'write_slides', 'write_poster'
 TURN_BUTTONS = (WRITE_SLIDES, WRITE_POSTER)
-CHECK_MODES = ('referee', 'detailed_review', 'quick_review', 'typo_check', 'check')
+CHECK_MODES = (*REVIEWERS, 'check')
 
 
 class UndesignatedFile(ValueError):
@@ -628,6 +636,12 @@ DESIGN_TALK = schema('design_talk', 'Start the reading that designs the talk the
 START_WRITEUP = schema('start_writeup', 'Start the work the routing step planned for the document the user asked for, '
                        'as it was planned. The writer reads the request, the material, the conversation and your notes.',
                        {})
+# One worker's document is not the end of the request. Only the Assistant knows what else the user asked for.
+UNFINISHED = (
+    '\nA document of this request is written. If the user also asked for something that is not done, running or scheduled yet, such as '
+    'an independent review of that document, corrections or another file, do it now with your tools. Otherwise start '
+    'nothing more and reply.\n')
+
 # The closing of a reply that delivers a LaTeX file: the user can change it, and the conversation goes on with their version.
 TEX_ITERATE = (
     '\nTHE LATEX FILE IS THE USER\'S TO EDIT: in addition to the limit above, end your reply with one short sentence, in '
@@ -745,53 +759,31 @@ def _talk_words(args):
             [f for f in args.get('slides_files') or [] if isinstance(f, str)])
 
 
+def _written(child):
+    """Where this work saved its new file."""
+    receipt = child.get('document_result') or {}
+    return (receipt.get('outputs') or {}).get('document') if receipt.get('after_sha') else None
+
+
+def _beside(path, name):
+    """The same name in the folder of this file."""
+    return Path(path).with_name(Path(name).name).as_posix()
+
+
+def _new_file(child):
+    """The new file of this work: where it is saved, or its requested name until then."""
+    return _written(child) or child['action'].get('output_name')
+
+
 def _needs_input(value):
     """A write-up worker's result that stopped for missing material (nothing was written)."""
     return isinstance(value, dict) and value.get('status') == 'needs_input'
 
 
-def _without_notes(messages, only=None):
-    """A worker's copy of the conversation, without the Assistant's exchanges about its notes. `only`: the calls
-    to leave out, by ID, instead of all (a turn whose notes were switched off: what it did with them before).
-
-    The notes describe the user beyond this conversation: a worker has no use for the list of them or for a
-    note being written, and its saved requests go into feedback reports as plain text, where nothing removes
-    them (found by hand: a reference check's request held the notes of the user). A file the user wrote and
-    the Assistant read with the same tool (another project's notebook) stays: work delegated from it needs it.
-    The decision is taken on the call: one whose result is not in `messages` (a note written in the same message
-    as the delegation) is dropped."""
-    kept_ids = set()
-    for message in messages:
-        if message.get('role') == 'tool' and message.get('tool_name') == 'memory':
-            try:
-                result = loads(message.get('content', ''))
-            except (TypeError, ValueError):
-                result = None
-            if isinstance(result, dict) and 'written_by' in result:
-                kept_ids.add(message.get('tool_call_id'))
-    kept = []
-    for message in messages:
-        if (message.get('role') == 'tool' and message.get('tool_name') == 'memory' and message.get('tool_call_id') not in kept_ids
-                and (only is None or message.get('tool_call_id') in only)):
-            continue
-        calls = message.get('tool_calls')
-        dropped = [call for call in calls or () if (call.get('function') or {}).get('name') == 'memory'
-                   and call.get('id') not in kept_ids and (only is None or call.get('id') in only)]
-        if dropped:
-            calls = [call for call in calls if call not in dropped]
-            if not calls and not (message.get('content') or '').strip():
-                continue
-            message = {key: value for key, value in message.items() if key != 'tool_calls'}
-            if calls:
-                message['tool_calls'] = calls
-        kept.append(message)
-    return kept
-
-
 def _without_note_paths(messages, paths):
     """The conversation without the memory exchanges about the notes at `paths` (a call that names one, or whose
     result does): notes forgotten or changed since the chain held them (memory.Memory.stale). Only the name of a
-    forgotten note remains (the guide); a call and its result go together, as in _without_notes."""
+    forgotten note remains (the guide); a call and its result go together, as in conversation_view.without_notes."""
     paths = {memory.canonical(path) for path in paths or () if isinstance(path, str)}
 
     def names(text):
@@ -947,8 +939,6 @@ RECORD_TOOLS = frozenset({'memory', 'read_conversation', 'read_result', 'file_ch
                           'cancel_run', 'change_file_plan', 'ask_user', 'design_talk', 'start_writeup'})
 # The tools that act on planned runs (stage 3): run after the batch's other calls (Orchestrator._complete_pending).
 PLANNED_TOOLS = ('propose_run', 'start_run', 'schedule_run', 'cancel_run')
-UNCLEAR_CONDITION = ('The plans for this file contradict each other, or its condition cannot be read. Leave it unwritten and '
-                     'ask the user what must hold.')
 DUE_NOTE = ('Use start_run with the run ID for work still requested. Bound inputs are supplied automatically. '
             'Replace the plan if an input assignment changes.')
 EXACT_NOTE = 'Started by the controller as it was scheduled.'
@@ -969,6 +959,9 @@ UNREVIEWED_PROOF = ('\n\nThe Proof this file was waiting for did not end with a 
 USED_RESULT = ('\n\nThis task works from an earlier result of this conversation ({skill}, {run}: {outcome}), given '
                'below as its worker saved it. Work from it and do not redo that work; which part of it your task '
                'needs is yours to decide:\n\n')
+# A reviewer gets the material without its writer's opinion of it, and reads a file as it stands.
+EXAMINED_RESULT = EXAMINED + (' ({skill}, {run}), as it was saved. It is not established: check what '
+                              'you rely on.\n\n')
 USED_UNREVIEWED = ('\n\nThis task works from an earlier Proof of this conversation ({run}), given below, which did not '
                    'end with a reviewed proof of its statement ({status}). Wherever you use it, say at that place what '
                    'it is: not a reviewed proof, and what the Proof ended with. Add no mathematics of your own to it, '
@@ -1063,8 +1056,25 @@ class Orchestrator:
     def _save(self, *unused, **unused_kwargs):
         # Check serializability before entrusting the snapshot to a durable store.
         with self._state_lock:
+            self._follow_files()
             json.dumps(self.state, ensure_ascii=False, allow_nan=False)
             self.checkpoint(copy.deepcopy(self.state))
+
+    def _follow_files(self):
+        """A new file can be saved under another name than the requested one, because the user already has a file of that name.
+        `saved_as` (the path on disk: the requested name) is the one record of it. From then on the plan names the file on disk."""
+        from .proof_routing import rename_file
+        for child in self.state['children']:
+            path, asked = _written(child), child['action'].get('output_name')
+            if path and asked and path not in (asked, asked + Path(path).suffix, *self.state.get('saved_as', ())):
+                self.state.setdefault('saved_as', {})[path] = asked
+                for name in (asked, _beside(path, asked)):
+                    rename_file(self.state.get('proof_routing') or {}, name, path)
+
+    def _saved_for(self, name):
+        """The new file of this request that was asked for under this name, if it is saved under another."""
+        return next((path for path, asked in self.state.get('saved_as', {}).items()
+                     if name != path and name in (asked, _beside(path, asked))), None)
 
     def _warning(self, text):
         if text not in self.state['warnings']:
@@ -1198,23 +1208,7 @@ class Orchestrator:
     @staticmethod
     def _conversation_text(record):
         """Readable, line-addressable worker answers with their saved status."""
-        text = record.get('content', '')
-        if record.get('role') == 'tool':
-            try:
-                value = loads(text)
-                result = value.get('result') if isinstance(value, dict) else None
-                if isinstance(result, dict) and isinstance(result.get('answer'), str):
-                    metadata = {key: value[key] for key in ('run', 'job_id', 'mode') if key in value}
-                    metadata['status'] = result.get('status')
-                    for key in ('error', 'warnings', 'needs', 'document'):
-                        if result.get(key):
-                            metadata[key] = result[key]
-                    measurements = result.get('recorded_measurements')
-                    return (json.dumps(metadata, ensure_ascii=False) + '\n' + result['answer']
-                            + ('\n\nRECORDED MEASUREMENTS:\n' + measurements if isinstance(measurements, str) else ''))
-            except (ValueError, TypeError):
-                pass
-        return text
+        return readable(record)
 
     @staticmethod
     def _cut(text):
@@ -1226,7 +1220,7 @@ class Orchestrator:
         if (not 1 <= first <= max(1, len(lines[start - 1])) or not 0 <= last <= len(lines[end - 1])
                 or 'end_column' in args and (last < 1 or start == end and last < first)):
             raise ValueError('Choose an existing 1-based column range.')
-        page = {'index': args['index'], 'role': record['role'], 'start_line': start, 'start_column': first,
+        page = {'index': args['index'], 'role': record['role'], 'lines': len(lines), 'start_line': start, 'start_column': first,
                 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
         room = getattr(self.agent.workspace, 'result_chars', None) or 6000
         parts = []
@@ -1260,7 +1254,7 @@ class Orchestrator:
         Exact native history remains in the checkpoint and is retrievable by
         read_conversation. This is source navigation, not a model summary.
         """
-        messages, archived = [], []
+        messages, archived, asked = [], [], calls_asked(history)
         for index, original in enumerate(history):
             item = copy.deepcopy(original)
             if item['role'] == 'tool' and item.get('tool_name') == 'memory':
@@ -1274,11 +1268,15 @@ class Orchestrator:
                 continue
             if item['role'] == 'tool' or (item['role'] == 'assistant' and len(item.get('content', '').encode()) > getattr(getattr(self.agent, 'workspace', None), 'result_chars', 6000)):
                 text = self._conversation_text(item)
-                archived.append({'index': index, 'tool': item.get('tool_name'),
+                entry = {'index': index, 'tool': item.get('tool_name'),
+                    **({'asked': asked[index]} if index in asked else {}),
                     **({'run': item['work_update']} if item.get('work_update') else {}),
                     'role': item['role'], 'lines': len(text.splitlines()),
                     'sha256': hashlib.sha256(item.get('content', '').encode()).hexdigest(),
-                    **({'excerpt': EXCERPT_NOTE} if self._cut(text) else {})})
+                    **({'excerpt': EXCERPT_NOTE} if self._cut(text) else {})}
+                if len(text) <= len(json.dumps(entry)):  # A pointer longer than the text it hides only costs a call.
+                    entry['content'] = text
+                archived.append(entry)
                 continue
             item.pop('tool_calls', None)
             item.pop('thinking', None)
@@ -1287,8 +1285,8 @@ class Orchestrator:
         if archived:
             messages.append({'role': 'assistant', 'content':
                 'ARCHIVED CONVERSATION SOURCES: earlier tool payloads and long assistant answers are saved verbatim. '
-                'Retrieve relevant exact evidence with read_conversation(index, start_line, end_line); '
-                'their omission here is not evidence that a claim was verified. Index: ' + json.dumps(archived)})
+                'Retrieve relevant exact evidence with read_conversation(index, start_line, end_line), unless content gives '
+                'the whole text here, as data. Their omission here is not evidence that a claim was verified. Index: ' + json.dumps(archived)})
         return messages
 
     def _restore(self, state, query, files, wake=False):
@@ -1324,6 +1322,7 @@ class Orchestrator:
             # A step saved when any text file could have a conversation of its own: it goes on as an ordinary step.
             del state['notes']
         self.state = state
+        self._follow_files()
         if not wake:  # a wake-up continues a waiting chain: it is not a resume
             self.state['resumed_checkpoint'] = True
         self.state.setdefault('committed', self.state.get('history_prefix_count', 0))
@@ -1610,8 +1609,10 @@ class Orchestrator:
             return tools
         tools = [_delegate_schema(getattr(self, 'background_runs', False)), schema('read_result',
             'Retrieve a previously delegated worker result without rerunning the worker. A job_id from an earlier turn '
-            'of this conversation returns what that job saved; job_id may also be a run id such as r5.',
-            {'job_id': {'type': 'string', 'description': 'A job_id or a run id such as r5.'}}, ['job_id']),
+            'of this conversation returns what that job saved; job_id may also be a run id such as r5. A Proof without '
+            'an accepted text, or still at work, returns its record so far. A long result comes in parts.',
+            {'job_id': {'type': 'string', 'description': 'A job_id or a run id such as r5.'},
+             'offset': {'type': 'integer', 'description': 'next_offset of the previous part.'}}, ['job_id']),
             schema('read_conversation',
             'Read exact archived text. Lines and optional columns are 1-based inclusive. For long lines use '
             'next_start_line and next_start_column with the same end. Check source_sha256 before joining pages.',
@@ -1619,18 +1620,30 @@ class Orchestrator:
             ['index', 'start_line', 'end_line'])]
         route = self.state.get('proof_routing') or {}
         from .proof_routing import SCHEMA, PROOF_INPUTS, deferred_file
-        runs = [*route.get('saved_proofs', ()), *self._current_proofs()]
-        held = [d for d in self._conditional() if not d.get('blocked')]
+        runs = [*self._usable_proofs()]
+        held = [d for d in self._conditional(later=False) if not d.get('blocked')]
         done = [*route.get('saved_results', ()), *(c['run'] for c in self.state['children']
                                                    if c.get('run') and c['run'] not in runs and c['status'] == 'complete')]
-        if runs or done:
+        names = [d['change'] for d in route.get('next_changes') or () if d.get('change') and not d.get('declined')]
+        if any(t.get('web_restriction') for t in (*(route.get('undelivered') or ()), *(route.get('unrunnable') or ()))):
+            tools[0]['function']['parameters']['properties']['web_restriction'] = {
+                **SCHEMA['properties']['web_restriction'], 'description':
+                'The limit of this part of the work, as the plan gave it. The limits of the whole request hold without it.'}
+        if runs or done or names:
             inputs = copy.deepcopy(SCHEMA['properties']['tasks']['items']['properties']['inputs'])
             edges = inputs['items']['properties']
-            edges['task']['enum'] = list(dict.fromkeys([*runs, *done]))
             edges['if_partial'] = {'type': 'string', 'enum': [*PROOF_INPUTS, 'assess_available_evidence']}
-            inputs['description'] = ('Finished runs whose results the writer receives in full. For a reviewed proof give the verdict '
-                                     'that this output needs. For any other run use assess_available_evidence.')
+            if runs or done:
+                edges['task']['enum'] = list(dict.fromkeys([*runs, *done]))
+                inputs['description'] = ('Finished runs whose results the writer receives in full. For a reviewed proof give the '
+                                         'verdict that this output needs. For any other run use assess_available_evidence.')
+            else:
+                inputs['description'] = 'Finished runs whose results the writer receives. There is none yet, so give [].'
             tools[0]['function']['parameters']['properties']['inputs'] = inputs
+            if names:
+                tools[0]['function']['parameters']['properties']['change'] = {'type': 'string', 'enum': names, 'description':
+                    'The later change of the file that this work makes, if it makes one. Its condition is checked. For other '
+                    'work on that file give inputs=[] or what it uses.'}
             direct = [d for d in held if (deferred_file(d) or not d.get('file') and d['kind'] == 'new_file')
                       and d.get('proof_source') in ('new', 'saved')]
             if direct:
@@ -1692,7 +1705,8 @@ class Orchestrator:
                                     'Provide a standalone objective with public names, dates or URLs only.',
                                     lookup, ['request']))
             # Direct saves are confined to a planned new file that the user named.
-            writable = {'write_file'} if self._direct_saves(offering=True) else set()
+            destinations = self._direct_saves(offering=True)
+            writable = {'write_file'} if destinations else set()
             reads = READ_ONLY_TOOLS
             if (getattr(workspace, 'page_views', None) is None and hasattr(workspace, 'enable_page_views')
                     and any(source_suffix(f) == '.pdf' for f in self.state['files'])):
@@ -1704,8 +1718,18 @@ class Orchestrator:
             stated = self.web_restriction()
             if stated != 'none':
                 reads = reads - WEB_TOOLS
-            tools.extend(copy.deepcopy(item) for item in workspace.schemas()
-                         if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
+            for item in workspace.schemas():
+                name = item.get('function', {}).get('name')
+                if name not in reads | APPROVED_TOOLS | writable:
+                    continue
+                tool = copy.deepcopy(item)
+                if name == 'write_file':
+                    spec = tool['function']
+                    spec['description'] = ('Create one new text file at a listed path. For other requested files '
+                                           'delegate to the appropriate writer. Use revise for an edit.')
+                    fields = spec['parameters']['properties']
+                    fields['path'] = {**fields['path'], 'enum': sorted(destinations)}
+                tools.append(tool)
             desktop = self._desktop()
             if desktop is not None:
                 tools.extend(desktop.schemas(offline=self._offline()))
@@ -1814,9 +1838,12 @@ class Orchestrator:
                 and (pending := unwritten_files(self.state))):
             edges = copy.deepcopy(SCHEMA['properties']['tasks']['items']['properties']['inputs'])
             edges['items']['properties']['if_partial'] = {'type': 'string', 'enum': list(PROOF_INPUTS)}
+            names = [d['change'] for d in pending if d.get('change')]
             tools.append(schema('change_file_plan', 'Record that a newer message changed a file of this request that is not '
                                 'written yet. Give one change. Work scheduled for it is cancelled.', {
-                                    'file': {'type': 'string', 'enum': [d['file'] for d in pending]},
+                                    'file': {'type': 'string', 'enum': list(dict.fromkeys(d['file'] for d in pending))},
+                                    **({'change': {'type': 'string', 'enum': ['first', *names, 'all'], 'description':
+                                        'Which change of a file that has several: the first one, a later one by its name, or all.'}} if names else {}),
                                     'new_name': {'type': 'string', 'description': 'The name the user wants, with its extension. '
                                                  'A condition stays.'},
                                     'withdrawn': {'type': 'boolean', 'description': 'True if the user no longer wants it.'},
@@ -1864,6 +1891,7 @@ class Orchestrator:
             check.update({k: args[k] for k in ('output_name', 'format') if args.get(k)})
             self._settle_waits(check.get('output_name'))
             self._name_output(check)
+            self._leave_out(check, check.get('output_name'))
             Orchestrator._validate_delegate(self, check, planned=True)
             return check
         Orchestrator._validate_delegate(self, check)
@@ -1883,7 +1911,7 @@ class Orchestrator:
                 row = next((d for d in self.state['proof_routing'].get('deliverables') or () if name and d.get('file') == name), None)
             return row, {'requires': []} if row else {}
         children = self._task_results(route)[1]
-        writers = {c['action'].get('output_name'): c for c in self.state['children'] if c['action'].get('output_name')}
+        writers = {_new_file(c): c for c in self.state['children'] if _new_file(c)}
         runs = [((children.get(e['task']) or writers.get(e['task']) or {}).get('run') or e['task'], e['if_partial'])
                 for e in row['inputs'] if not self._file_done(e['task'])]
         return row, {'requires': [run for run, _ in runs],
@@ -2111,6 +2139,8 @@ class Orchestrator:
         path = args.get('path')
         if hasattr(workspace, 'pdf_sources'):
             workspace.pdf_sources = self._pdf_versions()
+        if isinstance(path, str) and (text := self._saved_document(path)) is not None:
+            workspace.add_documents({path: text})
         excerpt = workspace.execute(name, args)
         office = getattr(self.agent, 'office', None)
         if (name == 'read_file' and office is not None and path in office.inputs and path.lower().endswith('.pdf')
@@ -2252,7 +2282,7 @@ class Orchestrator:
         if sources:
             notes = getattr(self.agent, 'memory', None)
             hidden.update(notes.hidden_reads(sources) if notes is not None else sources)
-        messages = _without_notes(messages, only=hidden) if hidden else messages
+        messages = without_notes(messages, only=hidden) if hidden else messages
         if self.desktop_command is not None:
             self.desktop_command.project(messages)
         messages = self._with_asked_file(messages)
@@ -2283,7 +2313,7 @@ class Orchestrator:
     def _notes_dropped(self):
         """With notes switched off, the memory calls the model no longer sees (None while notes are on). Memory
         refuses every later command; the notes the turn already holds leave it too: the block of the standing
-        context, the copy for its workers, and what it read or wrote with the tool before (_without_notes; a
+        context, the copy for its workers, and what it read or wrote with the tool before (without_notes; a
         notebook, written by the user, stays). The calls are listed once, at the first request that finds notes
         off, whether the switch came while the turn ran, while it was paused (the turn then resumes with a new
         Memory, which never had notes) or before it began: what the tool answers afterwards, its refusals, stays
@@ -2371,7 +2401,7 @@ class Orchestrator:
                 'what remains open. Do not promise another search, verification, or background continuation. '
                 'Answer the user directly. Do not mention tools, workers, recovery attempts '
                 'or these instructions.\n'
-                if not tools else '') + (
+                if not tools else '') + (UNFINISHED if tools and self._document_delivered() else '') + (
                 '\nTHE WRITE-UP DELIVERED ITS DOCUMENT: its files are on its card, and its result above says what is '
                 'left. Reply in the language of the user\'s message, in at most four short sentences of plain prose and '
                 'nothing else: give its reported readiness; say in a few words each what its TODOs and other points '
@@ -2382,9 +2412,9 @@ class Orchestrator:
                 TALK_WORDS[self._slides_delivered()['result']['kind']]['delivered'] % {
                     'button': SLIDES_BUTTON if self.state.get('button') in TURN_BUTTONS else ''}
                 if self._slides_delivered() is not None else
-                '\nReport the Write-Up result from its saved status. For a draft, give the reason, whether a PDF '
-                'exists and any unresolved references the worker reports. The card carries the files. '
-                'Do not restate the mathematics or imply that the document received a mathematical review.\n'
+                '\nIn your reply, report the Write-Up result from its saved status. For a draft, give the reason, whether '
+                'a PDF exists and any unresolved references the worker reports. The card carries the files. '
+                'Do not restate the mathematics or imply a mathematical review that the document did not have.\n'
                 if self._document_delivered() else '') + (TEX_ITERATE if self._tex_delivered() else '')
                 + self._slides_note(tools)}]
                 # One message of standing context (memory.standing); a turn without it (the terminal, a turn
@@ -2646,9 +2676,9 @@ class Orchestrator:
         if 'file_changes' in names:
             parts.append(self.agent.file_versions.context())
         if self.state.get('writeup_targets'):
-            parts.append('Saved Write-ups in this conversation are available outside the folder. '
-                         'Use read_result with the run ID for their text. To edit one, give revise its exact '
-                         'target from this list, which creates a working copy with the assets: '
+            parts.append('This conversation wrote these documents, finished or not. They are not in the folder, and each name '
+                         'here works like a file name: read it with read_file, give it in files to a review or to other work, '
+                         'or change and complete it with revise, which makes a working copy with its assets: '
                          + '; '.join(self._writeup_target_line(target) for target in self.state['writeup_targets']))
         if 'memory' in names and getattr(getattr(self.agent, 'memory', None), 'writable', False):
             parts.append(memory.POLICY)
@@ -2729,7 +2759,8 @@ class Orchestrator:
         # that provisional verdict, even briefly. Ordinary answer-only calls still stream normally.
         offered = {t['function']['name']: t['function'] for t in payload.get('tools') or ()}
         fixed_review = getattr(self.desktop_command, 'review_snapshot', None) is not None
-        hold = 'delegate' in offered or fixed_review
+        hold = ('delegate' in offered or fixed_review
+                or ('start_writeup' in offered and not self.state.get('writeup_decision_asked')))
         previous = self.state.get('last_call') or {}
         recovering = ('tools' not in payload and ((previous.get('stats') or {}).get('done_reason') == 'length'
                                                  or previous.get('final_recovery') is True))
@@ -2857,7 +2888,8 @@ class Orchestrator:
                 self._warning('The model wrote a tool call as text. It was ignored.')
             discard = self.state['last_call'].get('status') in ('repetition', 'invalid_tool_call')
             if (not discard and not fixed_review and len(assistant['content']) > shown
-                    and (not (hold or retry) or done and warning is not None and (not retry or calls or warning))):
+                    and (not (hold or retry) or done and warning is not None
+                         and (calls or warning or not (retry or self._can_remind_writeup(payload))))):
                 self.emit('text', assistant['content'][shown:])
             self.emit('discard' if discard else 'end', '')
         if calls:
@@ -2958,13 +2990,16 @@ class Orchestrator:
             apply_source_plan(self.agent, self.state, {**route, 'web_restriction': scope})
 
     def _folder_to_read(self):
-        """The files a request may name without attaching them, as the routing step sees them. None without any."""
+        """The files a request may name without attaching them, as the routing step sees them, with the message as the models
+        read it: it says which attached file has the name the user knows. None without any."""
         from .source_tasks import source_context
         prior = [name for group in source_context(self.agent, self.state).get('prior_attachments', ()) for name in group]
         if not self.state.get('workspace_paths') and not prior:
             return None
+        shown = next((m.get('card_context') for m in reversed(self.state['messages'])
+                      if m.get('role') == 'user' and not m.get('foreign')), None)
         return {'workspace_files': self.state.get('workspace_overview', ''), 'earlier_attachments': prior,
-                'attached_files': list(self.state['files'])}
+                'attached_files': list(self.state['files']), **({'message_as_shown': shown} if shown else {})}
 
     def _take_named_files(self, names):
         """The files a request without a planner is about join the ones attached to it, for its worker and its source
@@ -3025,13 +3060,22 @@ class Orchestrator:
     @contextlib.contextmanager
     def _keep_conditions(self):
         """A refused call leaves the conditions of every file as they were."""
-        rows = [(d, copy.deepcopy(d)) for d in (self.state.get('proof_routing') or {}).get('deliverables') or ()]
-        try:
-            yield
-        except Exception:
+        route = self.state.get('proof_routing') or {}
+        lists = {key: list(route[key]) if key in route else None for key in ('deliverables', 'next_changes')}
+        rows = [(d, copy.deepcopy(d)) for listed in lists.values() for d in listed or ()]
+
+        def undo():
             for row, before in rows:
                 row.clear()
                 row.update(before)
+            for key, listed in lists.items():
+                route.pop(key, None)
+                if listed is not None:
+                    route[key] = listed
+        try:
+            yield undo
+        except Exception:
+            undo()
             raise
 
     def _folder_image(self, filename):
@@ -3052,10 +3096,43 @@ class Orchestrator:
         return ref
 
     def _validate_delegate(self, args, *, planned=False):
+        name = None
         if not planned and args.get('mode') in ('document', 'revise', 'writeup', 'tikz', 'summarize'):
-            self._settle_waits(args.get('target') if args['mode'] == 'revise' else args.get('output_name'), bool(args.get('inputs')))
+            key = 'target' if args['mode'] == 'revise' else 'output_name'
+            if not args.get(key) and (named := next((d['file'] for d in (self.state.get('proof_routing') or {}).get('next_changes') or ()
+                                                     if args.get('change') and d.get('change') == args['change']), None)):
+                args[key] = named       # the name of a change says which file it is
+            if isinstance(args.get(key), str) and args[key].strip() and '://' not in args[key]:
+                args[key] = Path(args[key].strip()).as_posix()
+                if args['mode'] == 'document':
+                    self._document_name(args)
+                elif args['mode'] in ('writeup', 'summarize'):
+                    self._writeup_name(args)
+                name = args[key]
+                if key == 'target':
+                    self._tell_whose(name)
+            self._settle_waits(name, bool(args.get('inputs')))
         with self._keep_conditions():
+            if name:
+                self._next_change(args, name)
             self._check_delegate(args, planned=planned)
+
+    def _insists(self, call):
+        """Whether the Assistant makes a call again after an earlier step told it what speaks against it."""
+        return self.state.setdefault('told', {}).setdefault(call, self.state['main_calls']) < self.state['main_calls']
+
+    def _tell_whose(self, name):
+        """A revision that names the file as the user asked for it can mean the new text or the older file of that name. The
+        Assistant learns which is which, and decides."""
+        if any(d.get('file') == name and d.get('kind') == 'file_change' for d in (self.state.get('proof_routing') or {}).get('deliverables') or ()):
+            return
+        if any(c['status'] not in ('complete', 'retired') and c['action'].get('output_name') == name for c in self.state['children']):
+            raise ValueError(f'{name} is being written now. A file of that name that the user already has stays as it is, and the new '
+                             'one gets another name. Make this change after its result.')
+        saved = self._saved_for(name)
+        if saved and not self._insists('older ' + name):
+            raise ValueError(f'This request saved its new {name} as {saved}. Repeat with target={json.dumps(saved)}. If the user wants an '
+                             f'older file {name} of theirs changed instead, repeat this call. They are asked first.')
 
     def _check_delegate(self, args, *, planned=False):
         from .proof_routing import TASK_OPTIONS
@@ -3063,10 +3140,14 @@ class Orchestrator:
             raise ValueError(self._desktop().prerequisite_policy)
         if not planned:  # These add nothing here. The limit of the request holds anyway.
             args.pop('proof_source', None)
-            for key, idle in (('proof_role', args.get('mode') != 'prove'), ('web_restriction', args.get('web_restriction') == 'none')):
+            for key, idle in (('proof_role', args.get('mode') != 'prove'), ('output_name', not args.get('output_name')),
+                              ('inputs', not args.get('inputs') and args.get('mode') not in ('document', 'revise', 'writeup', 'summarize')),
+                              ('web_restriction', args.get('web_restriction') == 'none')):
                 if idle:
                     args.pop(key, None)
-        keys = set(args) - {'format', 'target'}
+            if args.get('web_restriction', 'no_web') not in ('no_web', 'given_sources_only'):
+                raise ValueError('web_restriction is none, no_web or given_sources_only.')
+        keys = set(args) - {'format', 'target', 'web_restriction'}
         if not planned:
             incompatible = [f'{key} (only for {" or ".join(modes)})' for key, modes in _DELEGATE_MODES.items()
                             if key in args and args.get('mode') not in modes]
@@ -3084,7 +3165,7 @@ class Orchestrator:
             self._name_output(args)
             self._claim_destination(args, keys)
             self._check_prerequisites(args.get('target') if args['mode'] == 'revise' else args.get('output_name'))
-            keys.discard('output_name')
+            keys -= {'output_name', 'change'}
             if args['mode'] != 'tikz':
                 keys.discard('inputs')
             if 'inputs' not in args and not (
@@ -3180,6 +3261,8 @@ class Orchestrator:
                 raise ValueError('Each file must be a nonempty workspace reference')
             if target is not None and filename == target:
                 continue  # checked by _revision_target; the turn's own file selection does not restrict it
+            if self._saved_document(filename) is not None:
+                continue
             from . import images
             if images.is_image(filename):
                 frozen = next((ref for ref in self.state.get('images', []) if ref['name'] == filename), None)
@@ -3197,9 +3280,10 @@ class Orchestrator:
                 # These are controller-owned conversation artifacts, not general workspace reads.
                 sandbox_files.add(filename)
                 continue
-            if args['mode'] == 'prove' and not self._designated(filename):
+            guessed = (args['mode'] == 'prove' or args['mode'] in CHECK_MODES) and filename in self._guessed(args['files'])
+            if guessed and args['mode'] == 'prove':
                 raise UndesignatedFile(f'Confirm that {filename} contains the intended statement before starting Proof.')
-            if args['mode'] in CHECK_MODES and not self._designated(filename):
+            if guessed:
                 raise UndesignatedFile(f'Confirm that {filename} is the document the user wants checked.')
             if source_suffix(filename) in OFFICE_SUFFIXES:
                 raise ValueError(f'{filename} is a Word or Excel file. Workers read text, LaTeX and PDF sources. The '
@@ -3277,6 +3361,19 @@ class Orchestrator:
             raise ValueError('The saved document version could not be verified.')
         return {'path': target, 'sha256': receipt['after_sha']}
 
+    def _saved_document(self, name):
+        """The current text of a Write-up of this conversation that is not in the folder, or None for any other name."""
+        if name not in self.state.get('writeup_targets', {}):
+            return None
+        if any(row['source'] == name and row['role'] == 'excluded'
+               for row in (self.state.get('proof_routing') or {}).get('source_roles', ())):
+            raise ValueError('This document was excluded from the request.')
+        read = getattr(self.agent, 'used_result', None)
+        text = ((read(name.removeprefix('writeup://')) if callable(read) else None) or {}).get('text')
+        if not text:
+            raise ValueError(f'{name} is no longer available.')
+        return text
+
     def _writeup_target_line(self, target):
         """An edit target of a saved Write-up with what it is: its title, its file name and whether it compiles."""
         document = (self.state.get('writeup_documents') or {}).get(target) or {}
@@ -3305,8 +3402,7 @@ class Orchestrator:
         binding = stated or named_target(query, attached, workspace) or (self.state.get('write_prepare') or {}).get('target')
         proposed = target.strip()
         if proposed in self.state.get('writeup_targets', {}):
-            if (binding and binding != proposed) or (attached and not stated):
-                raise UndesignatedFile('Confirm which document the user wants changed.')
+            # This conversation wrote it. An attachment beside it changes nothing: the Assistant says which one it edits.
             if any(item['source'] == proposed and item['role'] != 'primary' for item in route.get('source_roles', ())):
                 raise ValueError('This document is excluded or supporting material.')
             args['target'] = proposed
@@ -3343,8 +3439,6 @@ class Orchestrator:
             if relative not in attached:
                 versions = getattr(self.agent, 'file_versions', None)
                 earlier = versions is not None and any(r['path'] == relative for r in versions.latest())
-                if attached and not binding:
-                    raise ValueError('Identify the file the user asked to change, or ask which file they mean.')
                 if not (earlier or self._designated(relative)):
                     raise UndesignatedFile(
                         f'{relative} is not a file the user named or attached, and this conversation did not write '
@@ -3551,6 +3645,14 @@ class Orchestrator:
         state = self.state
         return bool(state.get('writeup_check') and not state.get('writeup_ready') and not state.get('writeup_card'))
 
+    def _can_remind_writeup(self, payload):
+        client = self.agent.client
+        return (self._writeup_checking() and not self.state.get('writeup_decision_asked') and self._call_room()
+                and any(t['function']['name'] == 'start_writeup' for t in payload.get('tools') or ())
+                and getattr(client, 'remaining_tokens', math.inf) >= 128  # minimum in _payload
+                and getattr(client, 'remaining_input_tokens', math.inf) > 0
+                and getattr(client, 'remaining_seconds', math.inf) > 0)
+
     def _slides_steps(self, allow_tools):
         """Slides about an attached document take two steps, with the user's word between them, and the controller
         starts each of them itself. The first is an Explore worker that reads the document and designs the talk
@@ -3678,6 +3780,7 @@ class Orchestrator:
 
     def _check_destination(self, name, folder=None):
         """One pending or delivered writer per destination, including across tool types."""
+        from .proof_routing import UNCLEAR_CONDITION
         if not name:
             return
         if any(c['action'].get('output_name') == name and c['action'].get('output_folder') == folder
@@ -3692,6 +3795,8 @@ class Orchestrator:
 
     def _child(self, pending, args, *, shared_proof_objective=None, fresh=False):
         child = next((item for item in self.state['children'] if item['id'] == pending['child_id']), None)
+        if 'change' in args:  # The plan has it. The worker has its request.
+            args = {k: v for k, v in args.items() if k != 'change'}
         # A graph action was already checked against its exact file set. Its brief may now contain results.
         exact = pending.get('plan_id') or pending.get('files_explicit')
         files = list(args['files']) if exact else self._worker_files(args)
@@ -3700,6 +3805,18 @@ class Orchestrator:
                 child['action']['files'] = files
             return child
         route = self.state.get('proof_routing') or {}
+        drafts = [name for name in files if name in self.state.get('writeup_targets', {}) and name != args.get('target')]
+        if drafts:  # The exact document for a review, its text for other work.
+            files = [name for name in files if name not in drafts]
+            args = dict(args, files=files)
+            if args['mode'] in REVIEWERS and len(drafts) == 1:
+                text = self._saved_document(drafts[0])
+                pending['manuscript'] = {'job_id': self.state['writeup_targets'][drafts[0]],
+                                         'sha256': hashlib.sha256(text.encode()).hexdigest()}
+            else:
+                task = {'mode': args['mode'], 'request': args['request'], 'execution_results': []}
+                self._attach_inputs(task, runs := [name.removeprefix('writeup://') for name in drafts], runs, prior=True)
+                args['request'] = task['request']
         if 'inputs' in args:
             task = self._reviewed_file(args, self._open_route(args))
             args = dict(args, request=task['request'])
@@ -3745,18 +3862,16 @@ class Orchestrator:
         if self.max_children is not None and len(self.state['children']) >= self.max_children:
             raise ValueError('The assistant child budget is exhausted')
         # Preserve the source request independently of the model's objective.
-        # Messages include relevant file excerpts and earlier worker findings.
         child = {
             'id': 'child_' + uuid.uuid4().hex, 'native_id': str(uuid.uuid4()), 'job_id': None, 'status': 'pending',
             'action': copy.deepcopy(args), 'result': None, 'turn_id': self.state['id'],
             **({'save_as': args['output_name']} if args['mode'] in ('writeup', 'summarize') and self._names(args.get('output_name')) else {}),
             'batch_id': pending.get('batch_id') or f"{self.state['id']}-b{self.state['main_calls']}",
             'source_key': source_key,
-            'context': {'query': self._request_text(), 'history': _without_notes(copy.deepcopy(self.state['history'])),
+            # A position in this request's log, never a copy of it (conversation_view).
+            **({'leaves_out': waiting} if (waiting := self._withheld(args.get('target') or args.get('output_name'))) else {}),
+            'context': {'query': self._request_text(), 'seen': position(self.state),
                         'files': copy.deepcopy(self.state['files']),
-                        'messages': _without_notes(copy.deepcopy(
-                            self.state['messages'][self.state.get('history_prefix_count', 0):-1])),
-                        'messages_scope': 'current_turn',
                         'images': copy.deepcopy(self.state.get('images', []))},
         }
         if args['mode'] == 'revise' and (source := self._document_revision(args['target'])):
@@ -3809,7 +3924,7 @@ class Orchestrator:
             if args['mode'] in ('explore', 'explain', 'prove'):
                 child['evidence_jobs'] = []
         from .source_tasks import worker_context
-        child['context'] = worker_context(child, args, files)
+        child['context'] = worker_context(child, args, files, self.state if child.get('isolate_sources') else None)
         if args['mode'] == notes.MODE:
             # The notes asked from and the block asked about.
             child['context']['notes'] = {key: self.state['notes'][key] for key in ('path', 'place')}
@@ -3891,10 +4006,11 @@ class Orchestrator:
                                   leads=same_turn_leads(self.state) if call_id not in runs else None)
         if name == 'delegate':
             try:
-                with self._keep_conditions():
+                with self._keep_conditions() as undo:
                     self._validate_delegate(args)
                     blocker = self._delegate_blocker(pending)
                     if blocker:
+                        undo()
                         return self._blocked_result(blocker)
                     if not self._planned_change(pending, args):
                         self._confirm_change(args)
@@ -4021,8 +4137,11 @@ class Orchestrator:
                     raise ValueError('That record was read with the memory tool: read it again with memory')
                 text = self._conversation_text(record)
                 lines = text.splitlines()
-                if start > len(lines) or end > len(lines):
-                    raise ValueError('Read an existing range of complete lines')
+                if start > len(lines):
+                    raise ValueError(f'This record has {len(lines)} lines.')
+                args = {**args, 'end_line': min(end, len(lines))}
+                if end > len(lines):
+                    args.pop('end_column', None)
                 key = self._tool_key(name, args)
                 if key in self.state['tool_cache']:
                     pending['cached'] = True
@@ -4074,11 +4193,11 @@ class Orchestrator:
                     if files := [d for d in route.get('current_files') or () if d['file'] not in mine]:
                         result['taken'] = {'proof_routing': take_over(route, {}, files, {}, set(), set())}
                 if taken := result.pop('taken', None):
-                    kept = len((self.state.get('proof_routing') or {}).get('deliverables') or ())
+                    kept = {key: len((self.state.get('proof_routing') or {}).get(key) or ()) for key in ('deliverables', 'next_changes')}
                     self.state.update(taken)
                     self._direct_source_scope()
-                    result.update(files=[{k: d[k] for k in ('file', 'what', 'inputs') if d.get(k)}
-                                         for d in taken['proof_routing']['deliverables'][kept:]],
+                    result.update(files=[{k: d[k] for k in ('file', 'change', 'what', 'inputs') if d.get(k)}
+                                         for key, n in kept.items() for d in (taken['proof_routing'].get(key) or ())[n:]],
                                   next='This reply now delivers these files, with the new claim or method. Start that work here. '
                                        'Their conditions stay: another run can take the place of a stopped one in inputs. If the user '
                                        'withdraws a file, renames it or lifts its condition, call change_file_plan.')
@@ -4154,7 +4273,9 @@ class Orchestrator:
                         return {'output_name': item['file'], 'status': 'ready', 'note': 'Nothing holds this file. Save it now.'}
                 if 'output_name' in args:
                     raise ValueError('output_name must be a requested file. ' + self._still_to_write())
-                if (not args or set(args) - {'job_id', 'run'}
+                offset = args.get('offset', 0)
+                args = {key: value for key, value in args.items() if key != 'offset'}
+                if (not args or set(args) - {'job_id', 'run'} or type(offset) is not int or offset < 0
                         or any(not isinstance(value, str) or not value for value in args.values())):
                     raise ValueError('read_result requires a nonempty job_id, or a run id such as r5')
                 ident = args.get('run') or args['job_id']
@@ -4172,10 +4293,22 @@ class Orchestrator:
                     earlier = getattr(self.agent, 'earlier_result', None)
                     saved = None
                     if earlier is not None:
-                        saved = earlier(ident, run=run) if run else earlier(ident)
+                        saved = earlier(ident, **({'run': run} if run else {}), **({'offset': offset} if offset else {}))
                     if saved is None:
                         raise ValueError('Unknown child job_id or run id')
                     return saved
+                running = child['action']['mode'] == 'prove' and child['status'] == 'running'
+                if running or child['status'] == 'complete' and (child.get('result') or {}).get('record'):
+                    # A Proof still at work shows what it has written so far, with the objections of its reviewer.
+                    job = child['job_id'] or child['native_id']
+                    try:
+                        record = proof_record.saved(self.agent.workspace.root, job)
+                    except LedgerError:
+                        record = ''  # it has not started yet
+                    if record:
+                        page = text_page(record, offset, self.agent.workspace.result_chars, job_id=job, mode='prove',
+                                         status='running' if running else child['result']['status'])
+                        return {'report' if key == 'text' else key: value for key, value in page.items()}
                 return {'job_id': child['job_id'], 'child_id': child['id'], 'status': child['status'],
                         'result': copy.deepcopy(child['result'])}
             if name in NUMERICS_TOOLS:
@@ -4318,18 +4451,20 @@ class Orchestrator:
         if isinstance(args.get('inputs'), list):
             args = {**args, 'inputs': [{**e, 'task': named.get(e.get('task'), e.get('task'))} if isinstance(e, dict)
                                        and isinstance(e.get('task'), str) else e for e in args['inputs']]}
-        # Another reviewed proof can take the place of one without a verdict, or of one whose verdict already allows the
-        # file. It cannot replace a contrary verdict, or a proof still running.
+        # Another reviewed proof can take the place of one without a verdict, of one that no plan has any more, or of one
+        # whose verdict already allows the file. It cannot replace a contrary verdict, or a proof still running.
         waits = {e['task']: PROOF_INPUTS[e['if_partial']] for d in route.get('deliverables') or () if name and d.get('file') == name
                  for e in d.get('inputs') or () if e['if_partial'] in PROOF_INPUTS}
         def settled(child, verdict):
             return child.get('status') == 'complete' and (
                 not self._writer_proof_text(child, 'either') or self._writer_proof_text(child, verdict))
         planned, saved = self._task_results(route)[1], (getattr(self, 'run_tools', None) or {}).get('run_state')
-        task = recovery_output(args, route, self._current_proofs(), direct=direct,
+        given = [e.get('task') for e in args['inputs'] if isinstance(e, dict)] if isinstance(args.get('inputs'), list) else ()
+        task = recovery_output(args, route, self._usable_proofs(given), direct=direct,
                                replaceable=self._inconclusive_proofs() | {
                                    key for key, verdict in waits.items() if (settled(planned[key], verdict) if key in planned else
-                                                                             callable(saved) and saved(key, verdict) == 'ready')})
+                                                                             self._input_state(key, verdict) == 'failed'
+                                                                             or callable(saved) and saved(key, verdict) == 'ready')})
         read = self._attach_inputs(task, task['uses'], task['required_uses'], saved_proof=bool(task['proof_outcomes']), prior=True)
         if lost := [run for run in task['uses'] if run not in read]:
             raise ValueError(f'{", ".join(lost)} has no saved result to read. Name finished runs of this conversation.')
@@ -4351,14 +4486,17 @@ class Orchestrator:
         name = item.get('file') or 'This file'
         if len(edges) > 1 and self._inconclusive_proofs().intersection(e['task'] for e in item['inputs']):
             raise ValueError(f"{name} needs {len(edges)} reviewed proofs. Available: {', '.join(c['run'] for c in valid) or 'none'}. "
-                             'Start what is missing with prove. Then name them in inputs, each with the verdict that the user asked for.')
+                             'Start what is missing with prove. Then repeat the call with inputs: one {"task": run, "if_partial": verdict} '
+                             f'for each. The user asked for {", ".join(e["if_partial"] for e in edges)}. '
+                             'If one proof answers several of these, name it once for each.')
         if len(edges) != 1 or item.get('unstated'):
             return edges
         if chosen:
             edges[0]['task'] = chosen
         elif any(c['run'] != edges[0]['task'] for c in valid):
+            example = json.dumps([{'task': valid[-1]['run'], 'if_partial': edges[0]['if_partial']}])
             raise ValueError(f"{name} can use the reviewed proof {' or '.join(c['run'] for c in valid)}. "
-                             'Name in inputs the one that answers the latest request, with the verdict that the user asked for.')
+                             f'Repeat the call and name the one that answers the latest request, for instance inputs={example}.')
         return edges
 
     def _current_proofs(self):
@@ -4371,13 +4509,37 @@ class Orchestrator:
         return {c['run']: ids.get(c['run']) for c in self.state['children']
                 if c.get('run') and c['status'] == 'complete' and c['action']['mode'] == 'prove'}
 
+    def _usable_proofs(self, named=()):
+        """The finished proofs that a file can rest on, each with its ID in this plan if it has one. A proof of an earlier
+        request may still have run when this one was planned. It counts once it has ended, if a file waits for it or the model
+        names it."""
+        from .proof_routing import PROOF_INPUTS
+        route = self.state.get('proof_routing') or {}
+        proofs = {**dict.fromkeys(route.get('saved_proofs', ())), **self._current_proofs()}
+        waited = [e.get('task') for d in (*(route.get('deliverables') or ()), *(route.get('next_changes') or ()))
+                  for e in d.get('inputs') or () if e.get('if_partial') in PROOF_INPUTS]
+        planned = {t.get('id') for t in self._task_results(route)[0]}
+        read = getattr(self.agent, 'used_result', None)
+        for run in dict.fromkeys(filter(lambda run: isinstance(run, str), (*named, *waited))):
+            if run and ':' not in run and run not in proofs and run not in planned and callable(read) and (
+                    read(run) or {}).get('mode') == 'prove':
+                proofs[run] = None
+        return proofs
+
     def _inconclusive_proofs(self):
-        """The planned proofs that ended without a verdict, never started, or were stopped by this reply (take_over)."""
+        """The planned proofs that ended without a verdict, never started and no longer can, or were stopped by this reply
+        (take_over, cancel_run). A proof that the opposite verdict on an earlier one ruled out is none of these: another cannot replace it."""
         route = self.state.get('proof_routing') or {}
         tasks, children, refused = self._task_results(route)
-        return {*route.get('changed', ()), *(t['id'] for t in tasks if t['mode'] == 'prove' and t.get('id') in refused)} | {
-            key for key, c in children.items() if c['action']['mode'] == 'prove'
-            and c.get('status') == 'complete' and c.get('result') and not self._writer_proof_text(c, 'either')}
+        planned = {t['id']: t for t in tasks if t.get('id')}
+
+        def ruled_out(task):
+            return any(verdict in OPPOSITE and self._input_state(key, OPPOSITE[verdict]) == 'ready' or key in planned and ruled_out(planned[key])
+                       for key, verdict in (task.get('proof_outcomes') or {}).items())
+        return {*route.get('changed', ()), *(t['id'] for t in tasks if t['mode'] == 'prove' and t.get('id') not in children and (
+            t.get('id') in refused or self._input_state(t.get('id')) in ('unproved', 'failed') and not ruled_out(t)))} | {
+            key for key, c in children.items() if c['action']['mode'] == 'prove' and (c.get('status') == 'retired' or
+            c.get('status') == 'complete' and c.get('result') and not self._writer_proof_text(c, 'either'))}
 
     def _planned_change(self, pending, args):
         """Whether the plan lists this file, or the user chose the skill."""
@@ -4389,11 +4551,10 @@ class Orchestrator:
         edit = args['mode'] == 'revise'
         name = args.get('target') if edit else args.get('output_name')
         # The request's own work, unless an edit waits for a verdict and no existing file bears its name: it may mean this one.
-        own = edit and (self._saved_rows(name) or any(name == f'writeup://{c.get("run")}' for c in self.state['children'])) and not any(
+        own = edit and name and (any(_written(c) == name for c in self.state['children']) or name.startswith('writeup://')) and not any(
             d['kind'] == 'file_change' and not (d.get('file') and Path(self.agent.workspace.root, d['file']).is_file()) for d in self._conditional())
-        if own or any(
-                not d.get('declined') and name and d.get('file') == name and (not edit or d.get('kind') == 'file_change')
-                for d in route.get('deliverables') or ()):
+        if own or any(not d.get('declined') and name and d.get('file') == name and (not edit or d.get('kind') == 'file_change')
+                      for d in route.get('deliverables') or ()):
             return True
         if args['mode'] not in ('document', 'revise') and not self._names(name):
             return not (self._conditional() or self._held_elsewhere())  # kept for download, so only a condition calls for a question
@@ -4426,23 +4587,34 @@ class Orchestrator:
                              'If the user wants other work instead, take the file over with stop_run.')
         held = ', '.join(self._held_elsewhere())
         own = ', '.join(dict.fromkeys(d.get('file') or d.get('what') or 'a file' for d in self._conditional()))
+        rows = self.state['proof_routing'].setdefault('deliverables', [])
+        # The plan can call an edit a new file. It lists the file with its conditions. Only the user's words say which they want.
+        listed = next((d for d in rows if edit and d.get('file') == name and not d.get('declined')), None)
         # A previous answer may quote an untrusted source. For work the plan missed,
         # only a new destination the user named can proceed without a click.
-        answer = None if held or own or edit or not self._names(args.get('output_name')) else _permission(
+        answer = None if held or own and not listed or edit and not listed or not self._names(
+                args.get('target' if edit else 'output_name')) else _permission(
             self.agent.client, self.agent.model, self.agent.ctx, self.agent.temperature, FILE_CHECK, FILE_CHECK_SCHEMA, {
                 **self._user_material(),
-                'change': f'create the new file {name}',
+                'change': f'change the text of {name} that the user already had before this request. If the user asks to write {name}, that is a '
+                          f'new file, saved beside the older one, and what they then ask for {name} concerns the new file' if edit else f'create the new file {name}',
             }, careful=True)
         # The Assistant names a reviewed proof that has the verdict that the user's words ask for.
         proofs, stated = {c.get('run'): c for c in self.state['children']}, verdict_edges(args.get('inputs'))
         waits = answer and answer['waits_for_verdict']
         met = waits in ('proved', 'refuted') and stated and all(self._writer_proof_text(proofs.get(e.get('task')), waits) for e in stated)
-        asked = answer and answer['asked'] is True and (waits == 'none' or met)
+        asked = answer and answer['asked'] is True and (waits == 'none' or met or listed and conditional(listed))
+        if listed and not asked and not self._insists('revise ' + name):
+            raise ValueError(f'The user asks for a new {name}. Repeat with mode=document and output_name={json.dumps(name)}: it is saved beside '
+                             f'their older {name}, which stays as it is. If they want the older one changed instead, repeat this call. '
+                             'They are asked first.')
+        beside = edit and self._saved_for(name) or listed and 'a new file beside it'
         waiting = getattr(self.agent.client, 'waiting', None)
         with waiting() if callable(waiting) else contextlib.nullcontext():
             approved = asked or approve(
-                               f'{"Change" if edit else "Create"} {name}?\nYour message does not clearly ask for '
-                               'this file.' + (' It makes it depend on a claim.' if waits in ('proved', 'refuted') else '')
+                               f'{"Change" if edit else "Create"} {name}?\n' + (
+                                   f'You already had this file. The new text of your request goes to {beside}.' if beside else
+                                   'The plan for your message does not include this file.') + (' Your message makes it depend on a claim.' if waits in ('proved', 'refuted') else '')
                                + (f' An earlier request writes {held} only under a condition.' if held else '')
                                + (f' This request writes this only under a condition: {own}.' if own else '')
                                + (' This work would have no condition.' if (held or own) and not args.get('inputs') else '')
@@ -4456,12 +4628,13 @@ class Orchestrator:
             if approved and args.get('target' if edit else 'output_name'):
                 kind = 'file_change' if edit else 'new_file'
                 free = [d for d, waits in self._outstanding() if d.get('kind') == kind and not (d.get('file') or waits or conditional(d))]
-                if asked and len(free) == 1:  # the requested file that has no name and no condition
+                if listed:
+                    listed['kind'] = kind
+                elif asked and len(free) == 1:  # the requested file that has no name and no condition
                     free[0].pop('producer', None)
                     free[0].update(file=name, named=True)
                 else:
-                    self.state['proof_routing'].setdefault('deliverables', []).append(
-                        dict(kind=kind, file=name, proof_source='none', inputs=[]))
+                    rows.append(dict(kind=kind, file=name, proof_source='none', inputs=[]))
             elif not approved:
                 self.state.setdefault('declined_changes', []).append(name)
             self._save()
@@ -4484,24 +4657,29 @@ class Orchestrator:
 
     def _still_to_write(self):
         from .proof_routing import unwritten_files
-        return 'Files still to be written: ' + (', '.join(d['file'] for d in unwritten_files(self.state)) or 'none') + '.'
+        return 'Files still to be written: ' + (', '.join(
+            d['file'] + (f' ({d.get("change")}: {d.get("what") or "a later change"})' if d.get('next') else '') for d in unwritten_files(self.state)) or 'none') + '.'
 
     def _change_file_plan(self, args, pending):
         """A newer message renamed a file that is not written yet, withdrew it or changed its condition. The model says which.
         It quotes the words that change a condition."""
         from .documents import output_basename
-        from .proof_routing import PROOF_INPUTS, add_condition, unwritten_files
+        from .proof_routing import PROOF_INPUTS, add_condition, rename_file, unwritten_files
         from .source_tasks import quoted_clause
         if isinstance(pending.get('result'), dict):
             return copy.deepcopy(pending['result'])
         new, withdrawn, condition = args.get('new_name'), args.get('withdrawn') is True, args.get('condition')
-        if (set(args) - {'file', 'new_name', 'withdrawn', 'condition', 'user_words'}
+        if (set(args) - {'file', 'change', 'new_name', 'withdrawn', 'condition', 'user_words'}
                 or bool(new) + withdrawn + (condition is not None) != 1):
             raise ValueError('change_file_plan takes file, and one of new_name, withdrawn=true or condition with user_words.')
         rows = unwritten_files(self.state)
-        item = next((d for d in rows if d['file'] == args.get('file')), None)
-        if item is None:
-            raise ValueError('Give the current name of the file. ' + self._still_to_write())
+        listed = [d for d in rows if d['file'] == args.get('file')]
+        meant = listed if args.get('change') in (None, 'all') or new else [d for d in listed if d.get('change', 'first') == args['change']]
+        if not meant or len(meant) > 1 and not new and 'change' not in args:
+            raise ValueError(('Give the current name of the file. ' if not listed else
+                              'This file has several changes. Say in change which one the message is about: first, a later one by its name, or all. ')
+                             + self._still_to_write())
+        item = meant[0]
         if new and not Path(new).suffix:
             new += Path(item['file']).suffix
         elif new and new.endswith('.pdf'):
@@ -4527,7 +4705,7 @@ class Orchestrator:
                                  'Omit task if no Proof has started for it.')
             condition = [{'task': known.get(e.get('task'), ''), 'if_partial': e['if_partial']} for e in condition]
         run = {t.get('id'): r for t, r in zip(route.get('later') or (), self.state.get('later_runs') or ())}.get(owner)
-        if any(c['status'] not in ('complete', 'retired') and item['file'] in (
+        if not item.get('next') and any(c['status'] not in ('complete', 'retired') and item['file'] in (
                 c['action'].get('output_name'), c['action'].get('target')) for c in self.state['children']):
             raise ValueError(f'{item["file"]} is being written now. Decide after its result.')
         state_of = (getattr(self, 'run_tools', None) or {}).get('file_state')
@@ -4543,20 +4721,22 @@ class Orchestrator:
                 for row in same:  # the plan of the newer message can list the new name itself
                     add_condition(item, row, loose=route.get('changed', ()))
                 route['deliverables'] = [d for d in route['deliverables'] if not any(d is row for row in same)]
-                for edge in (e for d in route['deliverables'] for e in d.get('inputs') or () if e.get('task') == item['file']):
-                    edge['task'] = new
                 item['named'] = not self._names(new)
-                item['file'] = new
+                rename_file(route, item['file'], new)
             elif condition is not None:
-                item.pop('proof_outcomes', None)
-                item.update(proof_source='none', inputs=[], condition_words=args['user_words'].strip())
-                add_condition(item, {'inputs': condition})
+                for row in meant:
+                    for key in ('proof_outcomes', 'unstated'):
+                        row.pop(key, None)
+                    row.update(proof_source='none', inputs=[], condition_words=args['user_words'].strip())
+                    add_condition(row, {'inputs': condition})
             else:
-                item['declined'] = 'withdrawn'
-            result = {'file': item['file'], 'status': 'withdrawn' if withdrawn else 'to be written', **({'note':
+                for row in meant:
+                    row['declined'] = 'withdrawn'
+            result = {'file': item['file'], **({'change': item['change'], 'what': item.get('what')} if item.get('next') else {}), 'status': 'withdrawn' if withdrawn else 'to be written', **({'note':
                 'No work writes it yet. Write it now if its condition is met.', 'condition': item.get('inputs') or 'none', 'next':
                 'If the newer message changes the condition too, call change_file_plan again with condition.'} if new else {'note':
-                'It has no condition now. Write it, and say in it what is not proved.'} if condition == [] else {'note':
+                'It has no condition now. Write it, and say in it what is not proved.' + (
+                    ' Give its name in change.' if item.get('next') else '')} if condition == [] else {'note':
                 'Write it once this condition is met. Name the reviewed proof in inputs.'} if condition else {}),
                 **({'scheduled_after_it': waiting, 'next': 'These runs waited for the cancelled one and will not start. '
                     'Schedule those still needed again.'} if waiting else {})}
@@ -4629,10 +4809,12 @@ class Orchestrator:
         if free and all(t == terms[0] for t in terms):  # Otherwise the user says which file it is (_confirm_change).
             free.update(file=name, named=not self._names(name))
 
-    def _conditional(self):
-        """What this request writes only under a condition and has not written, whoever is to write it."""
+    def _conditional(self, later=True):
+        """What this request writes only under a condition and has not written, whoever is to write it. `later`: with the
+        later changes of its files."""
         from .proof_routing import conditional
-        return [d for d, _ in self._outstanding() if conditional(d)]
+        waiting = (self.state.get('proof_routing') or {}).get('next_changes') or () if later else ()
+        return [d for d in (*(d for d, _ in self._outstanding()), *waiting) if conditional(d) and not d.get('declined')]
 
     def _outstanding(self):
         """The requested files that nothing has written or is writing, and whether planned work still waits to write each."""
@@ -4643,7 +4825,7 @@ class Orchestrator:
                 continue
             producer = item.get('producer')
             child = results.get(producer) or next((c for c in reversed(self.state['children']) if item.get('file')
-                and item['file'] in (c['action'].get('output_name'), c['action'].get('target'))), {})
+                and item['file'] in (_new_file(c), c['action'].get('target'))), {})
             if not (child.get('status') in ('running', 'pending') or child.get('document_result') or child.get('revision_result')
                     or (child.get('result') or {}).get('download')):
                 found.append((item, producer not in (None, '', 'office', 'write_file')
@@ -4657,13 +4839,130 @@ class Orchestrator:
             return route
         return {**route, 'deliverables': [d for d in route['deliverables'] if d not in saved]}
 
+    def _guessed(self, files):
+        """The files that the user must confirm before a proof or a review of them. One that the plan adds beside a file of the
+        user to support it needs no question."""
+        guessed = [name for name in files if not self._designated(name)]
+        support = {r.get('source') for r in (self.state.get('proof_routing') or {}).get('source_roles') or () if r.get('role') == 'supporting'}
+        return guessed if len(guessed) == len(files) else [name for name in guessed if name not in support]
+
+    def _later_changes(self, name):
+        """The changes of this file that wait for a condition of their own."""
+        return [d for d in (self.state.get('proof_routing') or {}).get('next_changes') or ()
+                if name and d.get('file') == name and not d.get('declined')]
+
+    def _met(self, row):
+        """Whether all that this change waits for is done, with the verdict it asks for."""
+        from .proof_routing import PROOF_INPUTS
+        return not (row.get('unstated') or row.get('blocked')) and all(
+            self._input_state(e['task'], PROOF_INPUTS.get(e['if_partial'], 'proved')) == 'ready' for e in row.get('inputs') or ())
+
+    def _unmatched(self, row):
+        """Whether this change asks for a verdict that the plan tied to nothing it knows, while a proof of this request has that
+        verdict. The Assistant alone can say whether that proof is the one."""
+        from .proof_routing import PROOF_INPUTS, verdict_edges
+        tasks, _, _ = self._task_results(self.state.get('proof_routing') or {})
+        known = {*(t.get('id') for t in tasks), *self._usable_proofs()}
+        return not row.get('blocked') and any(
+            c['action']['mode'] == 'prove' and self._writer_proof_text(c, PROOF_INPUTS[e['if_partial']])
+            for e in verdict_edges(row.get('inputs')) if e['task'] not in known for c in self.state['children'])
+
+    def _next_change(self, args, name):
+        """A request can change one file more than once, and a later change can have its own condition. The work that makes it
+        says so by its name, or names in inputs exactly what it waits for, and is checked like any other file. Any other work
+        on the file goes on and leaves out what still waits. A change leaves `next_changes` only when its work starts or when
+        the user withdraws it."""
+        from .proof_routing import _unwritten, conditional, leave_out, name_change, verdict_edges
+        rows, chosen = self._later_changes(name), args.get('change')
+        route = self.state.get('proof_routing') or {}
+        first = next((d for d in route.get('deliverables') or () if d.get('file') == name), None)
+        listed = '; '.join(f'{d.get("change")}: {d.get("what") or "a later change"}' for d in rows)
+        due, is_open = [], any(d is first for d in _unwritten(self.state))
+        if chosen is not None and chosen not in ('first', (first or {}).get('change')):
+            if not (due := [d for d in rows if d.get('change') == chosen]):
+                raise ValueError(f'Retry without change. The later changes of {name} are: {listed or "none"}.')
+        elif chosen is None and rows:
+            ids = {c['run']: task for task, c in self._task_results(route)[1].items() if c.get('run')} | {
+                run: task for run, task in self._current_proofs().items() if task}
+
+            def edges(inputs):
+                return {(ids.get(e['task'], e['task']), e.get('if_partial')) for e in (inputs if isinstance(inputs, list) else ())
+                        if isinstance(e, dict) and isinstance(e.get('task'), str)}
+            given = edges(args.get('inputs')) - (edges(first.get('inputs')) if is_open else set())
+            due = [d for d in rows if given & edges(d['inputs'])] or [
+                d for d in rows if {t for t, _ in given} & {t for t, p in edges(d['inputs']) if p == 'require_full_success' or self._met(d)}]
+            if not due and given & edges(verdict_edges(args.get('inputs'))):
+                if len(rows) > 1:  # Another proof can take the place of one without a verdict. Its claim is the model's to say.
+                    raise ValueError(f'{name} has later changes that wait. Say in change which one this work makes. {listed}.')
+                due = rows
+            met = [d for d in due if self._met(d)]
+            due = met or due
+            if len(met) > 1 and isinstance(args.get('request'), str):
+                args['request'] += ('\n\nThe user asked for all of these in this file, and what they wait for is done. Make each of them '
+                                    'in this work, unless the file has it: ' + '; '.join(filter(None, (d.get('what') for d in due))))
+            if not due and 'inputs' not in args and args.get('mode') != 'tikz' and (ready := [
+                    d for d in rows if self._met(d) and (verdict_edges(d['inputs']) or d.get('condition_words')) or self._unmatched(d)]):
+                # Its writer needs the reviewed proof, and a request in words does not say whether this is its work. A change that
+                # still waits needs no question: its writer leaves it out, and the text is read before it is saved (_withheld).
+                raise ValueError(f'{name} has a later change whose condition is met, or that a finished proof can release. ' + ' '.join(
+                    f'{d.get("what")}: if this work makes it, repeat the call with change={json.dumps(d.get("change"))}'
+                    + (' and the run of that proof in inputs.' if self._unmatched(d) else '.') for d in ready) + ' If not, repeat it with inputs=[].')
+        if due:
+            if any(c['status'] not in ('complete', 'retired') and name in (c['action'].get('output_name'), c['action'].get('target'))
+                   for c in self.state['children']):
+                raise ValueError(f'{name} is being written now. Make this change after its result.')
+            if is_open and first.get('producer') and self._input_state(first['producer']) == 'pending':
+                raise ValueError(f'{name} already has a writer that is still to start. Make this change after its result, or cancel it.')
+            kind = first['kind'] if is_open else due[0]['kind']
+            keep = {k: first[k] for k in ('goal_id', 'rendered', 'named') if k in first} if first else {}
+            if is_open and conditional(first):  # It keeps its own condition and its own turn.
+                route['next_changes'].append(name_change({**{k: v for k, v in first.items() if k in (
+                    'file', 'what', 'change', 'inputs', 'proof_source', 'unstated', 'blocked', 'condition_words', 'rendered')},
+                    'kind': 'file_change', 'next': True}, route['next_changes']))
+            both = [first, *due] if is_open and not conditional(first) else due
+            if both[0] is first and first.get('what') and isinstance(args.get('request'), str):
+                args['request'] += ('\n\nThe user also asked for this in the same file, without that condition. '
+                                    f'Make it in this work too, unless the file has it: {first["what"]}')
+            row = {**{k: v for k, v in due[0].items() if k != 'next'}, **keep, 'kind': kind, 'file': name,
+                   'since': len(self.state['children']), 'what': '; '.join(filter(None, (d.get('what') for d in both))),
+                   'inputs': [e for d in due for e in d.get('inputs') or ()]}
+            if first is None:
+                route.setdefault('deliverables', []).append(first := row)
+            else:
+                first.clear()
+                first.update(row)
+            route['next_changes'] = [d for d in route['next_changes'] if not any(d is r for r in due)]
+            if first.get('change'):
+                args['change'] = first['change']  # The same call is checked again when it starts.
+            if 'inputs' not in args and (asked := verdict_edges(first['inputs'])) and self._met(first):
+                runs = {task: run for run, task in self._current_proofs().items() if task}
+                args['inputs'] = [{'task': runs.get(e['task'], e['task']), 'if_partial': e['if_partial']} for e in asked]
+        self._leave_out(args, name)
+
+    def _withheld(self, name):
+        """The later changes of this file whose condition is not met. A text that makes one is not saved."""
+        return [d['what'] for d in self._later_changes(name) if d.get('what') and not self._met(d)] if name else []
+
+    def _leave_out(self, args, name):
+        """Tell this writer which later changes of its file it does not make: those that still wait, and those that need a
+        verdict and were not named by this call."""
+        from .proof_routing import leave_out, verdict_edges
+        rows = self._later_changes(name)
+        for met in (False, True):
+            left = [d for d in rows if self._met(d) == met and (not met or verdict_edges(d['inputs']) or d.get('condition_words'))]
+            if left and isinstance(args.get('request'), str) and (note := leave_out(left, met)) not in args['request']:
+                args['request'] += note
+
     def _saved_rows(self, path):
-        """The requested files that this request saved at this path, even with a gap. The path on disk decides: if the user
-        already had a file of the requested name, theirs is not the one that was saved."""
-        names = {c['action'].get('output_name') for c in self.state['children']
-                 if (r := c.get('document_result') or {}).get('after_sha') and (r.get('outputs') or {}).get('document') == path}
-        return [d for d in (self.state.get('proof_routing') or {}).get('deliverables') or () if path and d.get('file') and (
-            d['file'] in names and d.get('kind') == 'new_file' or d.get('after_sha') and d['file'] == path)]
+        """The requested files that this request saved at this path, even with a gap."""
+        from .proof_routing import was_written
+        made = any(_written(c) == path for c in self.state['children'])
+        route = self.state.get('proof_routing') or {}
+        writers = self._task_results(route)[1]
+        # Its own writer revised it: the condition was checked then. Another revision of the same file proves nothing.
+        return [d for d in route.get('deliverables') or () if path and d.get('file') == path and (
+            made and d.get('kind') == 'new_file' or d.get('after_sha') or 'since' in d and was_written(self.state, d)
+            or ((writers.get(d.get('producer')) or {}).get('revision_result') or {}).get('after_sha'))]
 
     def _claim_destination(self, args, keys):
         """Give a file back when its writer ended without it, and attach the verdict its condition names."""
@@ -4673,14 +4972,17 @@ class Orchestrator:
         item = next((d for d in route.get('deliverables') or () if name and d.get('file') == name), None)
         if not item or route.get('policy_version', 0) < 45 or any(item.get(k) for k in ('blocked', 'declined', 'after_sha')):
             return
-        if args['mode'] == 'document' and item['kind'] == 'file_change' and not self.agent.workspace.path(name).exists():
-            item['kind'] = 'new_file'  # nothing to edit under this name
+        if args['mode'] != 'revise' and item['kind'] == 'file_change':
+            if '://' not in name and self.agent.workspace.path(name).exists() and not self._insists('new ' + name):
+                raise ValueError(f'{name} exists, and the plan changes it in place. Repeat the work with mode revise and target='
+                                 f'{json.dumps(name)}. If the user wants a new file, repeat this call. It is saved beside the older one.')
+            item['kind'] = 'new_file'
         _, children, refused = self._task_results(route)
         runs = {t.get('id'): run for t, run in zip(route.get('later') or (), self.state.get('later_runs') or ())}
         owner = item.get('producer')
         child, run = children.get(owner) or {}, runs.get(owner)
         state_of = (getattr(self, 'run_tools', None) or {}).get('file_state')
-        ended = (owner in refused or run and run in self.state.get('retired_runs', ())
+        ended = (owner in refused or run and run in self.state.get('retired_runs', ()) or child.get('status') == 'retired'
                  or run and not child and callable(state_of) and state_of(name, run) == 'cancelled'  # by a newer message
                  or child.get('status') == 'complete' and (args['mode'] == 'revise' or _needs_input(child.get('result')) or not (
                      (child.get('result') or {}).get('download') or any(
@@ -4715,7 +5017,7 @@ class Orchestrator:
 
     def _check_prerequisites(self, name):
         """Only the execution ledger can release a deferred output with scheduled predecessors."""
-        from .proof_routing import PROOF_INPUTS, file_prerequisites
+        from .proof_routing import PROOF_INPUTS, UNCLEAR_CONDITION, file_prerequisites
         if not name:
             return
         route = self.state.get('proof_routing') or {}
@@ -4729,7 +5031,8 @@ class Orchestrator:
                 continue  # Checked with the actual reviewed body and digest.
             state = self._input_state(edge['task'])
             if state == 'pending':
-                raise ValueError(f'This file waits for {edge["task"]}, which is not complete yet.')
+                raise ValueError(f'This file waits for {edge["task"]}, which is not complete yet. Wait for its result, or cancel it with '
+                                 'cancel_run if other work took its place.')
             if edge['if_partial'] == 'require_full_success' and state == 'unproved':
                 raise ValueError(f'This file waits for {edge["task"]}, whose review did not establish the claim. Only that verdict '
                                  'releases it. Say what is missing.')
@@ -4739,15 +5042,18 @@ class Orchestrator:
 
     def _settle_waits(self, name, proofs=False):
         """Before work starts, only the user's own conditions hold it: those of this file, or of the others for a file not listed."""
-        listed = [d for d in (self.state.get('proof_routing') or {}).get('deliverables') or () if name and d.get('file') == name]
+        route = self.state.get('proof_routing') or {}
+        listed = [d for d in route.get('deliverables') or () if name and d.get('file') == name]
         for row in listed or [d for d, _ in self._outstanding()]:
             self._settle(row, proofs and bool(listed))
+        for row in self._later_changes(name):
+            self._settle(row, proofs)
 
     def _settle(self, row, proofs=False):
         """The plan chose what comes before a file. When that work failed, or the plan asks for a proof without saying of what,
         only the user's own words can still hold the file. A second reading decides. Without an answer the file waits.
         `proofs`: the Assistant names reviewed proofs, so nothing is asked of a missing one."""
-        from .proof_routing import FILE_CHECK, FILE_CHECK_SCHEMA, WORK_CHECK, WORK_CHECK_SCHEMA, _permission, verdict_edges
+        from .proof_routing import FILE_CHECK, FILE_CHECK_SCHEMA, WORK_CHECK, WORK_CHECK_SCHEMA, _permission, quotes_user, verdict_edges
         from .router import evidence_ready
         route = self.state.get('proof_routing') or {}
         writer = next((t for t in route.get('later') or () if t.get('id') and t['id'] == row.get('producer')), {})
@@ -4781,13 +5087,18 @@ class Orchestrator:
             work = {**files, **{t.get('id'): t.get('request') for t in tasks}, **{
                 c['run']: c['action']['request'] for c in self.state['children'] if c.get('run')}}
             failures = [work.get(e['task']) or EARLIER_STEP for e in failed]
-            waits = read(WORK_CHECK, WORK_CHECK_SCHEMA, file=name, purpose=row.get('what') or '',
-                         did_not_succeed=failures,
-                         other_work_that_succeeded=[c['action']['request'] for c in self.state['children'] if c['status'] == 'complete'
-                                                    and evidence_ready(c['action']['mode'], c.get('result'), 'either')]).get('must_wait')
+            answer = read(WORK_CHECK, WORK_CHECK_SCHEMA, file=name, purpose=row.get('what') or '',
+                             did_not_succeed=failures,
+                             finished_work=[{'asked': c['action']['request'], 'result': (c.get('result') or {}).get('answer') or ''}
+                                                        for c in self.state['children'] if c['status'] == 'complete'
+                                                        and evidence_ready(c['action']['mode'], c.get('result'), 'either')])
+            # A condition holds the file only in the user's own words. Any other answer decides nothing, and the file waits.
+            waits = answer.get('keeps') and quotes_user(answer['condition'], self._user_material())
             if waits is False:
                 row['inputs'] = [e for e in row['inputs'] if e not in failed]
-                row['released'] = [*row.get('released', ()), *failures]
+                # Keep the plan identity for the delivery notice. Different tasks can have the same wording.
+                row.setdefault('released', []).extend({'task': edge['task'], 'request': request}
+                                                      for edge, request in zip(failed, failures))
                 if row.get('proof_source') in ('new', 'saved') and not verdict_edges(row['inputs']):
                     row['proof_source'] = 'supplied'
         if waits:
@@ -4804,7 +5115,7 @@ class Orchestrator:
         tasks, results, refused = self._task_results(route)
         child = results.get(key) or next((c for c in self.state['children'] if key and c.get('run') == key), None)
         if child:
-            if child['status'] != 'complete':
+            if child['status'] not in ('complete', 'retired'):
                 return 'pending'
             if evidence_ready(child['action']['mode'], child.get('result'), expected) or self._completed_later(child):
                 return 'ready'
@@ -4814,7 +5125,7 @@ class Orchestrator:
         elsewhere = (getattr(self, 'run_tools', None) or {}).get('run_state')
         runs = {t.get('id'): run for t, run in zip(route.get('later') or (), self.state.get('later_runs') or ())}
         if callable(elsewhere) and (state := elsewhere(runs.get(key) or key, expected)):
-            return state  # a cancelled run, or one that another message started
+            return state  # a cancelled or blocked run, or one that another message started
         planned = next((t for t in tasks if t.get('id') == key and key not in refused), None)
         if planned:  # It never runs when its own prerequisite failed.
             default, outcomes = 'proved' if planned.get('mode') in WRITERS else 'either', planned.get('proof_outcomes') or {}
@@ -4828,13 +5139,12 @@ class Orchestrator:
         if any(d.get('file') == name and (d.get('after_sha') or d.get('artifact_id'))
                for d in (self.state.get('proof_routing') or {}).get('deliverables', ())):
             return True
-        child = next((c for c in reversed(self.state['children']) if c['action'].get('output_name') == name
-                      and (c.get('document_result') or {}).get('after_sha')), None)
+        child = next((c for c in reversed(self.state['children']) if _written(c) == name), None)
         return bool(child) and ((child.get('result') or {}).get('status') == 'complete' or self._completed_later(child))
 
     def _completed_later(self, child):
         """Whether a later revision completed a document that was first saved with unresolved material."""
-        path = ((child.get('document_result') or {}).get('outputs') or {}).get('document')
+        path = _written(child)
         return bool(path) and any(
             c.get('status') == 'complete' and (c.get('result') or {}).get('status') == 'complete'
             and c['action'].get('target') == path and (c.get('revision_result') or {}).get('after_sha')
@@ -4878,7 +5188,7 @@ class Orchestrator:
                  and (not plan.get('file_needs_proof') or plan.get('policy_version', 0) >= 43)
                  and (item['file'] in eligible or offering
                       and item.get('proof_source') in ('new', 'saved') and not item.get('declined')
-                      and not item.get('blocked') and (plan.get('saved_proofs') or self._current_proofs()))}
+                      and not item.get('blocked') and self._usable_proofs())}
         if not runtime.desktop:
             return paths
         if self.state.get('project_snapshot') is not None or (not reconcile and self._desktop() is None):
@@ -4903,7 +5213,8 @@ class Orchestrator:
                 raise ValueError('This file needs a reviewed proof of the claim, as the user last stated it. Start one with prove '
                                  'if there is none. Then call read_result with this output_name, and save the reviewed text '
                                  'in a later call. A different verdict cannot release this file.')
-            raise ValueError('The requested path does not match the planned save. ' + self._still_to_write())
+            raise ValueError('This path is not available to write_file. For a requested new file, delegate to '
+                             'the appropriate writer with the same conditions. ' + self._still_to_write())
         items = [item for item in self.state['proof_routing']['deliverables'] if item.get('file') == path]
         if len(items) != 1:
             raise ValueError('More than one output claims this destination. Resolve the conflict before saving.')
@@ -4980,10 +5291,10 @@ class Orchestrator:
         messages[-1]['unstarted_request'] = (prior + '\n' if prior else '') + self.state['query']
         pending = []
         route = self.state.get('proof_routing') or {}
-        for item in route.get('deliverables', ()):
+        for item in (*route.get('deliverables', ()), *route.get('next_changes', ())):
             if item.get('kind') == 'reply' or item.get('after_sha') or item.get('artifact_id') or item.get('declined'):
                 continue
-            pending.append({k: copy.deepcopy(item[k]) for k in ('kind', 'file', 'goal_id', 'what', 'inputs', 'producer', 'proof_source', 'blocked', 'unstated', 'rendered', 'linked')
+            pending.append({k: copy.deepcopy(item[k]) for k in ('kind', 'file', 'goal_id', 'what', 'inputs', 'producer', 'proof_source', 'blocked', 'unstated', 'rendered', 'next', 'linked')
                             if k in item})
         # An admitted decision replaces the outstanding list, even when the
         # user withdrew its last file. An interrupted or skipped route cannot.
@@ -5066,12 +5377,14 @@ class Orchestrator:
                 self.state['actions'] += 1
                 pending['status'] = 'running'
             try:
-                self._validate_delegate(function['arguments'])
-                blocker = self._delegate_blocker(pending)
-                if blocker:
-                    results[index] = self._blocked_result(blocker)
-                    continue
-                self._child(pending, function['arguments'])
+                with self._keep_conditions() as undo:
+                    self._validate_delegate(function['arguments'])
+                    blocker = self._delegate_blocker(pending)
+                    if blocker:
+                        undo()
+                        results[index] = self._blocked_result(blocker)
+                        continue
+                    self._child(pending, function['arguments'])
             except (ValueError, TypeError, OSError) as exc:
                 results[index] = {'error': str(exc), 'status': 'invalid_action'}
             else:
@@ -5251,6 +5564,8 @@ class Orchestrator:
 
     def _complete_pending(self, allow_tools=True):
         if not self._private_inspection():
+            from .source_tasks import admit_written
+            admit_written(self.agent.workspace, self.state)
             self._plan_pending()
         # Two passes (6.2): the run-state tools run after the batch's other calls, so that schedule_run's default
         # `after` includes the runs this reply just delegated. Results are matched to calls by id.
@@ -5456,7 +5771,8 @@ class Orchestrator:
         files = [d for d in decision.get('deliverables') or ()
                  if d.get('kind') == 'new_file' or d.get('kind') == 'file_change'
                  and (d.get('producer') == 'office' or d.get('rendered') or decision.get('policy_version', 0) >= 45)]
-        if not files or self.state.get('due'):
+        later = [d for d in decision.get('next_changes') or () if not d.get('declined')]
+        if not (files or later or final and self.state.get('refused_writes')) or self.state.get('due'):
             return ''
         _, children, blocked = self._task_results(decision)
         blocked.update(decision.get('blocked_inputs', {}))
@@ -5483,16 +5799,20 @@ class Orchestrator:
                 (t.get('id') for t in decision.get('later') or ()), self.state.get('later_runs') or ())).get(producer)
                 ) if name and callable(state_of) else None
 
+        def elsewhere_than_asked(item, path):
+            asked = self.state.get('saved_as', {}).get(path) or item.get('file')
+            if asked and Path(path).parts[-len(Path(asked).parts):] != Path(asked).parts:
+                gaps.append(f'The new file is {path}, not {asked}.')
+
         saved, cards, gaps = [], [], []
         state_of = (getattr(self, 'run_tools', None) or {}).get('file_state')
-        created = {(c.get('document_result') or {}).get('outputs', {}).get('document') for c in self.state['children']
-                   if (c.get('document_result') or {}).get('after_sha')}
+        created = {_written(c) for c in self.state['children']} - {None}
         scheduled = {t.get('id') for t, run in zip(decision.get('later') or (), self.state.get('later_runs') or ()) if run}
         # Files saved under names that the plan did not list. They deliver what the user asked for without a name.
         listed = {d.get('file') for d in files}
         unlisted = [(c, Path(path).suffix) for c in self.state['children'] if c not in children.values() and (
-            path := ((c.get('document_result') or {}).get('outputs') or {}).get('document') or (c.get('result') or {}).get('download'))
-            and not {path, c['action'].get('output_name')} & listed]
+            path := _written(c) or (c.get('result') or {}).get('download'))
+            and not {path, _new_file(c)} & listed]
         for item in files:
             name, producer = item.get('file'), item.get('producer')
             if item.get('declined') == 'withdrawn':
@@ -5502,8 +5822,8 @@ class Orchestrator:
             if self._linked_file(item) and ((name in landed if name else landed)
                                             or self._written_by_command(name, self.desktop_command.scope['root'])):
                 continue  # Its evidence is the native receipt of the edit or the file that a command wrote.
-            child = children.get(producer) or next((c for c in reversed(self.state['children']) if name and c['action'].get('output_name')
-                                                    == name and (c.get('result') or {}).get('download')), {})
+            child = children.get(producer) or next((c for c in reversed(self.state['children']) if name and _new_file(c) == name
+                                                    and (c.get('result') or {}).get('download')), {})
             if not child and (not name or item.get('named')) and item['kind'] == 'new_file' and not any(
                     ruled_out(item, e) for e in item.get('inputs') or () if isinstance(e, dict)):
                 kind = Path(name or '').suffix or ('.tex' if item.get('rendered') else None)
@@ -5511,9 +5831,7 @@ class Orchestrator:
                     unlisted.remove(found)
                     child, name = found[0], None
             if not child and name and deferred_file(item):
-                child = next((c for c in reversed(self.state['children'])
-                              if c.get('action', {}).get('output_name') == name
-                              and (c.get('document_result') or {}).get('after_sha')), {})
+                child = next((c for c in reversed(self.state['children']) if _written(c) == name), {})
             if not child and not self._linked_file(item) and self._written_by_command(name):
                 saved.append(name)
                 continue
@@ -5552,7 +5870,8 @@ class Orchestrator:
                     saved.append(name)
                     continue
                 if not revision and any((c.get('result') or {}).get('unchanged') for c in edits):
-                    gaps.append(f"{name or 'The file'} was left unchanged.")
+                    saved.extend({name} & created)
+                    gaps.append(f"{name or 'The file'} was left unchanged" + (' after that.' if name in created else '.'))
                     continue
                 if not revision and any(ruled_out(item, edge) for edge in item.get('inputs') or () if isinstance(edge, dict)):
                     gaps.append(f"{name or 'The conditional edit'} was left unchanged. The reviewed verdict ruled the edit out.")
@@ -5561,6 +5880,7 @@ class Orchestrator:
                         and source == (child.get('writeup_path') or child.get('writeup_copy') or target)
                         and outputs.get('revision')):
                     saved.append(source)
+                    elsewhere_than_asked(item, source)
                     gaps.extend(self._replacements(item))
                     if not item.get('rendered'):
                         continue
@@ -5574,7 +5894,8 @@ class Orchestrator:
                 elif final and name and not (self.state['actions'] or self.state['children']):
                     gaps.append(f'{name} is not changed yet.')
                 elif final or item.get('blocked') or producer in blocked or edits or not producer:
-                    gaps.append(f"No verified revision for {name or 'the requested document'}.")
+                    gaps.append(f"Not made in {name}: {item.get('what')}." if item.get('change') else
+                                f"No verified revision for {name or 'the requested document'}.")
                 continue
             if (child.get('status') == 'complete' and child['action']['mode'] in ('writeup', 'summarize') and not actual
                     and result.get('download') and result.get('document_sha256')):
@@ -5610,8 +5931,7 @@ class Orchestrator:
                 if result.get('status') == 'partial':
                     if not self._completed_later(child):
                         gaps.append(f'{actual} contains unresolved material.')
-                if name and Path(actual).parts[-len(Path(name).parts):] != Path(name).parts:
-                    gaps.append(f'The requested destination {name} was not used.')
+                elsewhere_than_asked(item, actual)
                 gaps.extend(self._replacements(item))
             elif (final and (name or item.get('rendered') or not producer or not child and producer in scheduled) or deferred_file(item) or item.get('blocked') or producer in blocked or producer in ('office', 'write_file')
                   or name and not child and producer in scheduled and stage_of(name, producer) == 'none'
@@ -5625,7 +5945,10 @@ class Orchestrator:
                 if stage == 'cancelled':
                     gaps.append(f'{name} was not written. Its run was cancelled.')
                     continue
-                if not final and name and item.get('what'):
+                if not name:
+                    gaps.append(f"No file was written for: {description.rstrip('.')}.")  # the answer may give it
+                    continue
+                if not final and item.get('what'):
                     description += ' — ' + item['what']
                 gaps.append(f"{description} was not written."
                             + (' No scheduled or running work will write it.' if not final and stage == 'none' else ''))
@@ -5646,13 +5969,53 @@ class Orchestrator:
                     elif runs:
                         gaps.append('Before saving it, call read_result with output_name. Its reviewed inputs: '
                                     + json.dumps(edges))
+        # The plan sets a second change of a file aside (_set_aside_later_edits). Only the model can tell whether it is still needed.
+        for item in () if asking else decision.get('undelivered') or ():
+            # The change can be one of the user's own file of that name.
+            meant = {item.get('file'), self.state.get('saved_as', {}).get(item.get('file'))}
+            if item.get('kind') == 'file_change' and not item.get('change') and item.get('file') in saved and sum(
+                    c['status'] == 'complete' and any(((c.get(k) or {}).get('outputs') or {}).get('document') in meant for k in (
+                        'document_result', 'revision_result')) for c in self.state['children']) < 2:
+                gaps.append(f"No further change was made to {item['file']} for: {str(item.get('what')).rstrip('.')}." if final else
+                            f"The request has a further change of {item['file']}: {item.get('what')}. No work since then made it. "
+                            'Make it now, unless the file has it or a review showed that it is not needed.')
+        for item in () if asking else later:
+            from .proof_routing import verdict_edges
+            name = item['file']
+            verdict = bool(verdict_edges(item['inputs']) or item.get('unstated') or item.get('condition_words'))
+            if any(ruled_out(item, edge) for edge in item['inputs']):
+                gaps.append(f"Left out of {name}, because the reviewed verdict ruled it out: {item.get('what')}")
+            elif self._met(item) and not verdict:
+                # The model decides whether something is left to change. Work that was not told to leave this change out can have made it.
+                what, make = str(item.get('what')).rstrip('.'), f'make it with change={json.dumps(item.get("change"))}'
+                if any(c['status'] == 'complete' and item.get('what') not in (c.get('leaves_out') or ()) and name in (
+                        ((c.get(k) or {}).get('outputs') or {}).get('document') for k in ('document_result', 'revision_result'))
+                       for c in self.state['children']):
+                    gaps.append(f'{name} was changed, but no work said that it makes this change: {what}. Check that it is there.' if final else
+                                f'No work named this change of {name}: {what}. If the file does not have it and it is still needed, {make}.')
+                else:
+                    gaps.append(f'No further change was made to {name} for: {what}.' if final else
+                                f'Not made in {name}: {what}. The work before it is done. If it is still needed, {make}.')
+            elif final or not any(self._input_state(e['task'], PROOF_INPUTS.get(e['if_partial'], 'proved')) == 'pending' for e in item['inputs']):
+                what = f"{name}: {str(item.get('what')).rstrip('.')}."
+                # Its text was read before the save (makes_waiting_change). That is a model's reading, not a fact about the file.
+                read = any(name in [((c.get(k) or {}).get('outputs') or {}).get('document') for k in ('document_result', 'revision_result')]
+                           and item.get('what') in (c.get('leaves_out') or ()) for c in self.state['children'])
+                gaps.append(f'Held back from {what} ' + ('A finished proof could settle its condition, but no work used it.' if self._unmatched(item) else
+                                                         'Its condition is not met.')
+                            + ' A model read the text before it was saved and found no part of it there.' * read if not self._met(item) else
+                            f'No work was started for this change of {what} Its condition is met.' + (
+                                '' if final else f' Make it now, with change={json.dumps(item.get("change"))}.'))
+        if final and not asking:
+            gaps += [f'The last attempt to write {name} was refused.' for name in self.state.get('refused_writes', {})
+                     if name not in saved and name not in self.state.get('declined_changes', ()) and not self._saved_for(name)]
         if not gaps:
             return ''
         if cards:
             gaps.insert(0, ', '.join(cards) + (' is' if len(cards) == 1 else ' are') + ' ready on a card, not in the folder.')
         if saved:
-            gaps.insert(0, 'Saved ' + ', '.join(saved) + '.')
-        return '\n\n'.join(gaps)
+            gaps.insert(0, 'Saved ' + ', '.join(dict.fromkeys(saved)) + '.')
+        return '\n\n'.join(dict.fromkeys(gaps))
 
     def _written_by_command(self, name, root=None):
         """A command that succeeded in this turn can write a file without a writer's receipt. Look at the file."""
@@ -5669,18 +6032,49 @@ class Orchestrator:
     def _replacements(self, item):
         """Say what this file relies on when it differs from the plan. Users see requests, not the names inside a plan."""
         from .proof_routing import PROOF_INPUTS
-        children = self._task_results(self.state.get('proof_routing') or {})[1]
+        tasks, children, _ = self._task_results(self.state.get('proof_routing') or {})
         planned = {(children.get(e['task']) or {}).get('run', e['task']) for e in item.get('inputs') or ()
                    if e.get('task') and e.get('if_partial') in PROOF_INPUTS}
         proofs = [c for c in self.state['children'] if c['action']['mode'] == 'prove' and c.get('run')]
         others = [(c.get('result') or {}).get('reviewed_claim') or c['action']['request'] for c in proofs
                   if (planned or len(proofs) > 1) and c['run'] in item.get('proof_outcomes', {}) and c['run'] not in planned]
         why = 'another proof than planned' if planned else 'one of several proofs'
+        if len(planned) > len(item.get('proof_outcomes') or {}) > 0:  # one proof stands for several
+            others = [(c.get('result') or {}).get('reviewed_claim') or c['action']['request'] for c in proofs if c['run'] in item['proof_outcomes']]
+            why = f'fewer proofs than the {len(planned)} planned'
         words = item.get('condition_words')
         return [f"{item['file']} {'has another condition' if item.get('inputs') else 'no longer waits for a verdict'}, "
                 f"because you wrote: {words}"] * bool(words) + [
             f"{item['file']} relies on {why}. Its claim: {claim}" for claim in others] + [
-            f"{item['file']} was planned after work that did not succeed: {work}" for work in item.get('released') or () if work != EARLIER_STEP]
+            note for release in item.get('released') or ()
+            if (note := self._release_notice(item['file'], release, tasks, children))]
+
+    def _release_notice(self, name, release, tasks, children):
+        """Only describe a separate review. Matching inputs do not prove that two assignments asked the same
+        question, and this notice cannot release a file. Earlier saves kept only the request."""
+        from .router import evidence_ready
+        if isinstance(release, str):
+            release = {'request': release}
+        request, key = release.get('request'), release.get('task')
+        if not request or request == EARLIER_STEP:
+            return ''
+        failure = f'{name} was planned after work that did not succeed: {request}'
+        if not key or key in children:
+            return failure  # An attempted task keeps its own failure.
+        task = next((t for t in tasks if t.get('id') == key and t.get('request') == request), {})
+        path = _written(children.get(task.get('manuscript')) or {})
+        if not path or task.get('mode') not in REVIEWERS:
+            return failure
+        writer = next((c for c in reversed(self.state['children']) if _written(c) == name), {})
+        inputs = dict(writer.get('source_key') or ())
+        if not all(inputs.get(f) for f in (path, *(task.get('files') or ()))):
+            return failure
+        for child in self.state['children']:
+            if (child['status'] == 'complete' and child['action']['mode'] == task['mode']
+                    and evidence_ready(task['mode'], child.get('result')) and dict(child.get('source_key') or ()) == inputs):
+                return (f'The original review step for {name} was blocked. A separate review finished '
+                        f'on the same version of {path} given to the writer of {name}.')
+        return failure
 
     def _parent_delivery(self):
         """Only the Assistant can account for its own file tools, even after a worker succeeded.
@@ -5712,12 +6106,22 @@ class Orchestrator:
                     or decision.get('blocked_inputs') or self._intervening_request())
 
     def _append_result(self, pending, result, extra=None):
+        from .proof_routing import FILE_WORKERS
         # Revalidation can refuse a saved child before launch, including on a serial resume.
         if (pending.get('child_id') and pending['call']['function']['name'] == 'delegate'
                 and result.get('status') in ('invalid_action', 'blocked')):
             child = next((c for c in self.state['children'] if c['id'] == pending['child_id']), None)
             if child and child['status'] == 'pending' and not child.get('job_id') and not child.get('run'):
                 child.update(status='complete', result=copy.deepcopy(result))
+        call = pending['call']['function']
+        if call['name'] in ('delegate', 'write_file', 'create_office') and isinstance(given := call['arguments'], dict) and (
+                call['name'] != 'delegate' or given.get('mode') in (*FILE_WORKERS, 'revise')) and (
+                name := next((given[k] for k in ('output_name', 'target', 'path', 'name') if isinstance(given.get(k), str)), None)):
+            # What the app refused, for the final account. Work that starts later on the same file clears it.
+            refused = self.state.setdefault('refused_writes', {})
+            refused.pop(name, None)
+            if result.get('status') == 'invalid_action':
+                refused[name] = True
         value = result.get('result') or {}
         # A write-up that stopped for missing material goes back to the main agent once in a turn; the second time,
         # its needs are the reply (see _document_answer). What to do next is told to the model in its tool result.
@@ -5748,14 +6152,9 @@ class Orchestrator:
         pending['progress'] = self._made_progress(pending, result)
         if result.get('mode') == 'tikz' and talk_step(pending['call']['function']['arguments']) == TALK_DRAW:
             return  # The writer accounts for this drawing, including a failed or missing one.
-        error = value.get('error') if isinstance(value, dict) else None
-        if (isinstance(error, dict) and error.get('retryable') is False
-                and error.get('scope') == 'execution'):
-            self.state['force_final'] = True
-            self._warning('The selected operation cannot continue with unchanged inputs. Reporting saved findings and the concrete blocker.')
         required = self._required_worker(pending)
         # Another document in this batch may still return missing material. Do not close its recovery
-        # path just because a sibling finished first. Execution, budget and proof stops still apply.
+        # path just because a sibling finished first. Budget and proof stops still apply.
         decision = self.state.get('proof_routing') or {}
         missing = False
         if decision.get('later'):
@@ -5796,10 +6195,6 @@ class Orchestrator:
             self._warning(WRITEUP_NEEDS)
         if not finish:
             return
-        if written:
-            # A delivered document ends the turn: the user writes up results they checked, so no
-            # critique of it and no second version; its ready message is the reply.
-            self.state['force_final'] = True
         if (self.state.get('automatic_source_mode') == 'explore'
                 and isinstance(value, dict) and value.get('source_excerpt')
                 and result.get('mode') == 'explore'):
@@ -6057,7 +6452,7 @@ class Orchestrator:
         """A write-up or summary of this turn delivered a document (its message is in its result)."""
         return not self._delivery_pending() and any(
             c['action']['mode'] in ('writeup', 'summarize') and c['status'] == 'complete'
-            and (c.get('result') or {}).get('answer') and not _needs_input(c.get('result'))
+            and (c.get('result') or {}).get('answer') and c['result'].get('status') in ('complete', 'partial')
             for c in self.state['children'])
 
     def _review_offer(self):
@@ -6223,7 +6618,7 @@ class Orchestrator:
                 continue
             # A parallel sibling cannot have acted on this need. Match the hand-back receipt in the
             # lookup's saved input, even after resumption, without interpreting the model's prose.
-            for msg in (child.get('context') or {}).get('messages', []):
+            for msg in resolve(self.state, child.get('context') or {}).get('messages', []):
                 if msg.get('role') == 'tool' and msg.get('tool_name') == 'delegate':
                     try:
                         receipt = loads(msg['content'])
@@ -6312,7 +6707,9 @@ class Orchestrator:
                     receipt = {'job_id': child.get('job_id'), 'child_id': child['id'], 'mode': mode, 'run': rid,
                                'status': 'paused', 'error': {'code': error.get('code'), 'message': error.get('message'),
                                                              'retryable': True},
-                               'note': 'The run paused after a provider error. Resume, beside the message box, continues it.'}
+                               'note': ('The run could not continue.' if error.get('code') == 'not_continued' else
+                                        'The run paused after a provider error.')
+                                       + ' Resume, beside the message box, continues it.'}
                 self.state['messages'].append({'role': 'assistant', 'content': '', 'work_update': rid, 'tool_calls': [
                     {'id': call_id, 'type': 'function',
                      'function': {'name': 'read_result', 'arguments': {'job_id': child['id']}}}]})
@@ -6429,7 +6826,7 @@ class Orchestrator:
     def _attach_inputs(self, task, runs, required=(), *, saved_proof=False, prior=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""
         from .proof_routing import WRITERS
-        from .router import accepts_outcome, verdict_text
+        from .router import accepts_outcome, evidence_ready, verdict_text
         from .web_research import usable_partial_input
         read = getattr(self.agent, 'used_result', None)
         used = []
@@ -6447,9 +6844,12 @@ class Orchestrator:
                 if verdict or run in required or selected:
                     raise ValueError(f'Required result {run} could not be read.')
                 continue
+            saved = found['text']
             partial = (found.get('mode') == 'web_research' and found.get('status') in ('partial', 'incomplete')
                        and usable_partial_input(found))
             success = found.get('evidence_ready')
+            if success is False and found.get('mode') == 'revise':     # what holds depends on who reads the file
+                success = evidence_ready('revise', found, reader=task['mode'])
             if found.get('mode') == 'prove':
                 expected = task.get('proof_outcomes', {}).get(run, 'either')
                 outcome, claim = found.get('reviewed_outcome'), found.get('reviewed_claim')
@@ -6469,9 +6869,16 @@ class Orchestrator:
                 used.append(run)
                 continue
             has_proof |= found.get('mode') == 'prove'
+            if task['mode'] in REVIEWERS:
+                # A Write-up's result is the document. That of another writer is its own account of a file.
+                if found.get('mode') not in WRITERS or found['mode'] == 'writeup':
+                    task['request'] += EXAMINED_RESULT.format(skill=found.get('skill'), run=run) + saved
+                    used.append(run)
+                continue
             if found.get('mode') == 'prove' and writer:
                 prefix = REVIEWED_PROOF if success else USED_UNREVIEWED.format(run=run, status=found.get('status') or 'unknown')
             elif found.get('mode') == 'prove' and not success:
+                # Its objections are in the conversation, for the workers that may read them. A request is read by all.
                 prefix = f'\n\nEarlier argument ({run}). Check any step you rely on independently.\n\n'
             elif found.get('mode') == 'web_research':
                 issues = (found.get('web_diagnostics') or {}).get('issues')
@@ -6572,6 +6979,12 @@ class Orchestrator:
                 check_calculation_inputs(args, inputs['execution_results'])
             else:
                 args['request'] += inputs['request']
+            # It works on the file that this request saved, not on an older file of that name. A reviewer always needs the file.
+            made = [path for c in self.state['children'] if c.get('run') in entry['inputs'] and c['action']['mode'] in ('document', 'tikz')
+                    and args['mode'] in REVIEWERS and (path := _written(c))]
+            args['files'] = list(dict.fromkeys([*made, *(self._saved_for(f) or f for f in args['files'])]))
+            if args.get('target'):
+                args['target'] = self._saved_for(args['target']) or args['target']
 
         def drop():
             self.state['due'] = [e for e in self.state.get('due') or [] if e.get('run') != rid]
@@ -6682,7 +7095,7 @@ class Orchestrator:
                                       'updates': (earlier.get('updates') or []) + copy.deepcopy(wake.get('updates') or [])}
 
     def _answer_now(self):
-        """End this step with an answer. Unlike a spent budget or a failed execution, it does not bind the next step."""
+        """End this step with an answer. Unlike a spent budget, it does not bind the next step."""
         if not self.state['force_final']:
             self.state.update(force_final=True, final_step=True)
 
@@ -6856,6 +7269,11 @@ class Orchestrator:
                 if (open_runs and self.state.get('decision_asked') != open_runs
                         and any(t['function']['name'] == 'start_run' for t in payload.get('tools') or ())):
                     self.state['decision_asked'] = open_runs  # Words start or cancel nothing. Ask once for the call.
+                    self._save()
+                    continue
+                if self._can_remind_writeup(payload):
+                    # A reply cannot start this plan. Give the Assistant one chance to act or explain.
+                    self.state['writeup_decision_asked'] = self.state['main_calls']
                     self._save()
                     continue
                 assistant['content'] = self._offer_reply(assistant['content'])

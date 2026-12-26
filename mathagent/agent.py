@@ -120,6 +120,9 @@ ANSWER_NOW = ('You reached your output limit before giving an answer. Write your
 RESULTS_ONLY = ('No further tools are available. Write your final answer now from the results above: what you '
                 'established, the values your runs printed, and what remains open. Report results only; do not '
                 'announce further checks, runs or reading.')
+# Said once, with the tools still there. A worker asked for an edit can only make it with a tool.
+REPEATED = ('The last three tool rounds repeated earlier calls or failed. Their results have not changed. Go on with '
+            'what you have: make the change you were asked for, try another way, or answer and say what is missing.')
 
 
 _PAGED_READS = {'read_file', 'search_text', 'list_files', 'read_page', 'search_page', 'open_url', 'read_references',
@@ -263,6 +266,7 @@ class Agent:
         self.history = []
         self.last_stats = {}
         self.last_stop_reason = ''
+        self.tools_withdrawn = ''
         # Helpers sometimes share their parent's client. Preserve that task's
         # frozen visual context; newly constructed clients start empty. Pages
         # the parent's reading looked at stay with that reading.
@@ -307,21 +311,27 @@ class Agent:
         return schemas
 
     def source_fits(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
-        """Fit the actual fresh-turn request, including schemas, images and the current shared input allowance."""
+        return not self.fit_refusal(query, tools=tools, minimum=minimum, history=history)
+
+    def fit_refusal(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
+        """Why the actual fresh-turn request cannot be sent, or ''. It counts the schemas, the images and the current
+        shared input allowance."""
         from .call_policy import CallContextError
         system, context, message = self._turn_messages(query, None)
         desired = int(min(self.predict, getattr(self.client, 'remaining_tokens', self.predict)))
         if desired < minimum:
-            return False
+            return f'Only {desired} output tokens remain, below the required {minimum}.'
         prior = [{key: value for key, value in row.items() if key not in ('thinking', 'reasoning', 'reasoning_content')} for row in history]
         turn = with_notebook_evidence([*prior, message], getattr(self, 'notebook_source', ''), len(prior))
         schemas = self._schemas() if tools else []
         payload = self._payload([system, *context, *turn], schemas, self.think, desired, 0)
         try:
             _, fit = self._allocate(payload, desired, context, minimum=minimum)
-        except CallContextError:
-            return False
-        return fit['input_tokens'] <= getattr(self.client, 'remaining_input_tokens', float('inf'))
+        except CallContextError as exc:
+            return str(exc)
+        left = getattr(self.client, 'remaining_input_tokens', float('inf'))
+        return '' if fit['input_tokens'] <= left else (
+            f'The request needs {fit["input_tokens"]} input tokens; {int(left)} remain in the input allowance.')
 
     def _payload(self, messages, tools, think, predict, round_no):
         payload = {'model': self.model, 'messages': messages, 'stream': True, 'think': think,
@@ -408,6 +418,7 @@ class Agent:
                 message.pop(key, None)
         self.last_stats = {}
         self.last_stop_reason = ''
+        self.tools_withdrawn = ''  # why this run had to answer without its tools
         recovery_notes = ''
         system, context, message = self._turn_messages(query, instruction)
         user_index = len(messages)
@@ -436,7 +447,7 @@ class Agent:
         round_no, answer_now, forced_final = -1, False, False
         continued = 0
         context_cap = None
-        repetition_retry = False
+        repetition_retry = call_retry = False
         repeated_provider = None
         while True:
             round_no += 1
@@ -499,7 +510,7 @@ class Agent:
             payload = self._payload([system, *context, *messages], tools, self.think and not answer_now, predict, round_no)
             # The complete native request is counted, including tool schemas.
             # Context fitting adjusts output room, never mathematical premises.
-            from .call_policy import (CallContextError, prefer_different_upstream, REPETITION_RECOVERY,
+            from .call_policy import (CALL_RECOVERY, CallContextError, prefer_different_upstream, REPETITION_RECOVERY,
                                       wire_output_cap)
             final_request = None
             excerpts_only = False
@@ -530,6 +541,8 @@ class Agent:
                 if repetition_retry:
                     prefer_different_upstream(payload, repeated_provider)
                     payload['messages'][0] = dict(system, content=system['content'] + '\n\n' + REPETITION_RECOVERY)
+                elif call_retry:
+                    payload['messages'][0] = dict(system, content=system['content'] + '\n\n' + CALL_RECOVERY)
                 if recovery_notes:
                     payload['messages'] = copy.deepcopy(payload['messages'])
                     payload['messages'][-1]['content'] += ('\n\nUNVERIFIED WORKING NOTES (final excerpt of generated reasoning):\n'
@@ -597,6 +610,7 @@ class Agent:
                                 tasks.deliver(messages, final=True, can_revise=False)
                             messages.append({'role': 'user', 'content': RESULTS_ONLY})
                             tools, forced_final = [], True
+                            self.tools_withdrawn = 'no room was left for further tool results'
                             payload.pop('tools', None)
                             emit('notice', 'No room for further tools. Requesting the findings.')
                             continue
@@ -620,7 +634,7 @@ class Agent:
             emit('start', '')
             # A spontaneous final can race a result. Publish it only when all requested evidence has been seen.
             buffer_text = bool(tools and tasks and tasks.pending_receipts(messages))
-            from .backends import RepetitionLoop
+            from .backends import RepetitionLoop, ToolCallError
             from .deepinfra import DeepInfraRefusal
             try:
                 assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text, replay_private, context)
@@ -639,18 +653,21 @@ class Agent:
                 context_cap = wire_output_cap(self.client, payload)
                 round_no -= 1
                 continue
-            except RepetitionLoop as exc:
+            except (RepetitionLoop, ToolCallError) as exc:
+                # Nothing of such a reply was kept or run, so the same step can be asked again, once.
                 self.last_stats = dict(exc.stats)
                 emit('discard', '')
-                if repetition_retry:
+                if repetition_retry or call_retry:
                     raise
-                emit('notice', f'{exc} Retrying this step with the completed tool results.')
-                repetition_retry = True
-                repeated_provider = exc.provider
+                emit('notice', f'{str(exc).rstrip(".")}. Retrying this step with the completed tool results.')
+                if isinstance(exc, RepetitionLoop):
+                    repetition_retry, repeated_provider = True, exc.provider
+                else:
+                    call_retry = True
                 round_no -= 1
                 continue
             context_cap = None
-            repetition_retry = False
+            repetition_retry = call_retry = False
             recovery_notes = ''
             if done:
                 acknowledge = getattr(self.workspace, 'acknowledge_page_views', None)
@@ -738,7 +755,9 @@ class Agent:
                 if feedback:
                     advice = feedback(messages[-len(calls):])
                     if advice:
-                        messages.append({'role': 'user', 'content': advice})
+                        said, repeated = advice
+                        progress &= not repeated  # The workspace compares the records themselves.
+                        messages.append({'role': 'user', 'content': said})
                 # Images a tool of this round rendered for the model (Revise's look_document) follow the results.
                 shown = getattr(self.workspace, 'take_images', None)
                 shown = shown() if shown else None
@@ -746,11 +765,15 @@ class Agent:
                     from . import images
                     messages.append(images.shown(self, messages, *shown))
                 stalled_rounds = 0 if progress else stalled_rounds + 1
-                if open_ended and stalled_rounds >= 3:
-                    emit('notice', 'The last three tool rounds repeated earlier work or failed. Requesting the findings.')
+                if open_ended and stalled_rounds == 3:
+                    messages.append({'role': 'user', 'content': REPEATED})
+                elif open_ended and stalled_rounds >= 6:
+                    self.tools_withdrawn = 'six tool rounds in a row repeated earlier work or failed'
+                    emit('notice', 'The last six tool rounds repeated earlier work or failed. Requesting the findings.')
                     messages.append({'role': 'user', 'content': RESULTS_ONLY})
                     forced_final = True
                 elif round_no + 1 == self.max_rounds:
+                    self.tools_withdrawn = 'the limit of tool rounds was reached'
                     emit('notice', 'Tool-round limit reached. Requesting a final answer without further tools.')
                     messages.append({'role': 'user', 'content': RESULTS_ONLY})
                     forced_final = True

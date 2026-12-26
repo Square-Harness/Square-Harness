@@ -221,7 +221,10 @@ def validate_plan(plan, files=(), max_effort='high', task_limit=None):
         if (mode == 'prove' and task.get('claim') not in ('target', 'variant')) or (mode != 'prove' and 'claim' in task):
             raise ValueError(f'{name}: every prove task must include claim="target" or claim="variant"; omit claim for other modes.')
         if task.get('claim') == 'variant' and not deps and not task.get('fixed_case'):
-            raise ValueError('An evidence-selected variant Proof needs an earlier evidence task.')
+            if 'candidate' not in task:
+                raise ValueError(f'{name} is a variant Proof with no statement. Put the statement in candidate and set fixed_case, or '
+                                 'name in after the task that finds it.')
+            task['fixed_case'] = True  # no evidence comes before it, so nothing could choose another statement
         if 'candidate' in task:
             if task.get('claim') != 'variant':
                 raise ValueError('Only a variant Proof can carry a fallback proposition.')

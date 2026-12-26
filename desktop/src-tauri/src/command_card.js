@@ -501,7 +501,7 @@
   const toggled = (element, open = true, brought = false) => element.getRootNode().host.dispatchEvent(new CustomEvent('toggle', {detail:{open, brought}}))
 
   // What waits for the user, in place under its reply: what it is for, what it would do, then the answers.
-  function request(kind, purpose) {
+  function request(kind, purpose, source) {
     const element = node('div', null, 'request'), line = node('div', null, 'request-line'), state = node('span', labels.pending, 'state')
     const body = node('div', null, 'request-body'), foot = node('div', null, 'request-foot')
     const said = node('div', null, 'said'), error = node('p', null, 'error'), actions = node('div', null, 'controls')
@@ -512,7 +512,9 @@
     error.setAttribute('role', 'alert')
     line.append(square('waiting'), node('p', purpose, 'purpose'), state)
     foot.append(error, said, actions)
-    element.append(line, body, foot)
+    element.append(line)
+    if (source) element.append(node('p', source))
+    element.append(body, foot)
     watchHeight(element, body)
     return { element, body, said, error, actions }
   }
@@ -523,8 +525,12 @@
   }
   function approval(s, job) {
     // `network` is there when the command runs without it.
-    const { id, workdir, background, reason, command, policy_reason, ask_first, network } = job
-    const { element, body, said, error, actions } = request('Command', reason)
+    const { id, workdir, background, reason, command, policy_reason, ask_first, network, model } = job
+    // The broker names the provider and model of this call, even if the user
+    // has since picked another one in the composer.
+    const lines = command.split(/\r\n?|\n/).length
+    const { element, body, said, error, actions } = request('Command', reason,
+      (model || recipientLabel(s.data.provider)) + ' · ' + plural(lines, 'line'))
     const sheet = node('div', null, 'sheet'), where = node('p')
     sheet.append(script(node('pre', null, 'script'), command))
     where.append('In ', node('code', workdir), button(s, 'Change folder…', 'quiet', () => send(s, 'command_folder', { id }, error)))
@@ -543,8 +549,8 @@
 
   // Ask first opens a linked folder only once the user agrees, for one message or for the conversation.
   function readRequest(s, id, turn) {
-    const { workspace, provider, epoch } = s.data
-    const { element, body, said, error, actions } = request('Reading', 'Let Square read this folder?')
+    const { workspace, provider, epoch, reading } = s.data
+    const { element, body, said, error, actions } = request('Reading', 'Let Square read this folder?', reading.model)
     body.append(node('code', workspace, 'path'))
     said.append(recipientLabel(provider) + ' receives the files that Square opens for your request, without common credential files. You still review each edit and command.')
     const decide = (allow, remember) => {
@@ -982,6 +988,7 @@
       intent = id
       for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.className === id))
       const editing = id === 'edit'
+      confirm.textContent = editing ? 'Use entire folder for Edit' : 'Use for next message'
       picker.box.hidden = editing
       shellLabel.hidden = !editing
       description.textContent = {
@@ -1540,7 +1547,7 @@
       function describe(file) {
         const outcomes = {Undone:'undone', Partial:'partly undone', Conflict:'changed since', Unknown:'could not be checked', Unchanged:'not applied'}
         const kinds = undoing ? {create:'comes back', delete:'goes away'} : {create:'new', delete:'deleted'}
-        const note = [file.from ? 'moved from ' + file.from : kinds[file.kind],
+        const note = [file.from ? 'moved from ' + file.from : kinds[file.kind], file.permissions && 'Permissions ' + file.permissions,
           !proposed && !undoing && files.length > 1 && outcomes[file.status]].filter(Boolean).join(' · ')
         return [node('code', file.path), node('span', note, file.kind === 'delete' && !undoing ? 'note minus' : 'note'), total(file.parts)]
       }
@@ -1566,7 +1573,7 @@
           place.append(part.rows.length ? textBlock(part.rows, side) : node('p', file.from ? 'The text is the same.' : 'The file is empty.', 'nothing'))
           block.append(place)
         }
-        if (!file.parts.length) block.append(node('p', file.from ? 'The text is the same.' : 'The text of this edit is no longer kept.', 'nothing'))
+        if (!file.parts.length) block.append(node('p', file.from || file.permissions ? 'The text is the same.' : 'The text of this edit is no longer kept.', 'nothing'))
         return block
       }
 
@@ -1586,10 +1593,14 @@
       else if (view.files.some(file => file.undone)) notes.push(node('p', 'The whole edit' + (whole ? 's' : '') + ', with the parts you undid since.'))
       else if (whole && !files.length) notes.push(node('p', 'These edits cancel out: every file is as it was before the reply.'))
       if (view.warning) notes.push(node('p', view.warning, 'caution'))
-      for (const deleted of [false, true]) {
-        const open = files.filter(file => file.existing && (file.kind === 'delete') === deleted).map(file => file.path)
-        if (open.length) notes.push(node('p', (files.length === 1 ? 'This file has' : open.join(', ') + (open.length === 1 ? ' has' : ' have')) + ' changes not committed yet.'
-          + (!deleted ? '' : open.length === 1 ? ' They are deleted with it.' : ' They are deleted with them.')))
+      // Check the original rows before a move folds its source into the destination.
+      if (proposed && view.files.some(file => file.existing === null)) {
+        notes.push(node('p', 'Git status unavailable. Check for uncommitted changes before applying this edit.', 'caution'))
+      }
+      for (const file of view.files) if (file.existing) {
+        const deletion = file.kind === 'delete' && !view.moves?.some(([from]) => from === file.path)
+        notes.push(node('p', file.path + ' has uncommitted changes (' + file.existing + ').'
+          + (deletion ? ' They will be deleted with the file.' : ''), 'caution'))
       }
       if (files.length === 1) {
         const which = node('p', null, 'which'), [path, note, size] = describe(files[0])
@@ -1670,7 +1681,7 @@
 
   // An edit that waits: a request like a command's, with its text in it.
   function editRequest(s, item) {
-    const asked = request('Edit', item.description)
+    const asked = request('Edit', item.description, item.model)
     return { ...asked, ...editView(s, item.id, asked, true) }
   }
   // An edit that was made, or drafted: one line where it happened, which opens on its text. `whole`: all those of a reply.
@@ -1963,7 +1974,7 @@
     }
     if (s.data.reading) {
       const { turn } = s.data.reading, id = 'read ' + turn
-      asking(id, JSON.stringify([s.data.epoch, turn]), () => readRequest(s, id, turn), standsIn(null, turn, true, true))
+      asking(id, JSON.stringify([s.data.epoch, turn, s.data.reading.model]), () => readRequest(s, id, turn), standsIn(null, turn, true, true))
     }
 
     // The commands. One that waits is a request, and becomes a line once it is decided.

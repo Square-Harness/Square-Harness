@@ -170,7 +170,7 @@ export function deriveAgents(chat: Chat, proofs: ProofListItem[] = [], research:
     const state: RunState = status === 'finished' || (report?.variant === 'limited' && agent.answer_id) ? 'done'
       : pausedHere && !spent ? 'paused' : status === 'stopped' || (operational && spent) || held ? 'stopped' : status === 'failed' ? 'failed' : 'working'
     const steps = proof ? proofSteps(proof) : job ? (job.kind === 'writeup' ? writeupSteps(job) : researchSteps(job))
-      : laneSteps({ ...agent, status: state === 'done' ? 'finished' : state === 'stopped' ? 'stopped' : status, outputs: item?.outputs, partial })
+      : laneSteps({ ...agent, status: state === 'done' ? 'finished' : state === 'stopped' ? 'stopped' : status, outputs: item?.outputs, partial, interpreted: item?.interpreted })
     // A finished proof or report ends on its card in the words of its page. A write-up's page has its own.
     if (status === 'finished' && !report) {
       if (proof && !proof.running && proof.version === 2 && proof.attempts?.length) look = { label: lineOf(steps.now), variant: proofSquare(proof) }

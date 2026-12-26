@@ -740,17 +740,21 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const again = paused ? openChains?.find((chain) => chain.private) : undefined
   // The message a reply answers can go back in the box, when it is empty, to be sent again: its words, files and passages.
   // The answers to a card of questions go back on the card, which is open again (Transcript), not here.
-  const boxEmpty = !draft.trim() && !attachments.length && !quotes.length
+  // Stop and Resume may finish after another draft was started, sent or cleared.
+  // Invalidate the whole restore together on any edit or when leaving the conversation.
+  const draftVersion = useRef(0)
+  useLayoutEffect(() => () => { draftVersion.current++ }, [id, draft, selectedCall, attachments, quotes, uploading, sending])
+  const boxEmpty = !draft.trim() && !attachments.length && !quotes.length && !uploading && !sending
   const messageOf = (chain: string) => !boxEmpty ? -1
     : transcript.findIndex((item) => item.role === 'user' && !item.starts && !item.answers && item.chain === chain)
   const putBack = (chain: string) => {
     const at = messageOf(chain)
     if (at < 0) return
     const item = transcript[at], text = asTyped(transcript, at)
-    setDraft((now) => now.trim() ? now : text)
-    setSelectedCall((now) => now ?? (free ? typedCall(text, true) : null))
-    setAttachments((now) => now.length ? now : (item.attached_files || []).filter((path) => !item.quote_only?.includes(path)))
-    setQuotes((now) => now.length ? now : item.quotes || [])
+    setDraft(text)
+    setSelectedCall(free ? typedCall(text, true) : null)
+    setAttachments((item.attached_files || []).filter((path) => !item.quote_only?.includes(path)))
+    setQuotes(item.quotes || [])
   }
   // Pause, Resume and Stop beside the message box: Pause all, Resume all and Stop all of the conversation (the reply
   // being written and every job). A refusal brings the current state, and the buttons redraw from it. A first reply
@@ -760,8 +764,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setActing(action)
     setSendError('')
     const stopped = action === 'stop' && step?.live ? step : undefined
+    const version = draftVersion.current
     try {
       const result = await conversationAction(id, action, conversation?.version)
+      if (version !== draftVersion.current) return
       if (stopped?.kind === 'first' && stopped.chain && !result.state.chains?.some((chain) => chain.id === stopped.chain && chain.runs.length)) putBack(stopped.chain)
       if (action === 'resume' && again) { putBack(again.id); toMessageBox() }
     } catch (reason) { setSendError((reason as Error).message) } finally { setActing(null) }

@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from .. import manuscript
+from ..tools import editor_lines
 
 
 _WORD = re.compile(r"[^\W_]+|[=<>+*/^|−-]")
@@ -19,6 +20,7 @@ _PROSE = re.compile(r"(?<![\w\\])[^\W\d_]{2,}(?:\s+[^\W\d_]{2,})+\b")
 
 def _tex_lines(tex):
     """Keep physical rows, restoring names and references printed by TeX counters."""
+    tex = editor_lines(tex)
     structure = manuscript.build(tex, "paper.tex")
     numbers = {unit["label"]: unit["number"] for unit in structure["units"]
                if unit["label"] and unit["number"]}

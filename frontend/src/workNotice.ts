@@ -50,10 +50,10 @@ export function workNotice(text: string): string {
     .replace(/\b(?:SHA-?256[ :=]*)?[a-f\d]{64}\b/gi, 'the recorded statement')
 }
 
-export function activityCaption(item: { kind: string; text: string }): string {
+export function activityCaption(item: { kind: string; text: string; tool?: string }): string {
   if (item.kind === 'result') return ''
   if (item.kind !== 'tool') return workNotice(item.text)
-  const tool = item.text.replace(/^Using /, '').match(/^[a-z][a-z0-9_]*/i)?.[0] || ''
+  const tool = item.tool || item.text.replace(/^Using /, '').match(/^[a-z][a-z0-9_]*/i)?.[0] || ''
   return TOOLS[tool] || (/search|lookup/i.test(tool) ? 'Searching the literature' : 'Consulting a research tool')
 }
 

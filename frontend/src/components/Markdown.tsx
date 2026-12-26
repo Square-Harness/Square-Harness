@@ -27,6 +27,7 @@ import { citationChat, citationTarget, openViewer, useRoute, viewerHref, type Vi
 import { folderVersion } from '../format'
 import { fileName, linkTarget, type Place } from '../links'
 import { viewerNotes } from '../resultPlaces'
+import { getState } from '../store'
 import { CopyButton, useLoad } from './common'
 import { CreateFile } from './BlockFile'
 import { FileIcon } from './Icons'
@@ -78,7 +79,11 @@ function MarkdownLink({ href, base, children, ...props }: AnchorProps & { base: 
 function FileLink({ path, lines, page, title, children, ...props }: AnchorProps & { path: string } & Place) {
   const route = useRoute()
   const jobs = useContext(ReportJobs)
-  const target: ViewerTarget = { kind: 'file', path, ...(lines && { lines }), ...(page && { place: { page, y: 0 } }) }
+  // A report names the source relative to the open folder. The viewer
+  // expects the full path, even if a place lookup fails or opens in a new tab.
+  const folder = jobs.length ? getState().status?.workspace_path : ''
+  const target: ViewerTarget = { kind: 'file', path: folder ? folder + '/' + path : path,
+    ...(lines && { lines }), ...(page && { place: { page, y: 0 } }) }
   const at = lines ? (lines.end > lines.start ? `, lines ${lines.start}–${lines.end}` : `, line ${lines.start}`) : page ? `, page ${page}` : ''
   return <a {...props} href={viewerHref(route, target)} data-file={path} title={title || path + at} onClick={event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -90,7 +95,10 @@ function FileLink({ path, lines, page, title, children, ...props }: AnchorProps 
       viewerNotes.set(now.path, { text: now.state === 'edited' ? 'These lines were edited after the report.'
         : now.state === 'removed' ? 'The lines the report speaks of are no longer in this file. They stood here.' : '' })
       openViewer({ ...target, path: now.path, ...(now.start && now.end && { lines: { start: now.start, end: now.end } }) })
-    }, () => openViewer(target))
+    }, () => {
+      viewerNotes.set(target.path, { text: 'The current location could not be verified. Showing the original position.' })
+      openViewer(target)
+    })
   }}>{children}</a>
 }
 

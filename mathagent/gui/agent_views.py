@@ -200,9 +200,9 @@ def _legacy_receipts(items, start, stop):
     return result
 
 
-def agents(chat, *, current_only=False, states=None):
+def agents(chat, *, current_only=False, states=None, work=None):
     """The worker lanes of the conversation. `states`: the chains whose children are read (default: the newest
-    chain and every older open one); a child's worker fields come from its run's checkpoint while it runs."""
+    chain and every older open one); a child's worker fields come from its run's own file while it runs (`work`)."""
     from . import store
     if states is None:
         states = store.all_chains(chat)
@@ -212,7 +212,7 @@ def agents(chat, *, current_only=False, states=None):
         for child in chain.get('children') or []:
             if isinstance(child, dict):
                 owner.setdefault(id(child), chain)
-    children = [store.child_view(chat, child) for chain in states for child in chain.get('children') or []
+    children = [store.child_view(chat, child, work) for chain in states for child in chain.get('children') or []
                 if isinstance(child, dict)]
     owners = [owner[id(child)] for chain in states for child in chain.get('children') or [] if isinstance(child, dict)]
     chain_of = {child.get('id'): chain for child, chain in zip(children, owners)}

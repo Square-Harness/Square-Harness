@@ -7,8 +7,8 @@ import type { Agent, TranscriptItem } from '../api'
 import { plural } from '../format'
 import { stepsAt, type Step, type WorkerSteps } from '../workerSteps'
 
-/** `partial`: it kept a result it could not finish, or a problem it reported is still open (OPEN_PROBLEM). */
-type Lane = Pick<Agent, 'mode' | 'status' | 'stage' | 'tools' | 'timeline'> & { error?: Agent['error']; outcome?: string; outputs?: TranscriptItem['outputs'] | null; partial?: boolean; run?: Agent['run'] }
+/** `partial`: it kept a result it could not finish, or a problem it reported is still open. */
+type Lane = Pick<Agent, 'mode' | 'status' | 'stage' | 'tools' | 'timeline'> & { error?: Agent['error']; outcome?: string; outputs?: TranscriptItem['outputs'] | null; partial?: boolean; interpreted?: boolean; run?: Agent['run'] }
 
 // A kind of tool work: its step, the sentence while it is under way, and what one call of it counts as. A call is
 // counted when it is made: the words say what was tried, never that it was found or read.
@@ -49,36 +49,25 @@ const KIND_OF: Record<string, Kind> = {
 }
 const kindOf = (tool: string): Kind => KIND_OF[tool] || 'other'
 
-/** The tool a timeline entry names: the server writes 'Using <tool>'. */
-const toolOf = (text: string) => text.slice('Using '.length)
+// Older timelines only have the display label.
+const toolOf = (event: Lane['timeline'][number]) => event.tool ?? event.text.slice('Using '.length)
 
 /** The tools the worker used, in the order first used, with their counts as last saved. A tool only its timeline names
  * (work saved before they were counted, or a first use since) has no number (0). */
 function toolsOf({ tools, timeline }: Lane): Record<string, number> {
   const named: Record<string, number> = { ...tools }
-  for (const event of timeline) if (event.kind === 'tool' && !(toolOf(event.text) in named)) named[toolOf(event.text)] = 0
+  for (const event of timeline) if (event.kind === 'tool' && !(toolOf(event) in named)) named[toolOf(event)] = 0
   return named
 }
 
 /** The worker's latest tool call; `returned`: its result has come back. */
 function latestTool(timeline: Lane['timeline']) {
   const at = timeline.map((event) => event.kind).lastIndexOf('tool')
-  return at < 0 ? null : { name: toolOf(timeline[at].text), returned: timeline.slice(at + 1).some((event) => event.kind === 'result') }
+  return at < 0 ? null : { name: toolOf(timeline[at]), returned: timeline.slice(at + 1).some((event) => event.kind === 'result') }
 }
 
-// The notices of the Document, TikZ Figure and Revision workers (workers.py, documents.py) that say where they stand. A
-// repair is announced with its number, so the notices are matched by how they begin.
-const NOTICES: [string, 'write' | 'compile' | 'repair'][] = [
-  ['Continuing the ', 'write'],
-  ['Correcting the ', 'write'], ['Compiling the ', 'compile'], ['Repairing the LaTeX errors', 'repair'],
-  ['Fixing what the changes broke', 'repair'],
-]
 function latestNotice(timeline: Lane['timeline']) {
-  for (const event of [...timeline].reverse()) {
-    const known = event.kind === 'notice' && NOTICES.find(([start]) => event.text.startsWith(start))
-    if (known) return known[1]
-  }
-  return null
+  for (const event of [...timeline].reverse()) if (event.document_step) return event.document_step
 }
 
 const fileName = (path: string) => path.split('/').pop() || path
@@ -161,9 +150,6 @@ function workingSteps(lane: Lane): WorkerSteps {
   }
 }
 
-/** The closing sentence of a calculation that explained its results but not all it was asked (workers.py). */
-const OPEN_PROBLEM = 'The problem it reported is still open.'
-
 /** How finished work ended, with the lines its saved files prove. */
 function finishedSteps(lane: Lane): WorkerSteps {
   const { mode, outputs } = lane
@@ -195,8 +181,9 @@ function finishedSteps(lane: Lane): WorkerSteps {
       if (!lane.tools && !('execute_python' in toolsOf(lane))) return { steps: [], now: lab ? 'The answer is ready.' : 'The test is finished.' }
       if (!('execute_python' in toolsOf(lane))) return { steps: [{ title: lab ? 'Run it' : 'Try examples', line: 'No code was run', kind: 'skipped' }], now: 'It answered without running any code.' }
       const ran = lines(undefined, lane.tools?.execute_python ? plural(lane.tools.execute_python, 'run') : undefined)
-      if (lab && lane.partial && lane.outcome !== OPEN_PROBLEM) return { steps: [...ran.slice(0, 2), { title: 'Read the results', line: 'Not finished', kind: 'skipped' }],
+      if (lab && lane.partial && lane.interpreted === false) return { steps: [...ran.slice(0, 2), { title: 'Read the results', line: 'Not finished', kind: 'skipped' }],
         now: 'The calculation ran and its results are saved. Their explanation is not finished.' }
+      if (lab && lane.partial) return { steps: lane.interpreted ? ran : ran.slice(0, 2), now: lane.outcome || 'The calculation has a partial result.' }
       return { steps: ran, now: lab ? 'The results are ready.' : 'The test is finished.' }
     }
     case 'explore': case 'check': case 'web_research': return { steps: done, free, now: 'The answer is ready.' }

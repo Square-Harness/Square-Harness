@@ -606,7 +606,12 @@ request and, when the delegated objective differs, Prepared task.
 ### Desktop app
 
 The [desktop preview](guide.md#the-desktop-app) bundles the same application
-and Python runtime. A package for the target system must be available first.
+and Python runtime. For stable releases use the
+[download page](https://squareharness.org/download.html) once available. For a
+prerelease follow the terminal commands on its
+[GitHub release](https://github.com/Square-Harness/Square-Harness/releases?q=desktop).
+On a Mac, quit the app first. The terminal installer needs write access to
+Applications and room for both copies. Keep the existing app in place if a check fails.
 Use a fresh work folder or a backup. The launcher offers OpenRouter sign-in,
 direct Mistral keys and OpenAI-compatible Chat Completions endpoints.
 Never ask the user to paste a key into chat.
@@ -656,8 +661,10 @@ Check **About This Mac**. A Mac with an Apple chip uses
 a separate `macOS-Intel` test build in the Desktop app workflow.
 When asked to help with an installed app:
 
-- **macOS blocks it.** Verify the build source and checksum. Use the
-  instructions for the preview in the desktop guide.
+- **macOS blocks it.** A release from the download page opens after one ordinary
+  question. If macOS blocks it, stop: check the source and checksum, and never
+  remove its quarantine. For a prerelease, use the commands on its GitHub page. For a
+  test build, use the instructions in the desktop guide.
 
 - **Wrong architecture:** `lipo -archs "/Applications/Square Harness.app/Contents/MacOS/square-harness-desktop"`
   must print `arm64` on Apple silicon.
@@ -755,9 +762,11 @@ When asked to help with an installed app:
   command controls and always uses Docker for sandboxed calculations.
   Only terminal developers can select `--python-backend local` manually.
   Leave `--allow-python` off.
-- **Updates:** **Workspace → Check for Updates…** installs signed updates for the
-  AppImage and the Mac app (the work folder and settings are kept). A `.deb`
-  install is updated by installing the new `.deb`. A test build from GitHub
+- **Updates:** the app checks once a day and asks before it downloads or restarts.
+  **Workspace → Check for Updates…** checks at once. The AppImage and the Mac app
+  install signed updates themselves (the work folder and settings are kept). The Mac
+  app must be in Applications and the AppImage in a folder that the user can write to.
+  A `.deb` install is updated by installing the new `.deb`. A test build from GitHub
   Actions has no update key and points to the Releases page.
 - **Linux downloads:** in the desktop app, **Download** opens **Save As**. Choose
   a local destination, then check that the copy opens and matches the original.

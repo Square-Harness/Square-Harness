@@ -185,11 +185,21 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const [switching, setSwitching] = useState('')
   const [note, setNote] = useState<ViewerNote | undefined>(() => viewerNotes.get(target.path))
   useEffect(() => {
-    if (inFront && viewerNotes.has(target.path)) {
-      setNote(viewerNotes.get(target.path))
-      viewerNotes.delete(target.path)
+    if (!inFront) return
+    const showNote = (reveal?: Event) => {
+      if (viewerNotes.has(target.path)) {
+        setNote(viewerNotes.get(target.path))
+        viewerNotes.delete(target.path)
+        // A report may point at the same lines in a file edited outside
+        // the app. A local jump to a compiler error has no new note.
+        if (reveal && target.lines && !docId) setRecheck((n) => n + 1)
+      }
     }
-  }, [target.path, target.lines?.start, target.lines?.end, inFront])
+    showNote()
+    // The lines can stay in place while their content changes.
+    window.addEventListener(REVEAL_LINES, showNote)
+    return () => window.removeEventListener(REVEAL_LINES, showNote)
+  }, [target.path, target.lines?.start, target.lines?.end, inFront, docId])
   useEffect(() => { if (shown) setNote(shown.note ? { text: shown.note } : undefined) }, [shown])
   // A write-up kept with its job: whether its copy in the folder holds an earlier version, and the copy under way.
   const [outdated, setOutdated] = useState(false)
@@ -459,6 +469,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         setCompiled(result.ok ? null : result)
         if (result.needs_rebuild && current()) setReplacing(true)
         else if (result.ok && current()) await toPdfLatest.current(currentLine(), result.tex, current)
+        else if (result.compiled && result.note) setNote({ text: result.note, pdf: result.pdf })
       } catch (reason) {
         if (request === latest.current) {
           if (reason instanceof ApiError && reason.status === 409) {
@@ -607,7 +618,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     try {
       const found = await api.syncInverse(path, point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0)
       if (window.location.href !== location) return
-      if (found.approximate) viewerNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
+      if (found.approximate) viewerNotes.set(found.tex, { text: found.generated ? `This source line is an estimate. LaTeX generated this part of the PDF (${found.generated}).`
+        : 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
       openViewer({ kind: 'file', path: found.tex, lines: { start: found.line, end: found.line } }, { keep: true })
     } catch (reason) {
       setError((reason as Error).message)
@@ -624,7 +636,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const pdfName = compiled?.pdf.split('/').pop() || ''
   const compileNote = compiled && !compiled.needs_rebuild && !compiled.ok && (
     <div className="error-note file-view-compile" role="alert">
-        <p>The document did not compile.{compiled.note ? ' ' + compiled.note : ''}{' '}
+        <p>{[compiled.errors.length > 0 && 'The document did not compile.', compiled.note].filter(Boolean).join(' ')}{' '}
           <button type="button" className="link-btn" onClick={() => setCompiled(null)}>Dismiss</button></p>
         {compiled.errors.length > 0 && <ul>{compiled.errors.map((error, index) => <li key={index}>
           {error.file && error.line
@@ -922,6 +934,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           : file?.kind === 'pdf' && file.pair && file.pair_outdated && <p className="warning-note file-view-switch-note" role="status">
             {file.pair.split('/').pop()}, or a file it reads, was changed after this PDF was made: compile it to see the change.</p>}
         {note?.text && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
+          {note.pdf && <><button type="button" className="link-btn" onClick={() => {
+            viewerNotes.set(note.pdf!, { text: note.text })
+            openViewer({ kind: 'file', path: note.pdf! }, { keep: true })
+          }}>Open this PDF</button>{' '}</>}
           <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
         {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && <Loading />}

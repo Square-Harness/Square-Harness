@@ -7,11 +7,11 @@ import time
 
 from .agent import AgentError
 from .backends import _arguments
-from .call_policy import CallContextError, MIN_PROOF_REVIEW_TOKENS
+from .call_policy import CallContextError, MIN_PROOF_REVIEW_TOKENS, text_token_estimate
 from .ledger import LedgerError
 from .model_limits import remaining_work_time
 from .proof_policy import VERIFIER_SCHEMA
-from .tools import result_budget
+from .tools import MAX_RESULT, result_budget
 
 
 def review_evidence(items):
@@ -54,7 +54,7 @@ def _function(name, description, parameters):
 # A Proof may ask for a reference check. A literature review is the user's (or the Assistant's) to start.
 REQUEST = _function('request_evidence', 'Ask the coordinator for a focused reference check: where a precise result '
     'is stated and under which hypotheses. State a self-contained public mathematical question with its hypotheses, '
-    'without quoting private text.',
+    'without quoting private text. The check sees your question and public sources, never this conversation or its files.',
     {'type': 'object', 'additionalProperties': False, 'properties': {
         'kind': {'type': 'string', 'enum': ['check']}, 'question': {'type': 'string'}},
      'required': ['kind', 'question']})
@@ -80,7 +80,8 @@ EXECUTION_POLICY = (
     'the inspected experiment_id and the 1-based fenced code_block number (0 if no corresponding block). '
     'Without a matching receipt use "unverified" for experiment_id, mark the dependency unverified and do not '
     'validate completion.')
-READ = _function('read_proof_evidence', 'Page your saved evidence by ID, or use id=index for the available records.',
+READ = _function('read_proof_evidence', 'Page your saved evidence by ID, or use id=index for the available records. '
+                 'These can include the evidence of your earlier attempts and earlier records of the conversation.',
                  {'type': 'object', 'properties': {'id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0},
                   'chars': {'type': 'integer', 'minimum': 1}}, 'required': ['id']})
 
@@ -110,9 +111,11 @@ class ProofTurns:
     def __init__(self, runner, desk, coordinator):
         self.runner, self.desk, self.coordinator = runner, desk, coordinator
         self.names = set()
+        self._conversation = {}
 
     def configure(self, settings):
         self.names = set(settings.get('evidence_tools', []))
+        self._conversation = {}
         if 'execute_python' in self.names:
             self.desk.bind_numerics(settings.get('sandbox_max_runs'))
             if self.desk.numerics is not None and self.desk.numerics.run_limit is not None:
@@ -156,7 +159,8 @@ class ProofTurns:
         # A live coordination channel is neither an evidence source nor part of the verifier's input.
         if role == 'solver':
             schemas.extend(s for s in self.desk.workspace.schemas() if s['function']['name'] == 'report_blocker')
-        if self.runner.store and (self.state.get('pending') or {}).get(role + '_indexed'):
+        pending = (self.state.get('pending') or {}) if self.runner.store else {}
+        if self.conversation(role) or pending.get(role + '_indexed') or pending and self.earlier(role):
             schemas.append(READ)
         return [*schemas, EXECUTION_SUBMIT] if schemas and role == 'verifier' else schemas
 
@@ -166,6 +170,20 @@ class ProofTurns:
 
     def read(self, filename):
         return self.runner.store.read_artifact(filename)
+
+    def bind_conversation(self, records):
+        """The exact earlier records each role may open: {'shared': {id: text}, 'solver': {id: text}}."""
+        self._conversation = records
+
+    def conversation(self, role):
+        """The records of the conversation this role may open. A reviewer never has the solver's."""
+        found = {}
+        for part in ('shared', 'solver') if role == 'solver' else ('shared',):
+            if part not in self._conversation and self.runner.store:
+                name = (self.state['settings'].get('conversation') or {}).get(part)
+                self._conversation[part] = json.loads(self.read(name)) if name else {}
+            found.update(self._conversation.get(part) or {})
+        return found
 
     def primary(self, attempts):
         items = {}
@@ -195,6 +213,15 @@ class ProofTurns:
             elif e['role'] == 'solver' and e['attempt'] in inherited and e.get('primary'):
                 records[e['id']] = ('primary evidence', e['primary'])
         return records
+
+    def earlier(self, role):
+        """What the solver gathered in the attempts this one builds on. A reviewer starts from its own evidence."""
+        parent = self.state['pending'].get('parent')
+        if role != 'solver' or not parent:
+            return {}
+        before = self.lineage(self.runner._get_candidate(parent)) - {self.state['pending']['index']}
+        return {e['id']: (e['name'], e['result']) for e in self.state.get('evidence', [])
+                if e.get('status') == 'complete' and e['role'] == role and e['attempt'] in before}
 
     def search_log(self, role):
         """The searches made earlier in this proof that this call's own history does not show: in other attempts,
@@ -292,15 +319,18 @@ class ProofTurns:
             lines.append(f'  in the check, {label}: {_short(str(target), 140)} → {outcome}')
         return lines
 
-    def page(self, role, args):
-        records = self.visible(role)
+    def page(self, role, args, room=None):
+        records, said = {**self.earlier(role), **self.visible(role)}, self.conversation(role)
         target, offset = args.get('id'), args.get('offset', 0)
-        room = result_budget(self.runner.agent.ctx)
+        room = room or result_budget(self.runner.agent.ctx)
         chars = args.get('chars', room)
         if not isinstance(target, str) or type(offset) is not int or offset < 0 or type(chars) is not int or chars < 1:
             return 'Provide an evidence id, a nonnegative offset and a positive number of characters.'
         if target == 'index':
-            content = '\n'.join(f'{key} {name}' for key, (name, _) in records.items() if name != 'read_proof_evidence')
+            content = '\n'.join([*(f'{key} {name}' for key, (name, _) in records.items() if name != 'read_proof_evidence'),
+                                 *(f'{key} ({len(text)} characters): {_short(text[:400], 120)}' for key, text in said.items())])
+        elif target in said:
+            content = said[target]
         elif target in records:
             content = self.read(records[target][1])
         else:
@@ -408,13 +438,42 @@ class ProofTurns:
         client = self.runner.agent.client
         resources = {'shared output tokens': self.runner._remaining(),
                      'shared input tokens': getattr(client, 'remaining_input_tokens', math.inf)}
+        turns = self.state['pending'].get(role + '_turns')
+        if tools and turns and (spare := self.spare(turns[-1])) is not None:
+            resources['characters of evidence that still fit beside your answer'] = spare
         available = ', '.join(f'{max(0, int(n))} {key}' for key, n in resources.items() if math.isfinite(n))
         if tools:
             action = 'Finish as soon as the evidence settles the question, or identify the remaining gap.'
         else:
-            action = ('Use the evidence already gathered to give the finished proof, refutation or remaining gap.'
-                      if role == 'solver' else 'Give the required review JSON from the evidence already gathered.')
+            action = 'No tool can be called in this response: a request for one would not run. ' + (
+                'Use the evidence already gathered to give the finished proof, refutation or remaining gap.'
+                if role == 'solver' else 'Give the required review JSON from the evidence already gathered.')
         return ('Remaining in this job: ' + available + '. ' if available else '') + action
+
+    def useful_reply(self):
+        """Characters below which another tool turn is not worth offering: one reply when no context size is known."""
+        return min(MAX_RESULT, result_budget(self.runner.agent.ctx))
+
+    def spare(self, key):
+        """Characters of evidence that still fit after this model turn and its replies so far, beside the role's whole
+        answer: all of them come back in the next request. The replies so far count as the next call will count them. One
+        still to come can cost a token per character. None for a call saved before this was recorded."""
+        call = self.runner._find_call(key)
+        if 'answer_tokens' not in call:
+            return None
+        return int(call['context']['available_output_tokens'] - call.get('charged_tokens', 0) - call['answer_tokens']
+                   - sum(text_token_estimate(json.dumps(reply, ensure_ascii=False)) for reply in self._replies(key)))
+
+    def _replies(self, key):
+        return [self.read(e['result']) for e in self.state['evidence'] if e['call'] == key and e.get('result')]
+
+    def reply_room(self, key, left):
+        """Characters for the next of ``left`` replies to one model turn: a share of what fits, and one useful reply
+        for the turn when its own reasoning already used that room."""
+        full, spare = result_budget(self.runner.agent.ctx), self.spare(key)
+        if spare is None:
+            return full
+        return max(256, min(full, max(spare, self.useful_reply() - sum(map(len, self._replies(key)))) // left))
 
     def assistance_remaining(self, role):
         """Fit the support job beside the requested unfinished solve/review outputs under the shared allowance."""
@@ -529,7 +588,9 @@ class ProofTurns:
         dispatched = self.runner._find_call(key)
         payload = json.loads(self.read(dispatched['request']))
         offered = {s['function']['name'] for s in payload.get('tools', [])}
-        if not offered:
+        pending = self.state['pending']
+        if not offered and (not self.names or pending.get(role + '_declined')
+                            or self.runner._remaining() < self.final_allowance(role)):
             return False
         calls = result['calls']
         # A malformed or duplicate native call is a protocol failure. Do not execute a prefix of the batch.
@@ -546,7 +607,9 @@ class ProofTurns:
         if len(calls) == 1 and calls[0]['function']['name'] == 'submit_review' and 'submit_review' in offered:
             result.update(text=json.dumps(arguments[0], ensure_ascii=False), calls=[], complete=True)
             return False
-        pending = self.state['pending']
+        if not offered:
+            # Nothing ran. Say so once in this same attempt: the request is not a mathematical failure.
+            pending[role + '_declined'] = True
         records = self.state.setdefault('evidence', [])
         for ordinal, call in enumerate(calls):
             fn = call['function']
@@ -567,7 +630,11 @@ class ProofTurns:
                 self.runner._save()
             live = {s['function']['name'] for s in self.schemas(role)}
             if name not in offered or (name not in live and not (recovering and name == 'execute_python')):
-                self._reply(entry, 'This tool is unavailable for this proof.')
+                entry['refused'] = True
+                self._reply(entry, f'{name} did not run: it is not available to you. Available: '
+                                   + ', '.join(sorted(offered & live)) + '.' if offered else
+                                   f'{name} did not run: no tool can be called now. Write your answer from the evidence '
+                                   'you have, and state precisely what remains open.')
             elif name == 'submit_review':
                 self._reply(entry, 'Submit the final review by itself once all evidence is available.')
             elif name == 'request_evidence':
@@ -577,12 +644,14 @@ class ProofTurns:
             elif name == 'report_blocker':
                 self._reply(entry, self.desk.workspace.execute(name, args))
             elif name == 'read_proof_evidence':
-                self._reply(entry, self.page(role, args))
+                self._reply(entry, self.page(role, args, self.reply_room(key, len(calls) - ordinal)))
             else:
                 self.runner.emit('tool', f'{role}: {name} ({entry["id"]})')
                 run_id = entry.get('execution_id')
+                room = self.desk.replies_within(self.reply_room(key, len(calls) - ordinal))
                 if recovering:
-                    reply = self.desk.recover(name, args, run_id)
+                    with room:
+                        reply = self.desk.recover(name, args, run_id)
                     if reply is None:
                         reply = json.dumps({'error': 'Interrupted before a result was recorded. Outcome unknown.'})
                 else:
@@ -601,7 +670,8 @@ class ProofTurns:
                             old_cancel = sandbox.cancel
                             sandbox.cancel = _Deadline(deadline, old_cancel)
                         try:
-                            reply = self.desk.execute(name, args, receipt_id=run_id)
+                            with room:
+                                reply = self.desk.execute(name, args, receipt_id=run_id)
                         finally:
                             if library is not None:
                                 library.deadline = old_deadline

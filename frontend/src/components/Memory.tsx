@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { api, type MemoryChange, type MemoryNote, type MemoryProposal, type MemoryRef, type MemoryType, type Personalization, type PreferenceProblem } from '../api'
+import { api, ApiError, type MemoryChange, type MemoryNote, type MemoryProposal, type MemoryRef, type MemoryType, type Personalization, type PreferenceProblem } from '../api'
 import { href } from '../router'
 import { useApp, useTick } from '../store'
 import { ErrorNote, Loading, Modal, Toggle, useLoad } from './common'
@@ -19,77 +19,117 @@ const AUTHORS: Record<string, string> = { user: 'written by you', review: 'noted
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
 type Switches = { enabled: boolean; projects_off: string[] }
 
-/** One note, open for reading and editing. Saving sends the version that was loaded, so that a note the Assistant
- * changed meanwhile is not replaced unseen. */
-function NoteEditor({ target, onDone, beforeMove }: { target: MemoryRef; onDone: () => void; beforeMove: () => Promise<boolean> }) {
-  const { data, error } = useLoad(() => api.memoryRead(target), [target.scope, target.project, target.name])
-  const [draft, setDraft] = useState<{ description: string; type: MemoryType; text: string } | null>(null)
+type Request = { end: () => void; done: () => void }
+type NoteText = { description: string; type: MemoryType; text: string }
+/** What is typed in the open note and not saved: `base` is the saved text it was typed over, `revision` its version. */
+type NoteDraft = { typed: NoteText; base: NoteText; revision: string }
+const noteText = ({ description, type, text }: NoteText): NoteText => ({ description, type, text })
+const noteDiffers = (a: NoteText, b: NoteText) => a.description !== b.description || a.type !== b.type || a.text !== b.text
+const sameNote = (a: MemoryRef | null, b: MemoryRef) => !!a && a.scope === b.scope && a.project === b.project && a.name === b.name
+
+/** One note, open for reading and editing. Saving sends the version the text was typed over, so that a note changed
+ * meanwhile is not replaced unseen. The draft belongs to the page, not to the row: the row goes away when the note is
+ * deleted elsewhere, or its group closed. `saved`: the version the list shows, '' if unavailable. `blocked`: why the
+ * draft cannot be saved. `onStale`: a change made by another interface sends no event here.
+ * `begin`: a request starts for this opening of the note; its answer closes that opening only. */
+function NoteEditor({ target, saved, blocked, draft, onDraft, onDone, onStale, begin, beforeMove }: {
+  target: MemoryRef; saved: string; blocked?: string; draft: NoteDraft | null; onDraft: (draft: NoteDraft | null) => void
+  onDone: () => void; onStale: () => void; begin: () => Request; beforeMove: () => Promise<boolean>
+}) {
+  const { data, error, reload } = useLoad(() => saved ? api.memoryRead(target) : Promise.resolve(null),
+    [target.scope, target.project, target.name, !!saved], saved)
   const [failure, setFailure] = useState('')
   const [busy, setBusy] = useState(false)
-  const value = draft || data
+  const dirty = !!draft && noteDiffers(draft.typed, draft.base)
+  const mine = dirty ? draft : null
+  const value = mine?.typed || data
   const act = (work: () => Promise<unknown>) => {
     setBusy(true)
     setFailure('')
-    work().then(onDone, (reason) => { setFailure(message(reason)); setBusy(false) })
+    const request = begin()
+    work().finally(request.end).then(request.done, (reason) => {
+      // Shows the other version beside the draft, or that the note is gone.
+      if (reason instanceof ApiError && (reason.status === 409 || reason.status === 404)) { reload(); onStale() }
+      setFailure(message(reason)); setBusy(false)
+    })
   }
   if (!value) return <>{error ? <ErrorNote>{error}</ErrorNote> : <Loading />}</>
-  const edit = (change: Partial<{ description: string; type: MemoryType; text: string }>) =>
-    setDraft({ description: value.description, type: value.type, text: value.text, ...change })
+  const edit = (change: Partial<NoteText>) => {
+    const from = mine || (data && { base: noteText(data), revision: data.revision })
+    if (from) onDraft({ base: from.base, revision: from.revision, typed: { ...noteText(value), ...change } })
+  }
+  const changed = !!saved && !busy && !!mine && !!data && data.revision !== mine.revision
+  const canSave = dirty && !busy && !changed && !blocked && (!saved || !!data)
   return (
     <form className="memory-editor" onSubmit={(event: FormEvent) => {
       event.preventDefault()
-      act(() => api.memorySave({ ...target, description: value.description, type: value.type, text: value.text, revision: data?.revision || '' }))
+      if (canSave && mine) act(() => api.memorySave({ ...target, ...mine.typed, revision: saved ? mine.revision : '' }))
     }}>
-      <ErrorNote>{failure}</ErrorNote>
+      {!saved && <p className="warning-note" role="alert">{blocked
+        ? `${blocked} You can copy your draft here. Cancel discards it.`
+        : 'This note was deleted. Save restores it with your draft. Cancel discards the draft.'}</p>}
+      {changed && data && <div className="warning-note" role="alert">
+        <p>This note was changed elsewhere. What you typed is kept below. The saved version now reads:</p>
+        <p><strong>{data.description}</strong> · {TYPES.find((type) => type.id === data.type)?.name}</p>
+        <pre className="memory-exact">{data.text}</pre>
+        <div className="modal-actions">
+          <button type="button" className="btn btn-small" onClick={() => { setFailure(''); onDraft(null) }}>Use the saved version</button>
+          <button type="button" className="btn btn-small" onClick={() => { setFailure(''); if (mine) onDraft({ typed: mine.typed, base: noteText(data), revision: data.revision }) }}>Keep my text</button>
+        </div>
+      </div>}
+      <ErrorNote>{!changed && failure}</ErrorNote>
       <label className="field">
         <span className="field-label">Description</span>
         <span className="field-hint">One line. The Assistant sees it at the start of every conversation.</span>
-        <input className="text-input" maxLength={200} value={value.description} onChange={(event) => edit({ description: event.target.value })} />
+        <input className="text-input" maxLength={200} readOnly={busy} value={value.description} onChange={(event) => edit({ description: event.target.value })} />
       </label>
       <label className="field">
         <span className="field-label">Kind</span>
-        <select value={value.type} onChange={(event) => edit({ type: event.target.value as MemoryType })}>
+        <select disabled={busy} value={value.type} onChange={(event) => edit({ type: event.target.value as MemoryType })}>
           {TYPES.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}
         </select>
       </label>
       <label className="field">
         <span className="field-label">Note</span>
         <span className="field-hint">The Assistant receives it with the description while there is room, and opens it otherwise.</span>
-        <textarea rows={8} maxLength={4000} value={value.text} onChange={(event) => edit({ text: event.target.value })} />
+        <textarea rows={8} maxLength={4000} readOnly={busy} value={value.text} onChange={(event) => edit({ text: event.target.value })} />
       </label>
       {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
       <div className="memory-editor-actions">
-        <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { if (window.confirm('Delete this note? Its text is erased and cannot be put back.')) act(() => api.memoryDelete({ ...target, revision: data?.revision || '' })) }}><TrashIcon size={14} /> Delete</button>
-        <button type="button" className="btn btn-quiet" disabled={busy || !!draft}
+        {saved && <><button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { if (window.confirm('Delete this note? Its text is erased and cannot be put back.')) act(() => api.memoryDelete({ ...target, revision: data?.revision || '' })) }}><TrashIcon size={14} /> Delete</button>
+        <button type="button" className="btn btn-quiet" disabled={busy || dirty}
           onClick={() => act(() => beforeMove().then((ok) => ok ? api.memoryPromote({ ...target, revision: data?.revision || '' }) : Promise.reject(new Error('Your instructions could not be saved, so the note was not moved.'))))}
           title={target.scope === 'user' ? 'Add this text to your instructions at the top of this page, which the Assistant always follows, and remove the note'
             : 'Add this text to the project notes, which the Assistant always reads in this project, and remove the note'}>
-          {target.scope === 'user' ? 'Move to my instructions' : 'Move to project notes'}</button>
+          {target.scope === 'user' ? 'Move to my instructions' : 'Move to project notes'}</button></>}
         <button type="button" className="btn" disabled={busy} onClick={onDone}>Cancel</button>
-        <button type="submit" className="btn btn-primary" disabled={busy || !draft}>Save</button>
+        <button type="submit" className="btn btn-primary" disabled={!canSave}>Save</button>
       </div>
     </form>
   )
 }
 
-function Notes({ notes, scope, project, open, onOpen, onDone, beforeMove }: {
+function Notes({ notes, scope, project, open, onOpen, onClose, draft, onDraft, onDone, onStale, begin, beforeMove }: {
   notes: MemoryNote[]; scope: 'user' | 'project'; project: string | null; open: MemoryRef | null
-  onOpen: (target: MemoryRef) => void; onDone: () => void; beforeMove: () => Promise<boolean>
+  onOpen: (target: MemoryRef) => void; onClose: () => void; draft: NoteDraft | null; onDraft: (draft: NoteDraft | null) => void
+  onDone: () => void; onStale: () => void; begin: () => Request; beforeMove: () => Promise<boolean>
 }) {
   if (!notes.length) return <p className="field-hint memory-empty">No notes yet.</p>
   return <ul className="memory-notes">
     {notes.map((note) => {
       const target = { scope, project, name: note.name + '.md' }
-      if (note.problem) return <li key={note.name}><UnreadableNote target={target} problem={note.problem} /></li>
-      const shown = !!open && open.scope === scope && open.project === project && open.name === target.name
-      const facts = [TYPES.find((type) => type.id === note.type)?.name, note.modified.slice(0, 10), AUTHORS[note.by],
+      const shown = sameNote(open, target)
+      const facts = [TYPES.find((type) => type.id === note.type)?.name, note.modified.slice(0, 10), note.edited ? 'modified by the Assistant' : AUTHORS[note.by],
         note.sources && note.by !== 'import' ? 'sources read' : ''].filter(Boolean)
       return <li key={note.name}>
-        <button type="button" className="memory-note" aria-expanded={shown} onClick={() => shown ? onDone() : onOpen(target)}>
-          <span className="memory-note-text">{note.description || note.name}</span>
-          <span className="field-hint">{facts.join(' · ')}</span>
-        </button>
-        {shown && <NoteEditor target={target} onDone={onDone} beforeMove={beforeMove} />}
+        {note.problem ? <UnreadableNote target={target} problem={note.problem} /> :
+          <button type="button" className="memory-note" aria-expanded={shown} onClick={() => shown ? onClose() : onOpen(target)}>
+            <span className="memory-note-text">{note.description || note.name}</span>
+            <span className="field-hint">{facts.join(' · ')}</span>
+          </button>}
+        {shown && (!note.problem || (draft && noteDiffers(draft.typed, draft.base))) &&
+          <NoteEditor target={target} saved={note.revision} blocked={note.problem && 'The file cannot be read.'}
+            draft={draft} onDraft={onDraft} onDone={onDone} onStale={onStale} begin={begin} beforeMove={beforeMove} />}
       </li>
     })}
   </ul>
@@ -116,7 +156,7 @@ function UnreadableNote({ target, problem }: { target: MemoryRef; problem: strin
 /** What of the user's preferences cannot be read (the server's Hub.preference_problems). Asked again at each change
  * made here, and when the user comes back to the page: a file saved by hand in another editor is seen then. */
 function useProblems(): PreferenceProblem[] {
-  const tick = useTick('memory') + useTick('personalization')
+  const tick = useTick('memory') + useTick('personalization') + useTick('projects')
   const { data, reload } = useLoad(api.memoryProblems, [], tick)
   useEffect(() => {
     const back = () => { if (document.visibilityState === 'visible') reload() }
@@ -166,7 +206,12 @@ function Group({ name, count, off, open, onToggle, children }: {
   </section>
 }
 
-const differs = (a: Personalization, b: Personalization) => a.instructions !== b.instructions || a.macros !== b.macros || a.typo_words !== b.typo_words
+const FIELDS = { instructions: 'Standing instructions', macros: 'LaTeX macros', typo_words: 'Typo check: words to keep' } as const
+const fields = Object.keys(FIELDS) as (keyof typeof FIELDS)[]
+/** The fields typed here over `last` that `latest` changed too, differently. */
+const clashes = (typed: Personalization, last: Personalization, latest: Personalization) =>
+  fields.filter((key) => typed[key] !== last[key] && latest[key] !== last[key] && typed[key] !== latest[key])
+const differs = (a: Personalization, b: Personalization) => fields.some((key) => a[key] !== b[key])
 
 /** The user's own standing text (instructions, LaTeX macros, the typo check's words to keep), typed here and saved when a field is left and when
  * the page closes. A reload (a note moved into the instructions, another window) replaces what is shown only while
@@ -183,7 +228,30 @@ function useInstructions() {
   const busy = useRef<Promise<boolean> | null>(null)
   const savedNow = useRef<Personalization | null>(null)
   const typedNow = useRef<Personalization | null>(null)
+  // The version saved elsewhere while the same field was being typed here: nothing is saved until the user chooses.
+  const [conflict, setConflict] = useState<Personalization | null>(null)
+  const conflictNow = useRef<Personalization | null>(null)
+  const failedNow = useRef('')
+  const clash = (latest: Personalization | null) => { conflictNow.current = latest; setConflict(latest) }
+  /** What is typed here over `latest`: a field not typed in here takes its value from there, and so does one changed
+   * on both sides unless `mine`. */
+  function rebase(latest: Personalization, mine: boolean) {
+    const typed = typedNow.current, last = savedNow.current
+    if (!typed || !last) return
+    const merged = { ...latest }, both = clashes(typed, last, latest)
+    for (const key of fields) if (typed[key] !== last[key] && (mine || !both.includes(key))) merged[key] = typed[key]
+    savedNow.current = latest
+    setBase(latest)
+    typedNow.current = differs(merged, latest) ? merged : null
+    setDraft(typedNow.current)
+    clash(null)
+  }
   useEffect(() => {
+    if (data && conflictNow.current && typedNow.current && savedNow.current) {  // changed again: show the latest one
+      if (clashes(typedNow.current, savedNow.current, data).length) clash(data)
+      else rebase(data, true)
+      return
+    }
     if (!data || typedNow.current || busy.current) return
     savedNow.current = data
     setBase(data)
@@ -192,6 +260,7 @@ function useInstructions() {
     if (busy.current) return busy.current.then((ok) => ok ? persist() : false)
     const typed = typedNow.current, last = savedNow.current
     if (!typed || !last || !differs(typed, last)) return Promise.resolve(true)
+    if (conflictNow.current) return Promise.resolve(false)
     setState('saving')
     setSaveError('')
     busy.current = api.savePersonalization({ ...typed, revision: last.revision }).then((saved) => {
@@ -200,12 +269,36 @@ function useInstructions() {
       if (typedNow.current === typed) { typedNow.current = null; setDraft(null) }  // nothing typed meanwhile
       setState('saved')
       return true
-    }, (reason) => {
-      setSaveError(message(reason))
+    }, async (reason) => {
       setState('idle')
+      failedNow.current = message(reason)
+      if (reason instanceof ApiError && reason.status === 409) {
+        try {
+          const latest = await api.personalization(), mine = typedNow.current || typed
+          // The same field changed on both sides is the user's to settle; changes of different fields are both kept.
+          if (clashes(mine, last, latest).length) {
+            failedNow.current = 'they were changed elsewhere.'
+            clash(latest)
+            return false
+          }
+          rebase(latest, true)
+          return 'again'
+        } catch { /* The text stays on screen with the first reason. */ }
+      }
+      setSaveError(message(reason))
       return false
-    }).finally(() => { busy.current = null })
+    }).then((done) => {
+      busy.current = null
+      return done === 'again' ? persist() : done
+    })
     return busy.current
+  }
+  /** The user's choice in a conflict: their text over the version saved elsewhere, or that version. */
+  function settle(mine: boolean) {
+    const latest = conflictNow.current
+    if (!latest) return
+    rebase(latest, mine)
+    void persist()
   }
   const value = draft || base
   const edit = (change: Partial<Personalization>) => {
@@ -216,7 +309,7 @@ function useInstructions() {
     setState('idle')
   }
   const changed = !!draft && !!base && differs(draft, base)
-  return { value, error, saveError, edit, persist,
+  return { value, error, saveError, edit, persist, changed, conflict, settle, saved: base, failure: () => failedNow.current,
     status: state === 'saving' ? 'Saving…' : changed ? 'Saved when you leave a field or close.' : state === 'saved' ? 'Saved.' : '' }
 }
 
@@ -231,6 +324,45 @@ function ImportMemory({ projects, onClose }: { projects: { id: string; name: str
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [saved, setSaved] = useState<number | null>(null)
+  const [over, setOver] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const asked = useRef<File | null>(null)
+  const load = async (files: FileList) => {
+    const file = asked.current = files[0]
+    setFailure('')
+    try {
+      const read = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      if (asked.current !== file) return  // another file was given meanwhile
+      setText(read)
+      if (input.current) input.current.files = files  // a dropped file shows its name too
+    } catch {
+      if (asked.current !== file) return
+      if (input.current) input.current.value = ''
+      setFailure(`${file.name} could not be read as UTF-8 text.`)
+    }
+  }
+  // While the file is being chosen, one dropped anywhere is the one to import. Heard before the page's own drop zone.
+  const choosing = !found && saved === null && !busy
+  useEffect(() => {
+    if (!choosing) return
+    let depth = 0
+    const drag = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault(); event.stopPropagation()
+      event.dataTransfer.dropEffect = 'copy'
+      if (event.type === 'dragenter') depth++
+      if (event.type === 'dragleave') depth = Math.max(0, depth - 1)
+      if (event.type === 'drop') depth = 0
+      setOver(depth > 0)
+      if (event.type !== 'drop') return
+      const files = event.dataTransfer.files
+      if (files.length !== 1) { setFailure('Drop one file at a time.'); return }
+      void load(files)
+    }
+    const types = ['dragenter', 'dragleave', 'dragover', 'drop'] as const
+    types.forEach((type) => window.addEventListener(type, drag, true))
+    return () => { types.forEach((type) => window.removeEventListener(type, drag, true)); setOver(false) }
+  }, [choosing])
   const read = () => {
     setBusy(true); setFailure('')
     api.memoryImportPropose(text, app.selectedModel?.id).then((result) => { setFound(result); setTicked(result.proposals.map(() => true)); setBusy(false) },
@@ -244,14 +376,19 @@ function ImportMemory({ projects, onClose }: { projects: { id: string; name: str
   }
   return (
     <Modal title="Import memory" icon={<NotesIcon />} wide onClose={onClose}>
+      {over && <div className="drop-overlay" aria-hidden="true"><div className="drop-card">
+        <p className="drop-title">Drop to import</p>
+        <p className="drop-hint">Its text is placed here for you to check. Nothing is attached or saved.</p>
+        <p className="drop-types">UTF-8 text · Markdown · JSON</p>
+      </div></div>}
       <ErrorNote>{failure}</ErrorNote>
       {saved !== null ? <p>{saved === 1 ? 'One note was' : `${saved} notes were`} added. They are marked as imported in the list.</p>
         : !found ? <>
           <p className="field-hint">Paste what another assistant keeps about you (a CLAUDE.md or AGENTS.md file, Claude Code memory files, the memory list of ChatGPT…), or choose the file. The model proposes notes from it; nothing is saved until you tick them. Keys and passwords are removed before it reads the file.</p>
           <label className="field">
             <span className="field-label">File</span>
-            <input type="file" accept=".md,.txt,.json,text/markdown,text/plain,application/json" disabled={busy}
-              onChange={(event) => { const file = event.target.files?.[0]; if (file) file.text().then(setText, (reason) => setFailure(message(reason))) }} />
+            <input ref={input} type="file" accept=".md,.txt,.json,text/markdown,text/plain,application/json" disabled={busy}
+              onChange={(event) => { if (event.target.files?.length) void load(event.target.files) }} />
           </label>
           <label className="field">
             <span className="field-label">Text</span>
@@ -294,8 +431,8 @@ function ImportMemory({ projects, onClose }: { projects: { id: string; name: str
 /** What the Assistant carries from one conversation to the next: the user's own instructions and macros, then
  * everything it has noted, by scope, with the switches that stop it. */
 export function MemorySettings({ onClose, initial = null }: { onClose: () => void; initial?: MemoryRef | null }) {
-  const tick = useTick('memory')
-  const { data, error } = useLoad(api.memory, [], tick)
+  const tick = useTick('memory') + useTick('projects')
+  const { data, error, reload } = useLoad(api.memory, [], tick)
   const [open, setOpen] = useState<MemoryRef | null>(initial)
   const [failure, setFailure] = useState('')
   const [importing, setImporting] = useState(false)
@@ -322,15 +459,57 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
       (reason) => { if (pending.current === next) { pending.current = null; setShown(null) }; setFailure(message(reason)) })
   }
   const own = useInstructions()
-  // Leaving saves what was typed first; if that fails the page stays open with the text and the reason.
-  const leave = () => { void own.persist().then((ok) => { if (ok) onClose() }) }
+  // The open note and what is typed in it. The draft goes only when the user saves it or agrees to lose it.
+  const [draft, setDraft] = useState<NoteDraft | null>(null)
+  const dirty = !!draft && noteDiffers(draft.typed, draft.base)
+  const dirtyNow = useRef(dirty)  // read when an answer comes back, later than the click that asked
+  dirtyNow.current = dirty
+  const opening = useRef(0)  // counts the times a note is opened or closed
+  const saving = useRef(-1)  // the opening whose request is running
+  const mayDrop = () => !dirtyNow.current || window.confirm(saving.current === opening.current ? 'This note is still being saved. Leave without waiting?' : 'Discard your unsaved changes to this note?')
+  const show = (target: MemoryRef | null) => { opening.current++; dirtyNow.current = false; setDraft(null); setOpen(target) }
+  const begin = () => {
+    const mine = opening.current
+    saving.current = mine
+    return { end: () => { if (saving.current === mine) saving.current = -1 }, done: () => { if (opening.current === mine) show(null) } }
+  }
+  const switchTo = (target: MemoryRef | null) => { if (mayDrop()) show(target) }
+  const notes = { open, onOpen: switchTo, onClose: () => switchTo(null), draft, onDraft: setDraft, onDone: () => show(null), onStale: reload, begin, beforeMove: own.persist }
+  // A note deleted elsewhere (or with its project) while it was being edited has no row left to show its text in.
+  const lost = !!open && !!data && dirty && !(open.scope === 'user' ? data.user : data.projects.find((project) => project.id === open.project)?.notes || [])
+    .some((note) => note.name + '.md' === open.name)
+  const unsaved = dirty || own.changed
+  useEffect(() => {
+    if (!unsaved) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unsaved])
+  // Leaving saves the instructions first. What cannot be saved is lost only if the user says so, and the page can
+  // always be closed.
+  const leaving = useRef(false)
+  const closed = useRef(false)  // an answer that comes after the page closed must not close the next one
+  const close = (then?: () => void) => { closed.current = true; onClose(); then?.() }
+  const leave = (then?: () => void) => {
+    if (!mayDrop()) return
+    if (dirtyNow.current) show(null)  // agreed: not asked again below
+    if (leaving.current) {  // the save this is waiting for has not answered
+      if (window.confirm('Your instructions are still being saved. Close without waiting?')) close(then)
+      return
+    }
+    leaving.current = true
+    void own.persist().finally(() => { leaving.current = false }).then((ok) => {
+      if (closed.current || !mayDrop()) return  // a note may have been typed in while this waited
+      if (ok || window.confirm(`Your instructions could not be saved: ${own.failure()}\n\nClose and lose what you typed in them?`)) close(then)
+    })
+  }
   // The rows shown open: the general notes at first, or the project of the note this page was opened on.
   const [opened, setOpened] = useState<string[]>([initial?.scope === 'project' && initial.project ? initial.project : 'user'])
   const flip = (key: string) => setOpened((keys) => keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key])
   const [notebook, setNotebook] = useState<string | null>(null)
   const problems = useProblems()
   return (
-    <Modal title="Memory" icon={<NotesIcon />} wide onClose={leave}>
+    <Modal title="Memory" icon={<NotesIcon />} wide onClose={() => leave()}>
       <ErrorNote>{error || failure || own.error || own.saveError}</ErrorNote>
       {problems.map((problem) => <ErrorNote key={problem.file}>{problem.text}</ErrorNote>)}
       <div className="memory-page">
@@ -340,6 +519,15 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
             <p className="field-hint">You write these. Every new message follows them, in all your folders; they add to the request and to any project notes.</p>
           </header>
           {!own.value && !own.error && <Loading />}
+          {own.conflict && own.value && <div className="warning-note" role="alert">
+            <p>These were changed elsewhere while you were typing. What you typed is kept below and is not saved yet. The saved version now reads:</p>
+            {own.saved && clashes(own.value, own.saved, own.conflict).map((key) =>
+              <div key={key}><p><strong>{FIELDS[key]}</strong></p><pre className="memory-exact">{own.conflict![key] || '(empty)'}</pre></div>)}
+            <div className="modal-actions">
+              <button type="button" className="btn btn-small" onClick={() => own.settle(false)}>Use the saved version</button>
+              <button type="button" className="btn btn-small" onClick={() => own.settle(true)}>Keep my text</button>
+            </div>
+          </div>}
           {own.value && <>
             <div className="memory-own">
               <label className="field">
@@ -365,9 +553,8 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
             </label>
             <div className="field personal-style">
               <a className="btn" href={href('style')} onClick={(event) => {
-                // The page changes only once the text is saved.
                 event.preventDefault()
-                void own.persist().then((ok) => { if (ok) { onClose(); window.location.hash = href('style') } })
+                leave(() => { window.location.hash = href('style') })
               }}>
                 <span className="history-mark mode-style" aria-hidden="true"><Glyph mode="style" /></span> Learn my writing style
               </a>
@@ -382,6 +569,9 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
             <p className="field-hint">The Assistant writes these short notes about you and your projects, to use in later conversations. You can read, change and delete each one. A note is a reminder, never a proof of anything. To make one binding, open it and move it to your instructions or to its project's notes.</p>
           </header>
           {!data && !error && <Loading />}
+          {lost && open && <div className="memory-group-body"><NoteEditor target={open} saved=""
+            blocked={open.scope === 'project' && !data?.projects.some((project) => project.id === open.project) ? 'The project of this note was deleted.' : undefined}
+            draft={draft} onDraft={setDraft} onDone={() => show(null)} onStale={reload} begin={begin} beforeMove={own.persist} /></div>}
           {data && current && <>
             <Toggle label="Let the Assistant keep and use notes" checked={current.enabled} onChange={(enabled) => set(enabled, current.projects_off)}
               hint="Off: nothing is saved and no note is given to the Assistant. Existing notes stay here. Your projects' notes stay readable when you name one." />
@@ -392,7 +582,7 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
               </header>
               <div className="memory-groups">
                 <Group name="General notes" count={data.user.length} open={opened.includes('user')} onToggle={() => flip('user')}>
-                  <Notes notes={data.user} scope="user" project={null} open={open} onOpen={setOpen} onDone={() => setOpen(null)} beforeMove={own.persist} />
+                  <Notes notes={data.user} scope="user" project={null} {...notes} />
                 </Group>
               </div>
             </section>
@@ -413,7 +603,7 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
                         <button type="button" className="link-btn" onClick={() => setNotebook(project.id)}
                           title="The project notes are yours: the Assistant always reads them in this project and never changes them">Read the project notes you wrote</button>
                       </div>
-                      <Notes notes={project.notes} scope="project" project={project.id} open={open} onOpen={setOpen} onDone={() => setOpen(null)} beforeMove={own.persist} />
+                      <Notes notes={project.notes} scope="project" project={project.id} {...notes} />
                     </Group>
                   })}
                 </div>}
@@ -429,10 +619,23 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
           title={current?.enabled === false ? 'Notes are switched off' : 'Bring in what another assistant (Claude Code, Codex, ChatGPT…) keeps about you'}>Import…</button>
         <button type="button" className="btn btn-quiet" disabled={!data} onClick={download}
           title="Download every note, your instructions and your project notes as Markdown files">Export</button>
-        <button type="button" className="btn btn-primary" onClick={leave}>Done</button>
+        <button type="button" className="btn btn-primary" onClick={() => leave()}>Done</button>
       </div>
     </Modal>
   )
+}
+
+const OPEN_MEMORY = 'square-open-memory'
+/** The Memory page opened from a line of a conversation. It lives outside the conversation, so that leaving that
+ * page (the browser's Back) does not close it on an edit that is not saved. */
+export function MemoryHost() {
+  const [target, setTarget] = useState<{ note: MemoryRef | null } | null>(null)
+  useEffect(() => {
+    const show = (event: Event) => setTarget({ note: (event as CustomEvent<MemoryRef | null>).detail })
+    window.addEventListener(OPEN_MEMORY, show)
+    return () => window.removeEventListener(OPEN_MEMORY, show)
+  }, [])
+  return target && <MemorySettings initial={target.note} onClose={() => setTarget(null)} />
 }
 
 /** The notes of a project exactly as the user wrote them, to read beside an answer that reports them. */
@@ -499,12 +702,11 @@ export function MemoryNotice({ text, change, chatId }: { text: string; change: M
     <NotesIcon size={14} /> <span>{text}</span>
     {state === 'undone' ? <span> · Undone.</span> : <>
       {!change.expired && <button type="button" className="memory-notice-action" disabled={state === 'busy'} onClick={undo}><UndoIcon size={13} /> Undo</button>}
-      <button type="button" className="memory-notice-action" onClick={() => setPage(true)}>See notes</button>
+      <button type="button" className="memory-notice-action" onClick={() => window.dispatchEvent(new CustomEvent(OPEN_MEMORY, { detail: change.action === 'deleted' ? null : target }))}>See notes</button>
     </>}
     {failure && <span className="memory-notice-error"> {failure}</span>}
     {change.first && <p className="memory-notice-first">The Assistant keeps short notes like this one, on your preferences and
       ongoing work, so that later conversations start informed. They stay on this installation. You can read, edit or
       delete them, or switch them off, under Memory in the menu.</p>}
-    {page && <MemorySettings onClose={() => setPage(false)} initial={change.action === 'deleted' || state === 'undone' ? null : target} />}
   </div>
 }

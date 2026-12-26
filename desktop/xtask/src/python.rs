@@ -31,7 +31,7 @@ pub fn digest(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-fn get(cache: &Path, url: &str, hash: &str) -> Result<PathBuf> {
+pub fn get(cache: &Path, url: &str, hash: &str) -> Result<PathBuf> {
     let name = url.rsplit('/').next().context("missing archive name")?;
     ensure!(
         !name.is_empty() && name != "." && name != "..",
@@ -203,9 +203,11 @@ fn prune(runtime: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sign(runtime: &Path) -> Result<()> {
-    // Wheels may include binary extensions without an executable mode.
+/// Every program and library below a folder. Wheels may include binary extensions without an
+/// executable mode.
+pub fn mach_o(runtime: &Path) -> Result<Vec<PathBuf>> {
     use std::io::Read;
+    let mut found = Vec::new();
     for entry in WalkDir::new(runtime) {
         let entry = entry?;
         if !entry.file_type().is_file() {
@@ -227,12 +229,19 @@ fn sign(runtime: &Path) -> Result<()> {
                 | 0xcafebabf
                 | 0xbfbafeca
         ) {
-            super::run(
-                Command::new("codesign")
-                    .args(["--force", "--sign", "-", "--timestamp=none"])
-                    .arg(entry.path()),
-            )?;
+            found.push(entry.into_path());
         }
+    }
+    Ok(found)
+}
+
+fn sign(runtime: &Path) -> Result<()> {
+    for file in mach_o(runtime)? {
+        super::run(
+            Command::new("codesign")
+                .args(["--force", "--sign", "-", "--timestamp=none"])
+                .arg(file),
+        )?;
     }
     Ok(())
 }
@@ -363,9 +372,11 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
             runtime.join(LIB).join("site-packages").join(module),
         )?;
     }
+    // Packaging gives the sources new dates on Linux. These files are valid whatever the date.
     super::run(
         Command::new(&python)
-            .args(["-I", "-m", "compileall", "-q", "-j", "1", "-s"])
+            .args(["-I", "-m", "compileall", "-q", "-j", "1"])
+            .args(["--invalidation-mode", "unchecked-hash", "-s"])
             .arg(&runtime)
             .arg(runtime.join(LIB)),
     )?;

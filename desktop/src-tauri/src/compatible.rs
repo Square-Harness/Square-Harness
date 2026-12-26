@@ -115,6 +115,10 @@ impl Connections {
         self.draft = None;
     }
 
+    pub fn is_session(&self) -> bool {
+        self.active_session.is_some()
+    }
+
     pub fn summary(&self, settings: &Settings) -> Value {
         let profiles: Vec<_> = settings
             .compatible

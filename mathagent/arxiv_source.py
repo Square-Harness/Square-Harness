@@ -15,6 +15,7 @@ import io
 import json
 import math
 from pathlib import PurePosixPath
+import posixpath
 import re
 import tarfile
 import time
@@ -22,8 +23,8 @@ import unicodedata
 import zlib
 
 from .manuscript import _active_tex, _strip_comment
-from .texcheck import mask_definitions
-from .tools import decode_text, unicode_source
+from .texcheck import mask_definitions, mask_tex
+from .tools import decode_text, editor_lines, unicode_source
 
 MAX_ARCHIVE_BYTES = 10_000_000
 MAX_UNCOMPRESSED_BYTES = 32_000_000
@@ -32,11 +33,11 @@ MAX_SOURCE_TEXT_BYTES = 4_000_000
 MAX_MEMBERS = 512
 MAX_PATH_BYTES = 500
 MAX_METADATA_BYTES = 64_000
-SOURCE_SUFFIXES = frozenset({'.tex', '.ltx', '.latex', '.bib', '.bbl', '.sty', '.cls', '.bst', '.def'})
+SOURCE_SUFFIXES = frozenset({'.tex', '.ltx', '.latex', '.bib', '.bbl', '.sty', '.cls', '.bst', '.def', '.clo', '.fd', '.ldf'})
 TEX_SUFFIXES = frozenset({'.tex', '.ltx', '.latex'})
 _CHUNK = 32_768
-# Python's splitlines also breaks at these characters. An editor, grep -n and TeX do not count them as line ends.
-_NOT_LINE_ENDS = str.maketrans(dict.fromkeys('\f\x85\u2028\u2029', ' '))
+_EMPTY = 'empty source text'
+TOO_LARGE = 'over the 2 MB limit for one source file, so not read'
 _TEX_SIGNATURE = re.compile(r'\\(?:documentclass|documentstyle|begin|end|input|include|section|chapter|def|newcommand|bye)\b')
 
 
@@ -186,7 +187,7 @@ def _safe_name(name, directory=False):
 
 def _name_key(name):
     """One key for the spellings of a member name: a Mac decomposes accents, and _source_text replaces separators."""
-    return unicodedata.normalize('NFC', name.translate(_NOT_LINE_ENDS))
+    return unicodedata.normalize('NFC', editor_lines(name))
 
 
 def _source_text(data, name):
@@ -200,9 +201,7 @@ def _source_text(data, name):
         raise _BinaryContent('Source text member contains binary control characters: ' + repr(name))
     # Cached text is Unicode; line ranges refer to these normalized decoded
     # lines. The original archive and each raw member keep their own digest.
-    # Replacing each separator that is not a line end keeps the author's line
-    # numbers wherever this text is split again.
-    text = '\n'.join(unicode_source(text, encoding).translate(_NOT_LINE_ENDS).splitlines())
+    text = '\n'.join(editor_lines(unicode_source(text, encoding)).splitlines())
     return text, encoding
 
 
@@ -303,12 +302,17 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
                     # macOS tar and Finder add AppleDouble resource forks (._main.tex) beside the real files.
                     item['reason'] = 'macOS metadata; not decoded'
                     continue
-                if PurePosixPath(name).suffix.lower() not in SOURCE_SUFFIXES:
-                    item['reason'] = 'non-source asset; not decoded or executed'
+                suffix = PurePosixPath(name).suffix.lower()
+                if suffix not in SOURCE_SUFFIXES:
+                    item['reason'] = 'files of this type are not read'
+                    continue
+                if member.size > MAX_SOURCE_FILE_BYTES and suffix not in TEX_SUFFIXES:
+                    # The paper can be read without this file. A TeX file may be the paper itself: _source_text refuses it.
+                    item['reason'] = TOO_LARGE
                     continue
                 text, encoding = _source_text(bytes(data), name)
                 if not text.strip():
-                    item['reason'] = 'empty source text'
+                    item['reason'] = _EMPTY
                     continue
                 item.update(included=True, encoding=encoding)
                 sources.append((item, text))
@@ -326,9 +330,12 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
             raise SourceArchiveError('Source archive contains no readable TeX source file')
     warnings = ['Untrusted source data. Files are listed in archive order, not compilation order; TeX includes and macros are not expanded and no commands are executed.']
     metadata = sum(item.get('reason') == 'macOS metadata; not decoded' for item in files)
-    omitted = sum(not item['included'] for item in files) - metadata
+    large = [_quoted(item['path']) for item in files if item.get('reason') == TOO_LARGE]
+    omitted = sum(not item['included'] for item in files) - metadata - len(large)
     if metadata:
         warnings.append(f'{metadata} macOS metadata file(s) (._* or __MACOSX/) ignored.')
+    if large:
+        warnings.append('Not read, because each is over the 2 MB limit for one source file: ' + ', '.join(large) + '.')
     if omitted:
         warnings.append(f'{omitted} non-source or empty asset(s) omitted from the text; consult the file manifest and original archive.')
     if archive is None:
@@ -352,12 +359,28 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
 
 
 _INCLUDE = re.compile(r'\\(input|include|subfile|import|subimport|subinputfrom|subincludefrom|inputfrom|includefrom)'
+                      r'(?:(?<=import)\*|(?<=from)\*)?'
                       r'(?![A-Za-z@])(?:\s*\{([^{}]*)\}(?:\s*\{([^{}]*)\})?|(?<=input)\s+([^\s{}\\%]+))')
 _TWO_ARGUMENTS = ('import', 'subimport', 'inputfrom', 'includefrom', 'subinputfrom', 'subincludefrom')
-_DOCUMENTCLASS = re.compile(r'\\document(?:class|style)\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}')
+# No bracket inside a bracket and no two runs of spaces side by side: a hostile file would be scanned again and again.
+_DOCUMENTCLASS = re.compile(r'\\document(?:class|style)\s*(?:\[([^\[\]]*)\]\s*)?\{([^{}]*)\}')
 _INCLUDABLE = TEX_SUFFIXES | {'.bbl', '.sty', '.cls', '.def'}
 MAX_INCLUDE_DEPTH = 12
 MAX_INCLUSIONS = 512
+
+
+def _running_tex(text):
+    """_active_tex of a whole file, without the commands of a `filecontents` block: LaTeX copies it to another file."""
+    lines, start = text.split('\n'), None
+    if '\\begin{filecontents' in text:
+        # Both ends stand on their own lines. One shown in a comment or in verbatim is no block.
+        for index, line in enumerate(mask_tex(text, lambda m: re.sub(r'[^\n]', ' ', m[0])).split('\n')):
+            if start is None and line.lstrip().startswith(('\\begin{filecontents}', '\\begin{filecontents*}')):
+                start = index
+            elif start is not None and lines[index].lstrip().startswith('\\end{filecontents'):
+                lines[start:index + 1] = [''] * (index + 1 - start)
+                start = None
+    return _active_tex(lines)
 
 
 def main_document(members):
@@ -368,7 +391,7 @@ def main_document(members):
     for path, text in members.items():
         if PurePosixPath(path).suffix.lower() not in TEX_SUFFIXES:
             continue
-        clean = '\n'.join(_active_tex(text.split('\n')))
+        clean = '\n'.join(_running_tex(text))
         for inclusion in _INCLUDE.finditer(clean):
             name = (inclusion.group(3) or inclusion.group(2) or inclusion.group(4) or '').strip()
             included.add(PurePosixPath(_name_key(name)).stem)
@@ -385,54 +408,86 @@ def main_document(members):
     return candidates[0], candidates[1:]
 
 
-def _member_name(directory, name, members, equivalent):
-    """The archive member an include names, resolved lexically among the members only (never on disk).
+def _include_paths(match, root, base, directory):
+    """A literal include's name, search folders and import base for its children.
 
-    `equivalent` lists the members by _name_key. The exact name wins; an equivalent one counts only when a
-    single member has it."""
+    The selected main file sets the working folder. An import starts there, a subimport extends
+    the current import path, and an ordinary input does not change it.
+    """
+    command = match[1]
+    if command in _TWO_ARGUMENTS:
+        folder, name = (match[2] or '').strip().strip('"'), match[3] or ''
+        if folder.startswith('/') or '\\' in folder or ':' in folder:
+            return name, [], base
+        parent = base if command.startswith('sub') else root
+        target = posixpath.join(parent, folder.rstrip('/'))
+        return name, [target], target
+    name = match[2] if match[2] is not None else match[4] or ''
+    if command == 'subfile':
+        # The subfiles package uses subimport, so its body can load a sibling by name.
+        return name, [base], posixpath.join(base, posixpath.dirname(name.strip().strip('"')))
+    return name, [base, directory], base
+
+
+def _find_member(directories, name, members, equivalent, suffixes=None):
+    """The archive member an include names, resolved lexically among `members` only (never on disk).
+
+    `equivalent` lists them by _name_key. An exact name in any of the directories wins; an equivalent one counts
+    only when a single member has it."""
     name = name.strip().strip('"')
     if not name or '\\' in name or ':' in name or name.startswith('/') or '\0' in name:
         return None
-    parts = []
-    for part in (directory + '/' + name if directory else name).split('/'):
-        if part in ('', '.'):
-            continue
-        if part == '..':
-            if not parts:
-                return None
-            parts.pop()
-            continue
-        parts.append(part)
-    path = '/'.join(parts)
-    suffix = PurePosixPath(path).suffix.lower()
-    for candidate in ((path,) if suffix in _INCLUDABLE else (path + '.tex', path)):
-        if PurePosixPath(candidate).suffix.lower() not in _INCLUDABLE:
-            continue
+    candidates = []
+    for directory in dict.fromkeys(directories):
+        parts = []
+        for part in (directory + '/' + name if directory else name).split('/'):
+            if part in ('', '.'):
+                continue
+            if part == '..':
+                if not parts:
+                    break
+                parts.pop()
+                continue
+            parts.append(part)
+        else:
+            path = '/'.join(parts)
+            known = PurePosixPath(path).suffix.lower() in _INCLUDABLE
+            candidates += [c for c in ((path,) if known else (path + '.tex', path))
+                           if suffixes is None or PurePosixPath(c).suffix.lower() in suffixes]
+    for candidate in candidates:
         if candidate in members:
             return candidate
+    for candidate in candidates:
         same = equivalent.get(_name_key(candidate), ())
         if len(same) == 1:
             return same[0]
     return None
 
 
-def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
+def _by_name_key(paths):
+    result = {}
+    for path in paths:
+        result.setdefault(_name_key(path), []).append(path)
+    return result
+
+
+def assemble_tex(members, main, *, unread=None, deadline=None, cancelled=lambda: False):
     """Inline \\input, \\include, \\subfile and \\import of archive members into the main file, in memory.
 
-    `members` maps logical member paths to their decoded text. Nothing is read from disk, extracted,
-    compiled or executed: an include is a text substitution among the given members only. A subfile
-    contributes its document body. Returns the assembled text, a line map of runs
+    `members` maps logical member paths to their decoded text, `unread` the other files of the archive to the
+    reason they have none. Nothing is read from disk, extracted, compiled or executed: an include is a text
+    substitution among the given members only. A subfile contributes its document body. Returns the assembled text, a line map of runs
     ``[assembled_start, member, member_start, count]`` (one-based) that points every assembled line
     back to its member and line, the members used, the includes that could not be resolved, and the
-    text after an \\endinput (`after_endinput`). That text is kept: only TeX can tell whether it reads it.
+    assembled lines ``(first, last)`` that follow an \\endinput (`after_endinput`), files included there too.
+    That text is kept: only TeX can tell whether it reads it.
     """
     deadline = min(deadline, time.monotonic() + 10) if deadline is not None else time.monotonic() + 10
     out, origin, used, missing = [], [], [main], {}  # missing: an ordered set of notes
-    after_endinput = {}  # an ordered set of (member, first line, last line)
+    after_endinput = []
     size = [0, 0]  # bytes, inclusions
-    equivalent = {}
-    for path in members:
-        equivalent.setdefault(_name_key(path), []).append(path)
+    unread = unread or {}
+    equivalent, unread_equivalent = _by_name_key(members), _by_name_key(unread)
 
     def emit(text, member, number):
         size[0] += len(text.encode('utf-8')) + 1
@@ -444,7 +499,7 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
     def expand(member, stack, base):
         _check(deadline, cancelled)
         lines = members[member].split('\n')
-        active = _active_tex(lines)
+        active = _running_tex(members[member])
         _check(deadline, cancelled)
         start, end, skip = 0, len(lines), None
         stop = next((i for i, line in enumerate(active) if line.strip() == '\\endinput'), None) if stack else None
@@ -456,55 +511,54 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
                 else:
                     start = begin + 1
                 end = next((i for i in range(begin + 1, len(lines)) if '\\end{document}' in active[i]), len(lines))
-            rest = [i for i in range(stop + 1, end) if _strip_comment(lines[i]).strip()] if stop is not None else ()
-            if rest:
-                after_endinput[member, rest[0] + 1, rest[-1] + 1] = True
-        directory = str(PurePosixPath(member).parent)
-        directory = '' if directory == '.' else directory
+        directory = posixpath.dirname(member)
+        rest = [i for i in range(stop + 1, end) if i != skip and _strip_comment(lines[i]).strip()] if stop is not None else ()
         for index in range(start, end):
             _check(deadline, cancelled)  # one member can hold every line of the paper
             if index == skip:
                 continue
+            if rest and index == rest[0]:
+                first = len(out) + 1
             line(lines[index], active[index], member, index + 1, stack + [member], base, directory)
+            if rest and index == rest[-1] and first <= len(out):
+                after_endinput.append((first, len(out)))
 
     def line(text, clean, member, number, stack, base, directory):
-        match = _INCLUDE.search(clean)
-        if not match:
-            emit(text, member, number)
-            return
-        command = match.group(1)
-        two = command in _TWO_ARGUMENTS
-        # A one-argument include ends at its own brace, never at a following group.
-        end = match.end() if two or match.group(2) is None else match.end(2) + 1
-        if two:
-            folder, name = (match.group(2) or ''), (match.group(3) or '')
-            relative = command.startswith('sub')
-            target_base = ((directory + '/' if relative and directory else '') + folder.strip()).strip('/')
-            searches = [target_base]
-        else:
-            name = match.group(2) if match.group(2) is not None else match.group(4) or ''
-            target_base = base
-            searches = [base, directory] if command != 'subfile' else [directory, base]
-        target = next((t for t in (_member_name(d, name, members, equivalent) for d in dict.fromkeys(searches)) if t), None)
-        if target is None or target in stack or len(stack) > MAX_INCLUDE_DEPTH or size[1] >= MAX_INCLUSIONS:
-            reason = ('no readable TeX file of this name in the archive' if target is None
-                      else 'a circular inclusion' if target in stack else 'beyond the inclusion limits')
-            note = f'\\{command}{{{name.strip()}}} in {member} (line {number}): {reason}'
-            missing[note] = True
-            emit(text, member, number)
-            return
-        size[1] += 1
-        before, after = text[:match.start()], text[end:]
-        if before.strip():
-            emit(before, member, number)
-        if target not in used:
-            used.append(target)
-        expand(target, stack, target_base if two else base)
-        if _strip_comment(after).strip():
-            line(after, clean[end:], member, number, stack, base, directory)
+        pos, match = 0, _INCLUDE.search(clean)
+        while match:
+            _check(deadline, cancelled)  # one line can hold every inclusion
+            command = match.group(1)
+            two = command in _TWO_ARGUMENTS
+            # A one-argument include ends at its own brace, never at a following group.
+            end = match.end() if two or match.group(2) is None else match.end(2) + 1
+            name, searches, target_base = _include_paths(match, root, base, directory)
+            start, match = match.start(), _INCLUDE.search(clean, end)
+            target = _find_member(searches, name, members, equivalent, _INCLUDABLE)
+            omitted = _find_member(searches, name, unread, unread_equivalent) if target is None else None
+            empty = omitted is not None and unread[omitted] == _EMPTY
+            if not empty and (target is None or target in stack or len(stack) > MAX_INCLUDE_DEPTH or size[1] >= MAX_INCLUSIONS):
+                reason = (f'in the archive, but {unread[omitted]}' if omitted
+                          else 'no readable TeX file of this name in the archive' if target is None
+                          else 'a circular inclusion' if target in stack else 'beyond the inclusion limits')
+                missing[f'\\{command}{{{name.strip()}}} in {member} (line {number}): {reason}'] = True
+                if match:  # the command stays in the text, and the next inclusion is followed
+                    emit(text[pos:end], member, number)
+                    pos = end
+                continue
+            size[1] += 1
+            if text[pos:start].strip():
+                emit(text[pos:start], member, number)
+            if not empty:
+                if target not in used:
+                    used.append(target)
+                expand(target, stack, target_base)
+            pos = end
+            if not match and not _strip_comment(text[pos:]).strip():
+                return
+        emit(text[pos:], member, number)
 
-    base = str(PurePosixPath(main).parent)
-    expand(main, [], '' if base == '.' else base)
+    root = posixpath.dirname(main)
+    expand(main, [], root)
     # A macro may be defined in one member and used in another. Its inputs
     # cannot be resolved by static inlining. Never treat its declaration as a call.
     definitions = []
@@ -534,7 +588,8 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
             runs.append([index, member, number, 1])
     _check(deadline, cancelled)  # nothing is returned after a Stop or the deadline
     return {'text': '\n'.join(out), 'line_map': runs, 'members': used, 'missing': list(missing),
-            'after_endinput': list(after_endinput)}
+            'after_endinput': [(a, b) for a, b in after_endinput
+                               if not any(c <= a and b <= d and (a, b) != (c, d) for c, d in after_endinput)]}
 
 
 def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
@@ -555,8 +610,9 @@ def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
         if len(plain) != 1:
             raise SourceArchiveError('No unique main TeX document in the source bundle')
         main = plain[0]
-    assembled = assemble_tex(members, main, deadline=deadline, cancelled=cancelled)
-    if assembled['missing'] or set(other).difference(assembled['members']):
+    unread = {m['path']: m['reason'] for m in metadata['source_files'] if m.get('reason')}
+    assembled = assemble_tex(members, main, unread=unread, deadline=deadline, cancelled=cancelled)
+    if assembled['missing'] or TOO_LARGE in unread.values() or set(other).difference(assembled['members']):
         raise SourceArchiveError('The source bundle does not identify one complete paper')
     body = '\n'.join(_active_tex(assembled['text'].splitlines()))
     if r'\begin{document}' in body:
@@ -572,7 +628,8 @@ def assemble_source_manuscript(metadata, lines, *, deadline, cancelled):
             support.append({'path': path, 'content': members[path], 'sha256': member['text_sha256'],
                             'member_sha256': member['sha256'], 'start_line': member['start_line'],
                             'end_line': member['end_line']})
-    return {'main': main, 'text': assembled['text'], 'line_map': assembled['line_map'], 'support': support}
+    return {'main': main, 'text': assembled['text'], 'line_map': assembled['line_map'], 'support': support,
+            'after_endinput': assembled['after_endinput']}
 
 
 def unique_tex_root(candidates, sources, *, cancelled=lambda: False):

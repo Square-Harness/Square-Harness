@@ -1,0 +1,27 @@
+name: Tauri command line
+description: Install Tauri's own build of its packager, checked against a fixed hash
+runs:
+  using: composite
+  steps:
+    # Building it here would run the build scripts of hundreds of crates beside the signing keys.
+    - shell: bash
+      env:
+        TAURI_VERSION: 2.12.6
+      run: |
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          macOS/ARM64) file=cargo-tauri-aarch64-apple-darwin.zip
+                       sum=1c71c48a9aea9616a857c92bab63bc9bce113e348929493ba0bbaa4d3f4ce4c3 ;;
+          macOS/X64)   file=cargo-tauri-x86_64-apple-darwin.zip
+                       sum=dd318ab5235a910629fe1e18560b67bd4949618deb2a4b39458a887c593524d1 ;;
+          Linux/X64)   file=cargo-tauri-x86_64-unknown-linux-gnu.tgz
+                       sum=057983293b14d88b29331f96b2e57ce9780f887e7a0b76e255844924f83118dc ;;
+          *) exit 1 ;;
+        esac
+        bin="$RUNNER_TEMP/desktop-tools/bin"
+        mkdir -p "$bin"
+        cd "$RUNNER_TEMP"
+        curl --proto '=https' --fail --location --silent --show-error --retry 3 --remote-name \
+          "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_VERSION/$file"
+        echo "$sum  $file" | shasum -a 256 -c
+        tar -xf "$file" -C "$bin"
+        echo "$bin" >> "$GITHUB_PATH"

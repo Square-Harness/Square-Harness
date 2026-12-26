@@ -140,7 +140,12 @@ def input_ids(task):
     return [key for key in task.get('after') or () if key not in order]
 
 
-def evidence_ready(mode, value, expected='proved'):
+REVIEWERS = ('referee', 'detailed_review', 'quick_review', 'typo_check')
+# Before each earlier result that a reviewer is given in its assignment (Orchestrator._attach_inputs, review._conversation_source).
+EXAMINED = '\n\nMaterial of this conversation'
+
+
+def evidence_ready(mode, value, expected='proved', reader=None):
     """Whether a task produced a successful result for a strict dependency. A write-up that ends as a draft
     (`partial`) has still delivered its document when it compiled: what waits for it (a typo check, a review) reads
     that document, and the draft itself says what is left to settle. It has not while it asks its author whether to
@@ -152,6 +157,8 @@ def evidence_ready(mode, value, expected='proved'):
     if (mode in ('writeup', 'summarize') and value.get('status') == 'partial' and value.get('compiled') is True
             and value.get('review_offer') != 'offered'):
         return True
+    if mode == 'revise' and reader in REVIEWERS and value.get('status') == 'partial':
+        return True  # saved with one requested change missing: a reviewer reads the file as it stands, a condition still waits
     if mode == 'web_research':
         return value.get('status') == 'complete'
     return value.get('status') in WORKER_SUCCESS

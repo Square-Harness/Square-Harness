@@ -34,6 +34,7 @@ type Sources = { id: string; path: string; sha256: string; content: string }[]
 
 // The sections of the earlier page, as the views that now hold them (old links keep working).
 const LEGACY: Record<string, ViewId> = { report: 'result', steps: 'details', notes: 'details', checks: 'sources', review: 'details', evidence: 'sources', files: 'details' }
+const EARLY_REVIEW = 'This earlier review assessed the presentation and gave an overview of the manuscript. It did not check the proofs.'
 
 export function ResearchView({ id, tab, embedded }: { id: string; tab: string | null; embedded?: Embedded }) {
   const tick = useTick(id)
@@ -125,7 +126,8 @@ export function ResearchView({ id, tab, embedded }: { id: string; tab: string | 
   return (
     <JobFrame embedded={embedded}
       after={artifact && <ArtifactViewer job="research" id={id} name={artifact} pipeline={data.pipeline} onClose={() => setArtifact(null)} />}>
-      <SkillTab mode={worker} word={waits ? 'Waiting' : data.status === 'ready' && !working ? 'Not started' : state === 'done' && look.variant === 'partial' ? 'Partial result' : STATE_WORDS[state]}
+      <SkillTab mode={worker} description={data.pipeline === 'review-v1' ? EARLY_REVIEW : undefined}
+        word={waits ? 'Waiting' : data.status === 'ready' && !working ? 'Not started' : state === 'done' && look.variant === 'partial' ? 'Partial result' : STATE_WORDS[state]}
         variant={waits ? 'waiting' : working ? 'running' : state === 'done' ? (data.verdict && VERDICTS[data.verdict] || look).variant : state !== recorded ? (state === 'failed' ? 'error' : 'spent') : look.variant} action={action}
         now={sentence} limit={state === 'done' && data.verdict !== 'unavailable' ? guideOf(worker)?.limit || readLimit(data) : undefined}
         seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={onView}
@@ -250,15 +252,16 @@ function ResearchDetails({ data, kindName, worker, extension, downloads, notes, 
       : !data.variant && <Collapse summary="Its plan and its working notes"><Notes data={data} /></Collapse>}
     {data.review && <Collapse summary="Model review"><Markdown>{data.review}</Markdown></Collapse>}
     {!data.draft && data.phase !== 'done' && data.report && <Collapse summary="Its record so far"><Markdown className="report-text">{data.report}</Markdown></Collapse>}
-    {caveat && <p className="sk-text">{caveat}</p>}
-    <HowItWorks mode={worker} />
+    {caveat && data.pipeline !== 'review-v1' && <p className="sk-text">{caveat}</p>}
+    {/* Only the current review pipeline used the two readers described in the guide. */}
+    {(worker !== 'referee' || data.pipeline === READINGS_PIPELINE) && <HowItWorks mode={worker} />}
   </>
 }
 
 /** How the result was made and what it rests on; none before there is one. */
 function caveatOf(data: ResearchDetail) {
   if (data.pipeline === READINGS_PIPELINE || !(data.draft || data.report)) return null
-  if (data.pipeline === 'review-v1') return 'This earlier review assessed the presentation and gave an overview of the manuscript. Its workflow did not check the proofs.'
+  if (data.pipeline === 'review-v1') return EARLY_REVIEW
   if (data.variant) return VARIANT_CAVEATS[data.variant]
   if (data.pipeline === REVIEW_PIPELINE) return reviewCaveat(data)
   return data.pipeline ? 'Every entry is a record returned by Crossref, arXiv, zbMATH or Semantic Scholar, with its identifier as returned. The model chose, grouped and annotated them from titles and abstracts.'
@@ -548,7 +551,8 @@ export function SourcesTab({ data, loaded, fold = false }: { data: ResearchDetai
   return <div className="sources">
     <p className="sk-quiet">{data.sources.length === 1 ? 'The file as it was' : 'The files as they were'} when the work started.{marked && ' The lines read are marked in the margin.'}</p>
     {data.sources.map((source) => {
-      const name = source.path === 'pasted-text.md' ? 'The text you pasted' : source.path, line = readText(data, source)
+      const name = source.id + ' ' + (source.path === 'pasted-text.md' ? 'The text you pasted' : source.path)
+      const line = readText(data, source)
       const saved = loaded.data?.sources.find((item) => item.id === source.id)
       const text = saved ? <SourceLines content={saved.content} highlight={marked ? data.manuscript_ranges[source.id] || [] : undefined} /> : <Loading />
       return alone ? <section key={source.id}><p className="sources-name"><strong>{name}</strong> <span className="muted">{line}</span></p>{text}</section>

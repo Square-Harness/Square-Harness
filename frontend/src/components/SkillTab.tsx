@@ -33,7 +33,8 @@ export function viewOf(tab: string | null, legacy: Record<string, ViewId>): View
 
 /** `word`: the state in a word or two (Working, Paused, Done, Stopped). `now`: the sentence under it. `notes`: what
  * needs the reader (a question, an error), under the sentence. */
-export function SkillTab({ mode, variant, word, seconds, action, now, limit, notes, views, view, onView }: {
+export function SkillTab({ mode, description = guideOf(mode)?.does, variant, word, seconds, action, now, limit, notes, views, view, onView }: {
+  description?: string
   mode: string; variant: Variant; word: string; seconds?: number; action?: ReactNode; now?: ReactNode; limit?: ReactNode
   notes?: ReactNode; views: SkillViews; view: ViewId; onView: (view: ViewId) => void
 }) {
@@ -46,7 +47,7 @@ export function SkillTab({ mode, variant, word, seconds, action, now, limit, not
     <header className="sk-head">
       <div className="sk-who">
         <SkillCover mode={mode} />
-        <div><h2>{workerName(mode)}</h2>{guideOf(mode) && <p>{guideOf(mode)!.does}</p>}</div>
+        <div><h2>{workerName(mode)}</h2>{description && <p>{description}</p>}</div>
       </div>
       <div className="sk-state">
         <Square variant={variant} size={14} />

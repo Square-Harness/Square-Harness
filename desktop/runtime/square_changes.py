@@ -98,9 +98,11 @@ def _existing(reader, paths):
 
     Advisory: a file left out is not known to be clean, since Git may have told only a part, or nothing."""
     try:
-        return {item['path'] for item in reader.git.change_labels(paths)}
+        labels = ('staged', 'unstaged', 'untracked', 'conflicted')
+        return {item['path']: ', '.join(label for label in labels if item[label])
+                for item in reader.git.change_labels(paths)}
     except (GitError, OSError, FilesError):
-        return set()
+        return None
 
 
 @dataclass
@@ -110,7 +112,7 @@ class Draft:
     epoch: str
     scope: dict
     proposal: Proposal
-    existing: set
+    existing: dict | None
     writable: bool
     before: dict
     origin: square_review.Origin
@@ -126,7 +128,7 @@ class Draft:
         candidate = self.proposal.select(selection)
         rows = candidate.view['files']
         for row in rows:
-            row['existing'] = row['path'] in self.existing
+            row['existing'] = self.existing.get(row['path'], '') if self.existing is not None else None
         return dict(**candidate.view, turn_id=self.turn, status='declined' if self.discarded else 'proposed',
                     digest=candidate.digest, waiting=self.reader is not None, preflight=self.preflight,
                     warning=self.warning, paths=list(candidate.files), writable=self.writable, can_undo=False,
@@ -487,7 +489,7 @@ class Changes:
                 self._notify_outcome(chat)
             if reason is None:
                 return {'message': 'Changes undone.'}
-            return {'message': ('Only some edits were undone. ' if begun else 'Nothing was undone. ') + reason, 'reason': reason}
+            return {'message': ('Only some edits were undone. ' if begun else 'Could not confirm the undo. ') + reason, 'reason': reason}
         view = dict(id=turn, turn_id=turn, writable=False, warning='',
                     can_undo=any(f['can_undo'] for r in records for f in r['files']),
                     status='applied' if any(f['can_undo'] for r in records for f in r['files']) else 'undone')
@@ -557,6 +559,8 @@ class Changes:
                     continue
                 summary = draft.preview()
                 summary.pop('files')
+                if summary['waiting']:
+                    summary['model'] = draft.origin.model
                 changes.append(dict(id=key, **summary))
             return {'changes': changes}
         if 'turn' in request:
@@ -633,7 +637,7 @@ class Changes:
         if verb == 'discard':
             if draft.reader is None:
                 # The reply ended with the proposal open: only its line can say what became of it.
-                draft.discarded, draft.warning, draft.existing = True, '', set()
+                draft.discarded, draft.warning, draft.existing = True, '', {}
             else:
                 del self.pending[key]
             message = ('The user declined these edits. Do not retry them.' if not draft.failure else

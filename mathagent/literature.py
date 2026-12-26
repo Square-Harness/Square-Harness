@@ -37,7 +37,7 @@ import xml.etree.ElementTree as ET
 from . import arxiv_gate
 from .robots import Robots
 from .author_names import byline_review, crossref_byline, latin_key
-from .tools import (ENCODING_NAMES, LOCAL_PDF_BYTES, decode_text, file_digest as _file_digest,
+from .tools import (ENCODING_NAMES, LOCAL_PDF_BYTES, decode_text, editor_lines, file_digest as _file_digest,
                     file_fingerprint as _fingerprint, result_budget, source_file)
 from .arxiv_source import SourceArchiveError, assemble_source_manuscript, extract_source, is_source_archive
 
@@ -50,6 +50,9 @@ QUOTA_HOSTS = {'api.semanticscholar.org': 'semantic_scholar', 'api.crossref.org'
                'api.search.brave.com': 'brave', 'mcp.exa.ai': 'exa', 'api.mwmbl.org': 'mwmbl'}
 _RATE_LOCK = threading.Lock()
 _LAST_REQUEST = {}
+# Most sites that set a delay between two pages ask for 30 seconds or less. One asked for 1,200, and the reader held its
+# worker that long. Beyond a minute the caller decides: read something else, or come back.
+SITE_WAIT = 60
 _HOST_LOCKS = {}
 MAX_BYTES = 10_000_000  # a download, a cache file, a local text manuscript (a local PDF: LOCAL_PDF_BYTES)
 # Scholarly hosts whose plain-HTTP links (old papers, MathSciNet exports, .bib files) are read over HTTPS.
@@ -238,6 +241,7 @@ def _wider_tls_context():
 
 HTML_EXTRACTOR = 'structured HTML v2'
 TEXT_EXTRACTOR = 'decoded public text v2'
+TEX_EXTRACTOR = 'bounded read-only TeX source reader v2'  # v2 counts lines as an editor does
 
 
 def _edition_id(canonical, metadata):
@@ -533,6 +537,57 @@ def _fold(text):
     import unicodedata
     text = unicodedata.normalize('NFKD', str(text or ''))
     return ''.join(c for c in text if not unicodedata.combining(c)).casefold()
+
+
+# Chinese, Japanese, Thai, Lao, Burmese and Khmer leave no space between words. About two of their characters make one.
+_UNSPACED = '\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff'
+
+
+def search_words(text):
+    return re.findall(rf'(?=\w)[{_UNSPACED}]|[^\W{_UNSPACED}]+', _fold(text))
+
+
+def phrase(words):
+    return ' ' + ' '.join(words) + ' '
+
+
+def _length(words):
+    """In words. A character of a script without spaces counts for half."""
+    return sum(.5 if re.match(f'[{_UNSPACED}]', word) else 1 for word in words)
+
+
+def private_phrases(text):
+    """A private text as `repeats` reads it: as it stands, and without its LaTeX commands, which would break a sentence.
+    An address or a DOI in it is not private prose."""
+    from .proof_tools import ADDRESS
+    text = ADDRESS.sub(' ', text)
+    plain = re.sub(r'\\[`\'^"~=.]\s*\{?([A-Za-z])\}?|\\[uvHck]\s*\{([A-Za-z])\}', lambda m: m.group(1) or m.group(2), text)
+    return [phrase(search_words(text)), phrase(search_words(re.sub(r'\\[a-zA-Z]+|[{}$~_]', ' ', plain)))]
+
+
+def repeats(query, private, requested, public=()):
+    """Whether a search copies five words in a row, or all of three or four, from a private text and not from the request.
+    The texts are given as phrases. `public`: titles that a public index returned. A file that cites a work does not make
+    its title private. A title of fewer than five words is too common to tell a citation from the user's own sentence."""
+    if public := [title for title in public if _length(title.split()) >= 5]:
+        text = phrase(search_words(query))
+        for title in public:
+            text = text.replace(title, ' \0 ')
+        requested += ''.join(public)
+        return any(repeats(part, private, requested) for part in text.split('\0'))
+    words = search_words(query)
+    sizes = [.5 if re.match(f'[{_UNSPACED}]', word) else 1 for word in words]
+    long = min(5, sum(sizes))
+    if long < 3:
+        return False
+    for start in range(len(words)):
+        end = next((n for n in range(start + 1, len(words) + 1) if sum(sizes[start:n]) >= long), None)
+        if end is None:
+            return False
+        run = phrase(words[start:end])
+        if run not in requested and any(run in text for text in private):
+            return True
+    return False
 
 
 LABEL_WORDS = r'(?:theorem|thm|lemma|proposition|prop|corollary|cor|remark)'
@@ -978,6 +1033,7 @@ class LiteratureTools:
         self._last_request = {}
         self.down = set()  # sources that kept failing: not asked again until DOWN_COOLDOWN has passed
         self._down_at, self._strikes = {}, {}
+        self.public_titles = set()  # of the records that public indexes returned: a search can repeat them (phrase)
         self.on_budget_change = None
         self._budget_lock = threading.RLock()
         self._budget_parent = None
@@ -1004,6 +1060,15 @@ class LiteratureTools:
         # Independent verifiers debit their own persisted counters and the parent job on actual use.
         self._budget_parent = parent
         self._budget_lock = parent._budget_lock
+
+    def share_findings_with(self, parent):
+        """What one reader learned about the public services holds for the others: which of them refuses requests, and which
+        titles are public. What it read and concluded stays its own."""
+        self._transport_lock, self.public_titles = parent._transport_lock, parent.public_titles
+        self.down, self._down_at, self._strikes = parent.down, parent._down_at, parent._strikes
+
+    def _published(self, records):
+        self.public_titles.update(phrase(search_words(r['title'])) for r in records if isinstance(r.get('title'), str))
 
     def _remaining(self, key):
         limit = self.max_requests if key == 'requests' else self.max_chars
@@ -1333,6 +1398,7 @@ class LiteratureTools:
             result['results'] = [r for r in result['results'] if not self._record_excluded(r)]
         if provider == 'zbmath':
             result['results'] = self._unhide(result['results'])
+        self._published(result['results'])
         if provider == 'arxiv':
             for record in result['results']:
                 self._arxiv_status(record, cache_only=True)
@@ -1606,6 +1672,7 @@ class LiteratureTools:
             result = self._lookup_record(key)
             if not self._record_excluded(result.get('record') or {}):
                 record = result.get('record') or {}
+                self._published([record])
                 if result.get('found') and record.get('latest_version'):
                     self._arxiv_status(record, cache_only=not verify_status)
                 return result
@@ -2220,10 +2287,11 @@ class LiteratureTools:
 
     def _refresh_extraction(self, key, old):
         """Upgrade only the selected legacy edition. Preserve its age, original and cited lines."""
-        if old.get('extractor') not in ('stdlib HTMLParser with math alttext', 'decoded public text'):
+        doc, tex = old['document_id'], old.get('source_kind') == 'tex_source' and self._earlier_lines(old)
+        if not tex and old.get('extractor') not in ('stdlib HTMLParser with math alttext', 'decoded public text'):
             return old
-        doc = old['document_id']
-        suffix = '.html' if old['extractor'] == 'stdlib HTMLParser with math alttext' else '.raw'
+        suffix = ('.source.' + old['source_format'] if tex else
+                  '.html' if old['extractor'] == 'stdlib HTMLParser with math alttext' else '.raw')
         if old.get('original_file') != doc + suffix:
             raise LiteratureError('The cached source has an invalid filename.')
         body = self._read_bytes(('documents', doc + suffix), MAX_BYTES)
@@ -2232,7 +2300,11 @@ class LiteratureTools:
                 or _digest(prior) != old['text_sha256']):
             raise LiteratureError('Cached source changed. Extraction refused.')
         canonical, media = old['canonical_identifier'], old['content_type']
-        if kind := _text_kind(media):
+        if tex:
+            extracted = self._source(body)
+            text, extractor, title = extracted['text'], TEX_EXTRACTOR, old['title']
+            details = {'source_kind': 'tex_source', 'source_files': extracted['files'], 'source_warnings': extracted['warnings']}
+        elif kind := _text_kind(media):
             text, details = _public_text(body, media, kind)
             extractor, title, suffix = TEXT_EXTRACTOR, '', '.raw'
         else:
@@ -2258,6 +2330,13 @@ class LiteratureTools:
         self._write(('documents', updated + '.json'), json.dumps(record, ensure_ascii=False))
         self._index_document(key, updated)
         return record
+
+    def _earlier_lines(self, metadata):
+        """Whether a cached TeX or text extraction was numbered before editor_lines."""
+        if metadata.get('source_kind') == 'tex_source':
+            return metadata['extractor'] != TEX_EXTRACTOR
+        _, text = self._document_text(metadata['document_id'])
+        return editor_lines(text) != text
 
     def _index_document(self, key, doc):
         self._write(('document-index', key + '.json'), json.dumps({'document_id': doc}))
@@ -2440,6 +2519,8 @@ class LiteratureTools:
                     return self._open_document(canonical, url, arxiv_id, cache_only, section_offset, 'pdf')
                 if metadata:
                     metadata['cached'] = True
+                    metadata['note'] = (f"This is the copy saved on {metadata.get('retrieved_at') or 'an earlier date'}. The source was not "
+                                        'contacted now, so this does not show that it can still be read or is unchanged.')
                     if stale:
                         metadata['stale_cache'] = True
                     return self._document_summary(metadata, section_offset)
@@ -2522,7 +2603,7 @@ class LiteratureTools:
             if 'html' in content_type or body.lstrip().lower().startswith((b'<!doctype html', b'<html')):
                 raise LiteratureError('arXiv returned a webpage instead of TeX source; attach a downloaded source bundle')
             extracted = self._source(body)
-            text, extractor = extracted['text'], 'bounded read-only TeX source reader v1'
+            text, extractor = extracted['text'], TEX_EXTRACTOR
             suffix = '.source.' + extracted['format']
             source_details = {'source_kind': 'tex_source', 'source_format': extracted['format'],
                               'source_files': extracted['files'], 'source_warnings': extracted['warnings']}
@@ -2681,7 +2762,8 @@ class LiteratureTools:
                         deadline=time.monotonic() + self._remaining_timeout(), cancelled=self.cancelled)
                     manuscript, primary = self._manuscript_extraction(metadata, assembled['text'],
                         'assembled arXiv TeX manuscript', source_main=assembled['main'])
-                    return {**manuscript, 'line_map': assembled['line_map'], 'support': assembled['support']}, primary
+                    return {**manuscript, 'line_map': assembled['line_map'], 'support': assembled['support'],
+                            'after_endinput': assembled['after_endinput']}, primary
                 document = self.open_paper(identifier, _arxiv_format=representation)
                 if document['original_file'].endswith('.html') and not self._has_article_body(document):
                     raise LiteratureError('The arXiv HTML has no identifiable article body')
@@ -2769,6 +2851,10 @@ class LiteratureTools:
         source_url = 'workspace:' + relative.as_posix()
         document_id = 'doc-' + _digest(source_url + ':' + sha)[:24]
         raw = self._read(('documents', document_id + '.json'), DOCUMENT_META_BYTES)
+        if raw is not None and not pdf and self._earlier_lines(json.loads(raw)):
+            # Its citations keep that copy. Read the file again under another identifier.
+            document_id = 'doc-' + _digest(source_url + ':' + sha + ':editor lines')[:24]
+            raw = self._read(('documents', document_id + '.json'), DOCUMENT_META_BYTES)
         if raw is not None:
             metadata = json.loads(raw)
             if pdf and 'ocr_pages' not in metadata:  # cached by a build that did not mark recognized pages
@@ -2779,7 +2865,7 @@ class LiteratureTools:
         source_details = {}
         if archive:
             extracted = self._source(body)
-            text, extractor = extracted['text'], 'bounded read-only TeX source reader v1'
+            text, extractor = extracted['text'], TEX_EXTRACTOR
             source_details = {'source_kind': 'tex_source', 'source_format': extracted['format'],
                               'source_files': extracted['files'], 'source_warnings': extracted['warnings']}
         elif pdf:
@@ -2806,6 +2892,7 @@ class LiteratureTools:
                 text, encoding = decode_text(body, relative.as_posix())
             except ValueError as exc:  # names the file
                 raise LiteratureError(str(exc)) from None
+            text = editor_lines(text)
             extractor = 'UTF-8 local text' if encoding is None else f'local text ({ENCODING_NAMES.get(encoding, encoding)})'
         if not text.strip() or len(text.encode('utf-8')) > MAX_TEXT:
             raise LiteratureError('Manuscript extraction is empty or exceeds 4 MB')
@@ -3349,10 +3436,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             raise LiteratureError('Source download host is outside the permitted arXiv origins')
         provider = QUOTA_HOSTS.get(original_host)
         with self._transport_lock:
+            self._refuse_down(provider)
             if provider in self.down:
-                since = self._down_at.get(provider)
-                if since is None or time.monotonic() - since < DOWN_COOLDOWN:
-                    raise LiteratureError(f'{provider} unavailable earlier in this session; use cached evidence or another provider', code='source_unavailable')
                 # A rate limit or an outage may have passed: one probe, and one more failure marks it down again.
                 self.down.discard(provider)
                 self._strikes[provider] = STRIKES - 1
@@ -3382,6 +3467,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             if rules:
                 interval = max(interval, rules.delay)
             rate_host = ('export.arxiv.org' if api else 'arxiv.org') if arxiv else host
+            if url.endswith('/robots.txt'):
+                rate_host += '/robots.txt'  # reading the rules of a site is not reading one of its pages
             with _RATE_LOCK:
                 host_lock = _HOST_LOCKS.setdefault(rate_host, _Gate())
 
@@ -3415,6 +3502,10 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                                 reserve()
                                 _LAST_REQUEST[rate_host] = time.monotonic()
                                 break
+                        if delay > SITE_WAIT:
+                            raise LiteratureError(f'{host} asks for {interval:.0f} seconds between two pages. The next one can be '
+                                                  f'read in {int(delay) + 1} seconds. Nothing was requested. Use what was read, '
+                                                  'another source, or ask again after that time.', code='source_unavailable')
                         self._pause(delay)
                 self._persist_usage()
             try:
@@ -3423,6 +3514,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                         reserve()
                         self._persist_usage()
                     with host_lock.hold(self.urgent, cancelled):
+                        # Another request can have found arXiv closed while this one waited for its turn.
+                        self._refuse_down(provider, code='source_admission')
                         try:
                             status, response_headers, body = arxiv_gate.transfer(
                                 api, interval, self._pause, admit, send, ARXIV_BACKOFF[min(retries, 1)])
@@ -3501,6 +3594,11 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                     if field in response_headers:
                         _policy_headers[field] = response_headers[field]
             return body, response_headers.get('content-type', '').lower(), url
+
+    def _refuse_down(self, provider, *, code='source_unavailable'):
+        since = self._down_at.get(provider)
+        if provider in self.down and (since is None or time.monotonic() - since < DOWN_COOLDOWN):
+            raise LiteratureError(f'{provider} unavailable earlier in this session; use cached evidence or another provider', code=code)
 
     def _strike(self, provider, *, permanent=False):
         """Count a failed request; a provider is marked down after STRIKES failures in a row (each already retried)."""

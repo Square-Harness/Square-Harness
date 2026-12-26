@@ -723,6 +723,11 @@ impl Commands {
         result
     }
 
+    pub fn running(&self) -> bool {
+        let session = self.inner.lock().unwrap();
+        session.jobs.iter().any(|job| job.lock().unwrap().active())
+    }
+
     pub fn register(
         &self,
         chat: String,

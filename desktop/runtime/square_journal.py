@@ -198,12 +198,21 @@ def _net(description, before, after, source_id):
     rows, digests = [], []
     for path in sorted(before):
         old, new = before[path], after[path]
-        if old and new:
-            old = old[0], new[1]
-        if old != new:
-            candidate = restore(description, {path: old}, {path: new}, source_id).select()
-            rows += candidate.view['files']
+        if old == new:
+            continue
+        # A delete followed by a creation can change permissions. Keep that
+        # difference visible and signed without making chmod a text edit.
+        text = (old[0], new[1]) if old and new else old
+        if text == new:
+            row = dict(path=path, kind='edit', hunks=[], additions=0, deletions=0)
+        else:
+            candidate = restore(description, {path: text}, {path: new}, source_id).select()
+            row, = candidate.view['files']
             digests.append(candidate.digest)
+        if text != old:
+            row['permissions'] = f'{old[1]:04o} → {new[1]:04o}'
+            digests.append([path, old[1], new[1]])
+        rows.append(row)
     return rows, digests
 
 
@@ -928,7 +937,7 @@ class Journal:
 
     def undo_all(self, operation_ids, digest):
         """Undo each operation in its own record, so that an interruption leaves every one with a true receipt.
-        Returns why it stopped, if it did, and whether anything was undone by then."""
+        Return any incomplete outcome and whether any path was confirmed undone."""
         with self._locked(write=True):
             records = [self._load(key, recover=True) for key in operation_ids]
             preview, steps = self._inverse_all(records)
@@ -941,8 +950,14 @@ class Journal:
                     receipt = self._take_back(record, *self._inverse(record, paths, None))
                 except (ValueError, OSError) as error:
                     return getattr(error, 'strerror', None) or str(error), begun
-                left = [row for row in receipt['files'] if row['path'] in paths and row['can_undo']]
-                begun |= len(left) < len(paths)
-                if left:
+                # An interrupted edit may disable Undo while the journal
+                # holds a recovery copy. Only a positive receipt counts.
+                done = {row['path'] for row in receipt['files'] if row['status'] == 'undone'}
+                begun |= bool(done.intersection(paths))
+                if receipt.get('recovery_path'):
+                    return 'Check the files before continuing. Retained copy at ' + receipt['recovery_path'], begun
+                if not done.issuperset(paths):
                     return receipt.get('reason') or 'A file changed in the meantime.', begun
-            return None, True
+            if preview['kept']:
+                return 'Left unchanged: ' + ', '.join(preview['kept']) + '.', begun
+            return None, begun

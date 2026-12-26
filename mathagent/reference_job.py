@@ -48,14 +48,20 @@ def _assignment(runner):
     }.get(state['check']['evidence'])
     if requirement:
         parts.append('Evidence requested by the caller: ' + requirement)
+    if not context:
+        parts.append('You see this question and public sources, not the conversation behind it. What rests on that '
+                     'conversation alone cannot be found by searching: say so, and answer the rest.')
     parts.append(research_assignment(context, state['sources'] or ['check'], runner.agent.ctx // 2,
                                      'Reference question:\n' + state['goal']))
     return '\n\n'.join(parts)
 
 
+LOOKUPS_NOTED = 10  # how often a check is told how many lookups it has made. It keeps its tools and decides.
+
+
 def _search_feedback():
     """Name an unproductive lookup batch without deciding when to stop or hiding tools."""
-    seen = set()
+    seen, lookups = set(), 0
 
     def observation(message):
         name = message['tool_name']
@@ -97,14 +103,19 @@ def _search_feedback():
             return 'no_new_records'
 
     def feedback(messages):
+        nonlocal lookups
+        before, lookups = lookups, lookups + sum(message['role'] == 'tool' for message in messages)
         # Observe every search in a mixed batch. A failed open alone says nothing about other leads.
         results = {observation(message) for message in messages}
         if 'unavailable' in results and None not in results:
             return ('Some lookups failed. A failed request gives no evidence about the claim. '
-                    'Correct the request or try an independent source if it could settle an open point.')
+                    'Correct the request or try an independent source if it could settle an open point.'), False
         if results == {'no_new_records'}:
             return ('These searches returned no new records. Which part of the question is still open? '
-                    'Pursue a lead that could settle it or leave it explicitly open in the conclusion.')
+                    'Pursue a lead that could settle it or leave it explicitly open in the conclusion.'), True
+        if lookups // LOOKUPS_NOTED > before // LOOKUPS_NOTED:
+            return (f'Lookups made so far for this question: {lookups}. If they have not brought you closer to the answer, '
+                    'conclude now: say what you searched and what stays open. That is a complete answer.'), False
 
     return feedback
 

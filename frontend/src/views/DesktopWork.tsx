@@ -114,7 +114,10 @@ function Command({ chat, turn, line, name, args, job, why, call, refused }: Work
   const command = name === 'run_shell' ? field(args.command) : '', [first, ...more] = command.split('\n')
   const reason = name === 'run_shell' ? field(args.reason).trim() : toolLine(call)
   const check = job.check === true, finished = job.status === 'finished'
-  const word = refused ? 'Not done' : check && finished ? 'Passed' : commandEnd(job)
+  // This fallback only has the saved receipt. The native card can check the files again.
+  const past = check && finished && !refused
+  const earlier = job.coverage === 'earlier_version'
+  const word = refused ? 'Not done' : !past ? commandEnd(job) : earlier ? 'Passed on older files' : 'Passed earlier'
   // One that never started has no time, nor has a check saved while it was running.
   const ms = typeof job.elapsed_ms === 'number' ? job.elapsed_ms
     : typeof job.started_at_ms === 'number' && typeof job.ended_at_ms === 'number' ? job.ended_at_ms - job.started_at_ms : undefined
@@ -123,13 +126,15 @@ function Command({ chat, turn, line, name, args, job, why, call, refused }: Work
     field(job.workdir) && `In ${job.workdir}.`,
     typeof job.exit_code === 'number' && job.exit_code !== 0 && `Exit code ${job.exit_code}.`,
     (job.automatic === true || job.status === 'blocked') && field(job.policy_reason),
-    check && 'The reply keeps how this check ended, not what it printed.',
+    check && earlier && 'The files had already changed when this result was recorded.',
+    check && job.coverage === 'partial' && 'Only some inputs were tracked.',
+    check && !refused && 'The reply keeps only the check result. The current files are unverified.',
     job.truncated === true && 'Only the end of what it printed is kept.',
     job.status === 'unknown' && 'Look at what it did before you ask for it again.',
   ].filter(Boolean)
   const outcome = refused ? 'refused' : neverStarted(job) ? 'not_run' : field(job.status)
   return createElement('square-command-trace', { chat, turn, call: call.id || '', job: field(job.job_id), outcome },
-    <WorkLine name={line} mark={<Square variant={refused ? 'spent' : ENDS[field(job.status)] || 'uncertain'} />} purpose={reason} text={first + (more.length ? ' …' : '')}
+    <WorkLine name={line} mark={<Square variant={refused ? 'spent' : past ? 'uncertain' : ENDS[field(job.status)] || 'uncertain'} />} purpose={reason} text={first + (more.length ? ' …' : '')}
       state={<span className={finished && !check ? 'sr-only' : ['failed', 'blocked'].includes(field(job.status)) ? 'work-line-failed' : undefined}>{word}</span>}
       measure={ms !== undefined && (ms < 500 ? '<1 s' : duration(ms / 1000))}>
       <div className="work-line-sheet">

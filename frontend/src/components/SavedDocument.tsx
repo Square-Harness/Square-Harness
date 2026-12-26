@@ -23,7 +23,11 @@ export function SavedDocument({ chat, outputs }: { chat: string; outputs: NonNul
 async function folderFile(document: string, pdf: string | null) {
   const file = await api.viewFile(document)
   const built = pdf && file.pair === pdf ? await api.viewFile(pdf).catch(() => null) : null
-  return { file, pdf: built?.sha256 ? { path: built.path, sha: built.sha256, outdated: !!file.pair_outdated } : null, unlinked: !!pdf && !built }
+  // The PDF could have been replaced between the two reads. Pin the
+  // digest only when that second read still links back to this source.
+  const linked = built?.sha256 && built.pair === file.path
+    ? { path: built.path, sha: built.sha256, outdated: !!built.pair_outdated } : null
+  return { file, pdf: linked, unlinked: !!pdf && !linked }
 }
 
 /** The paths of an output, from the interface's root. */

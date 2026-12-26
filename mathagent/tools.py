@@ -224,6 +224,19 @@ def is_source_archive(path):
     return str(path).lower().endswith(SOURCE_ARCHIVE_SUFFIXES)
 
 
+def zip_origin(path):
+    """The name of the ZIP whose TeX sources the interface packed in this .tar.gz (gui/zips.py), or ''. The gzip header
+    holds it, so that the file tells it in any project and any conversation. Quote it for a model: it is data."""
+    try:
+        with open(path, 'rb') as stream:
+            header = stream.read(256)
+    except OSError:
+        return ''
+    name, end, _ = header[10:].partition(b'\0')
+    name = name.decode(errors='replace')
+    return name if header[:4] == b'\x1f\x8b\x08\x08' and end and name.lower().endswith('.zip') else ''
+
+
 def source_suffix(path):
     """Source archives belong to the existing TeX read permission; a build file named without an extension
     (`Makefile`) reads under the suffix of its kind."""
@@ -580,6 +593,27 @@ def unicode_source(text, encoding):
                                             m.group(3) + 'utf8' + m.group(4) if m.group(3) else m.group(5) + 'UTF-8'), text)
 
 
+# str.splitlines also breaks at these characters. An editor, grep -n and TeX do not count them as line ends.
+_NOT_LINE_ENDS = str.maketrans(dict.fromkeys('\v\f\x1c\x1d\x1e\x85\u2028\u2029', ' '))
+
+
+def editor_lines(text):
+    """A copy to number or split again with splitlines(): each line keeps the number an editor shows for it."""
+    return text.translate(_NOT_LINE_ENDS)
+
+
+def compiler_source(text, encoding):
+    """(text, codec) to compile a decoded source with the files beside it. In the 8-bit encoding it declares it is
+    compiled as it is: its \\input files are in that encoding too, and converting the source alone breaks them."""
+    if encoding not in (None, FALLBACK, 'utf-16'):
+        try:
+            if _declared_encoding(text.encode(encoding), 'source.tex') == encoding:
+                return text, encoding
+        except (UnicodeEncodeError, ValueError):
+            pass
+    return unicode_source(text, encoding), 'utf-8'
+
+
 def schema(name, description, properties, required=()):
     return {'type': 'function', 'function': {'name': name, 'description': description,
         'parameters': {'type': 'object', 'properties': properties,
@@ -700,9 +734,12 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
         if kind == 'PDF' and facts.get('pages'):
             # The pages, not the bytes, tell how much there is to read: a scanned book is large for its text.
             amount = f'{facts["pages"]} pages · {amount}'
+        origin = zip_origin(path) if is_source_archive(path) else ''
         # The time too: of two versions of a document saved the same day, the newer is the one meant.
         line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))}'
-                + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))
+                + (f' · {label}: {title}' if title else '')
+                + (f' · from the ZIP {json.dumps(origin, ensure_ascii=False)}: read-only and never a template. To have a file changed or a document in its class, the user unzips it and attaches the files'
+                   if origin else '') + (' · attached to this message' if path in workspace.pinned else ''))
         if size + len(line) + 1 > max_chars:
             break
         lines.append(line)
@@ -746,6 +783,7 @@ class Workspace:
         self.notes = None  # memory.Memory, read-only here: the direct chat path and the terminal
         self.result_chars = MAX_RESULT  # set from the model's context by its Agent (result_budget)
         self.pinned = set()
+        self.documents = {}  # path -> {'content': text}: saved in memory, read with the file tools, never on disk
         self.excluded_files = set()  # Explicit per-turn file exclusions.
         self.selected_files_only = False
         self.encodings = {}  # path -> encoding of the last read, for files that are not UTF-8
@@ -778,6 +816,12 @@ class Workspace:
             self.pinned.clear()
         self.pinned.update(paths - self.excluded_files)
 
+    def add_documents(self, texts):
+        """Let the file tools read these texts under their names, such as the long records of a conversation."""
+        found = {self.root / name: {'content': text} for name, text in texts.items()}
+        self.documents.update(found)
+        self.pinned.update(found)
+
     def _excluded(self, path):
         """Check the current file, including case aliases on some volumes and hard links."""
         if not self.excluded_files or path in self.excluded_files:
@@ -794,6 +838,8 @@ class Workspace:
         if not isinstance(filename, str) or not filename:
             raise ValueError('Provide a nonempty relative filename')
         rel = Path(filename)
+        if self.root / rel in self.documents:
+            return self.root / rel
         if rel.is_absolute() or '..' in rel.parts or any(p.startswith('.') for p in rel.parts):
             raise ValueError('Use a relative path; parent traversal and hidden paths are excluded')
         requested = self.root / rel
@@ -948,8 +994,10 @@ class Workspace:
         return '\n'.join(selected) or '(no readable files at this offset)'
 
     def _document_lines(self, p, deadline=None, needle=None):
+        if p in self.documents:
+            return self.documents[p]['content'].splitlines(), (), ''
         if p.suffix.lower() != '.pdf':
-            text = self.text(p, deadline=deadline)
+            text = editor_lines(self.text(p, deadline=deadline))
             return (text.splitlines() if not needle or needle in text.casefold() else []), (), ''
         previous = self.literature.deadline
         if deadline is not None:
@@ -1150,6 +1198,9 @@ class Workspace:
         line_pins = {p for p in pins if p.suffix.lower() not in OFFICE_SUFFIXES}
         paths = sorted(set(self.files(self.readable - {'.pdf'})) | line_pins | set(pdfs))
         scope = ''
+        inside = [p for p in paths if self.root / path in p.parents] if isinstance(path, str) and path else []
+        if inside:  # a folder, the saved records of the conversation included: only files already allowed above
+            paths, path, scope = inside, None, 'the same path, '
         if path is not None:
             # Narrow the usual search set, including the saved reader's aliases and exclusions.
             target = self.path(path, pdf=True)
@@ -1311,7 +1362,9 @@ class Workspace:
             generic_source_text(data)
         note = (f' (saved as {ENCODING_NAMES.get(kept, kept)})' if kept != 'utf-8' else
                 ' (saved as UTF-8; it was not valid UTF-8)' if encoding == FALLBACK else '')
-        diff = ''.join(difflib.unified_diff(old.replace('\r\n', '\n').splitlines(True), content.replace('\r\n', '\n').splitlines(True),
+        # Split where an editor does, so that the line numbers agree, but show every character.
+        rows = [re.findall(r'[^\r\n]*[\r\n]|[^\r\n]+', text.replace('\r\n', '\n')) for text in (old, content)]
+        diff = ''.join(difflib.unified_diff(*rows,
                                            fromfile=path + ' (old)', tofile=path + ' (new)'))
         if not requested and not self.approve(f'WRITE {p}{note}\n{diff or "(no textual changes)"}'):
             return 'User denied the write. No file changed.'
@@ -1351,9 +1404,30 @@ class Workspace:
         p = self._writable_text(path)
         self._readable(p)
         old = self.text(p)
-        if old.count(old_text) != 1:
-            raise ValueError('old_text must match exactly once; read a larger unique passage first')
-        return self._write_file(path, old.replace(old_text, new_text, 1), max_bytes=MAX_BYTES, expected=old)
+        # A literal match can be a different passage from the one read_file showed. Check uniqueness
+        # on the displayed text, including overlapping matches. Keep offsets in the original file.
+        if '\r\n' in old and '\n' not in old.replace('\r\n', ''):
+            old_text = old_text.replace('\r\n', '\n').replace('\n', '\r\n')
+            new_text = new_text.replace('\r\n', '\n').replace('\n', '\r\n')
+        shown, wanted = editor_lines(old), editor_lines(old_text)
+        at = shown.find(wanted)
+        if '\r' in shown and ('\n' in wanted or '\r' in wanted):
+            # A file with mixed line endings can show two identical multi-line passages.
+            shown, wanted = (s.replace('\r\n', '\n').replace('\r', '\n') for s in (shown, wanted))
+        if at < 0 or shown.find(wanted) != shown.rfind(wanted):
+            raise ValueError('old_text must match exactly once as shown by read_file. Include more surrounding text.')
+        end = at + len(old_text)
+        if old[at:end] != old_text:
+            if old_text != new_text:  # Write only the part that differs: the file keeps those characters on each side of it.
+                head = len(os.path.commonprefix([old_text, new_text]))
+                tail = len(os.path.commonprefix([old_text[head:][::-1], new_text[head:][::-1]]))
+                at, end = at + head, end - tail
+                old_text, new_text = old_text[head:len(old_text) - tail], new_text[head:len(new_text) - tail]
+            hidden = {f'U+{ord(c):04X}' for c, given in zip(old[at:end], old_text) if c != given}
+            if hidden:
+                raise ValueError(f'read_file shows {", ".join(sorted(hidden))} in this passage as a space. Put it in old_text '
+                                 'to remove it, or replace the text on each side of it separately. No file changed.')
+        return self._write_file(path, old[:at] + new_text + old[end:], max_bytes=MAX_BYTES, expected=old)
 
     def run_python(self, code):
         if not self.allow_python:
@@ -1381,7 +1455,7 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 # Also clean up ordinary descendants after an early parent exit.
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):  # macOS says "not permitted" of a group that has just ended
                     pass
                 p.wait()
             out.seek(0)

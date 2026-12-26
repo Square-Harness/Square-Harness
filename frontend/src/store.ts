@@ -429,6 +429,7 @@ function handle(event: ServerEvent) {
     }
     case 'activity':
       set((s) => ({ snapshot: reduceActivity(s.snapshot, event.task, {
+        tool: event.tool, document_step: event.document_step,
         kind: event.kind, text: event.text, time: event.time, child_id: event.child_id, card_index: event.card_index,
         turn_id: event.turn_id, batch_id: event.batch_id, job: event.job, id: event.id,
       }, event.seq) }))
