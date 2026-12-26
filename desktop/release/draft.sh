@@ -7,26 +7,32 @@ tag="desktop-v$version"
 repo="${GITHUB_REPOSITORY:?}"
 fail() { echo "error: $1" >&2; exit 1; }
 
-find_release() {
-  gh api --paginate "repos/$repo/releases" \
-    --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft, .target_commitish] | @tsv"
+# Use the create response directly. A new draft may not appear in the list yet.
+fields='[.id, .draft, .target_commitish, .tag_name, .prerelease] | @tsv'
+preview=false
+case "$version" in *-*) preview=true ;; esac
+check_draft() {
+  local draft target actual kind
+  IFS=$'\t' read -r id draft target actual kind <<< "$1"
+  [ -n "$id" ] && [ "$actual" = "$tag" ] || fail "Could not verify the draft of $tag."
+  [ "$draft" = true ] || fail "$tag is published. Release a new version."
+  [ "$target" = "$commit" ] || fail "The draft of $tag is for $target. Delete it to use $commit."
+  [ "$kind" = "$preview" ] || fail "The draft of $tag has the wrong release channel."
 }
-found="$(find_release)"
-if [ -z "$found" ]; then
-  kind=()
-  case "$version" in *-*) kind=(--prerelease) ;; esac
-  # A Desktop release never becomes the repository's latest release.
-  gh release create "$tag" --repo "$repo" --draft --latest=false ${kind[@]+"${kind[@]}"} \
-    --target "$commit" --title "Square Harness Desktop $version" --notes ''
-  found="$(find_release)"
-fi
-[ "$(wc -l <<< "$found")" -eq 1 ] || fail "$tag has several drafts. Keep one."
-IFS=$'\t' read -r id draft target <<< "$found"
-[ "$draft" = true ] || fail "$tag is published. Release a new version."
-[ "$target" = "$commit" ] || fail "The draft of $tag is for $target. Delete it to use $commit."
 
-# Written each time: it can name the checksums of the files.
-gh api --method PATCH "repos/$repo/releases/$id" -F "body=@$notes" > /dev/null
+found="$(gh api --paginate "repos/$repo/releases" --jq ".[] | select(.tag_name == \"$tag\") | $fields")"
+if [ -z "$found" ]; then
+  result="$(gh api --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "target_commitish=$commit" \
+    -f "name=Square Harness Desktop $version" -F draft=true -F "prerelease=$preview" \
+    -f make_latest=false -F "body=@$notes" --jq "$fields")"
+else
+  [ "$(wc -l <<< "$found")" -eq 1 ] || fail "$tag has several drafts. Keep one."
+  check_draft "$found"
+  # A body-only edit can reset an unpublished tag to an untagged-* placeholder.
+  result="$(gh api --method PATCH "repos/$repo/releases/$id" -f "tag_name=$tag" \
+    -f "target_commitish=$commit" -F "body=@$notes" --jq "$fields")"
+fi
+check_draft "$result"
 
 list() { gh api --paginate "repos/$repo/releases/$id/assets" --jq '.[] | [.name, .state, .digest, .id] | @tsv'; }
 # A connection cut during an upload leaves a file without content in the state "starter".

@@ -275,8 +275,9 @@ its unfinished output and any usage the provider has yet to report may be lost.
 Do not automatically replay a request to hide that interruption.
 
 Allow only one version to write a workspace. A save may pack repeated
-long messages, changing version 1 to 2. Pending Assistant work requires
-version 3 or 4. The routing update needs no separate migration. Keep the
+long messages, changing version 1 to 2. Unfinished work now uses versions
+5 and 6. Square reads versions 3 and 4 and moves pending worker state to
+run files on the next save. Back up both `chats/` and `runs/`. Keep the
 build that understands pending file conditions, worker reports and delivery records until
 the work is settled. Before rolling back, resolve or cancel that work with the
 current release, drain events and save. Stop writes and keep a backup
@@ -355,7 +356,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.5.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.6.0
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
@@ -606,9 +607,9 @@ request and, when the delegated objective differs, Prepared task.
 ### Desktop app
 
 The [desktop preview](guide.md#the-desktop-app) bundles the same application
-and Python runtime. For stable releases use the
-[download page](https://squareharness.org/download.html) once available. For a
-prerelease follow the terminal commands on its
+and Python runtime. Use the
+[download page](https://squareharness.org/download.html) for the public beta
+or the stable app. For other prereleases follow the terminal commands on the
 [GitHub release](https://github.com/Square-Harness/Square-Harness/releases?q=desktop).
 On a Mac, quit the app first. The terminal installer needs write access to
 Applications and room for both copies. Keep the existing app in place if a check fails.

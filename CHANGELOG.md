@@ -67,6 +67,38 @@
   next line, and Shift+Tab removing the whole indentation.
 - Correct a revised file directly in **View changes**, inline or side by side.
   The file's own tab shows the same text and unsaved changes.
+- In Square Desktop, a reply's links open files of the linked folder beside
+  the chat, and its images appear in the reply. Edit a text file there and
+  press **Save** or **⌘S**. If the file changed on disk meanwhile, nothing
+  is written: compare the two, keep your text or use the file on disk. The
+  Assistant does not write over a file you have unsaved changes in, and
+  closing the app asks first when changes are not saved.
+- In Square Desktop, browse the linked folder beside the chat: the folder
+  button of the notebook lists its files, with a mark on those changed or
+  new since the last commit. **⌘P** finds a file by name and **⇧⌘F**
+  searches the text of all files (Ctrl on Windows and Linux).
+- In Square Desktop, create, rename, move or send to the Trash a file or folder of
+  the linked folder, from the **+** and **⋯** of its list. Nothing is replaced,
+  and Square asks before the Trash, naming the unsaved changes that would go.
+- In Square Desktop, a message waits when files of the linked folder have unsaved
+  changes: **Save and send**, **Send anyway** or **Not now**. A dot marks those files.
+- In Square Desktop, **Link folder** lists the folders already used in the project,
+  then the recent ones, and links one in a click; **Explore…** opens the system's
+  picker. Click the linked folder's name to browse it in Square; **Show in
+  Finder** is in the menu beside it. Square asks before you leave a folder that has
+  unsaved changes.
+- Change the keys for finding in a file, saving and searching conversations
+  in **Personalization** → **Shortcuts**. Saving a file again while a save
+  is still under way now saves your latest text.
+
+## 1.6.0 — 2026-12-26
+
+- A review shows when proofs were left unchecked. In Square Code, command
+  approvals include the model and the size of the command. The changes panel
+  distinguishes a clean folder from a folder whose Git status is unavailable.
+- The desktop beta has its own update channel. The download page can offer
+  a beta before the first stable desktop release.
+
 - The interface shows what Square Harness can do. The start page lists eight
   tasks (proofs, reviews, the literature, writing, your files, code,
   administrative work, memory and style) with an example of each; **About**
@@ -480,8 +512,9 @@
   Auto can apply routine edits in all linked folders if you opt in.
   Turn off shell commands in **Focus next message…** → **Edit** for one message. Check
   the changed text in the proposal before you apply it or undo an edit.
-- Open **Files** directly from the desktop message box. Expand a command
-  count to see the individual commands.
+- Open **Files** directly from the desktop message box. Click a linked
+  folder's name to show it in the file manager. Expand a command count
+  to see the individual commands.
 - Choose **Ask first**, **Auto** or **Full access** once for all desktop chats
   and workspaces. The choice survives restarts and provider changes.
   Select your mode again if you previously saved it for one folder.
@@ -510,6 +543,8 @@
   waits for your review.
 - If a new command mode or folder is waiting for your confirmation when you send a
   message, Square asks you to settle it first.
+- A link to a file of the linked folder in a reply shows that file in Finder or
+  your file manager.
 - When a folder cannot be linked because it is in a hidden folder, Square names it.
 - The test of an OpenAI-compatible model accepts slow models and a context of
   32,000 tokens, and says when the context is too small for several actions in one
@@ -528,29 +563,6 @@
   followed. Pause leaves launched commands running. Choose **Ask for a second
   reading…** in an edit that was made for a fresh read-only review.
   An empty or invalid review requires a fresh confirmation to try again.
-- In Square Desktop, a reply's links open files of the linked folder beside
-  the chat, and its images appear in the reply. Edit a text file there and
-  press **Save** or **⌘S**. If the file changed on disk meanwhile, nothing
-  is written: compare the two, keep your text or use the file on disk. The
-  Assistant does not write over a file you have unsaved changes in, and
-  closing the app asks first when changes are not saved.
-- In Square Desktop, browse the linked folder beside the chat: the folder
-  button of the notebook lists its files, with a mark on those changed or
-  new since the last commit. **⌘P** finds a file by name and **⇧⌘F**
-  searches the text of all files (Ctrl on Windows and Linux).
-- In Square Desktop, create, rename, move or send to the Trash a file or folder of
-  the linked folder, from the **+** and **⋯** of its list. Nothing is replaced,
-  and Square asks before the Trash, naming the unsaved changes that would go.
-- In Square Desktop, a message waits when files of the linked folder have unsaved
-  changes: **Save and send**, **Send anyway** or **Not now**. A dot marks those files.
-- In Square Desktop, **Link folder** lists the folders already used in the project,
-  then the recent ones, and links one in a click; **Explore…** opens the system's
-  picker. Click the linked folder's name to browse it in Square; **Show in
-  Finder** is in the menu beside it. Square asks before you leave a folder that has
-  unsaved changes.
-- Change the keys for finding in a file, saving and searching conversations
-  in **Personalization** → **Shortcuts**. Saving a file again while a save
-  is still under way now saves your latest text.
 - TeX sources (bug-reports#27): a form feed or a Unicode line separator in a
   file no longer shifts the line numbers in reports, searches and links, so
   they match your editor. This applies to archives and to plain files. Copies

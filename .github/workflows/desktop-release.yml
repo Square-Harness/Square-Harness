@@ -43,10 +43,10 @@ jobs:
           fail() { echo "::error::$1"; exit 1; }
           [ "$GITHUB_REF" = refs/heads/main ] || fail "Run this workflow from main."
           [ -n "$SQH_UPDATER_PUBKEY" ] || fail "The variable SQH_UPDATER_PUBKEY is not set."
-          (cd desktop && cargo xtask version --tag "$RELEASE_TAG")
-          [ "$(cd desktop && cargo xtask version)" = "$VERSION" ] || fail "Write the version as cargo xtask version prints it."
+          canonical="$(cd desktop && cargo xtask version --tag "$RELEASE_TAG")"
+          [ "$canonical" = "$VERSION" ] || fail "Use the canonical desktop version."
           [ -s "desktop/release/notes/$VERSION.md" ] || fail "desktop/release/notes/$VERSION.md is missing."
-          # A preview never changes the website's download page.
+          # Publishing a beta on the website requires a separate opt-in at promotion.
           if [[ "$VERSION" != *-* ]]; then
             gh api -H 'Accept: application/vnd.github.raw+json' \
               repos/Square-Harness/square-harness.github.io/contents/download.html > "$RUNNER_TEMP/download.html"

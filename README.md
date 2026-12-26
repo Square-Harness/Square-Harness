@@ -10,7 +10,7 @@ inspection. Around it, the same principles serve literature checks, literature
 reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
 talk, figures and numerical experiments.
 
-**Version 1.5.0. Self-host first.** Run the model, harness and workspace on your own
+**Version 1.6.0. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
 <img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
@@ -21,19 +21,19 @@ the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
 through the API trial route.* More at
 [squareharness.org](https://squareharness.org/).
 
-## What’s new in 1.5.0
+## What’s new in 1.6.0
 
-- **Change course during a request.** Send a correction while work is running.
-  The Assistant can use it when the earlier request resumes.
-- **From proofs to files.** Ask for a paper with a bibliography, or for a
-  report only if a claim is proved. Square checks recorded proof conditions
-  again before saving. Check that the Assistant understood your condition.
-- **Links and attachments.** Open a linked file beside the conversation.
-  When an upload gets a new name, the Assistant follows the copy you sent.
+- **Follow the work.** Try an example from Tips, then open a worker to see
+  its progress, results and any checks still missing.
+- **Review a project.** Attach a ZIP of your TeX project. Follow a review
+  comment back to the source and export the review as LaTeX or PDF.
+- **Work in a local folder.** The [desktop beta](https://squareharness.org/download.html)
+  brings Square Code to Mac and Linux. Inspect commands, review edits and
+  undo changes from the conversation.
 
-Back up your workspace before upgrading. Keep a copy of new work before
-downgrading. Finish pending conversations with this version before returning
-to 1.4.0, which cannot open the new pending state.
+Back up the entire workspace before upgrading. Keep the chat and run files
+together. Version 1.5.0 cannot open unfinished work saved by 1.6.0. Before
+downgrading, finish or cancel that work and keep a copy of the updated workspace.
 
 See the [changelog](CHANGELOG.md) for all changes and compatibility notes.
 
