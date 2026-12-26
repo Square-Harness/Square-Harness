@@ -9,6 +9,11 @@ export type NewsAction = 'personalization' | 'new-project'
 export type NewsItem = { title: string; text: string; action?: { label: string; opens: NewsAction } }
 
 export const WHATS_NEW: Record<string, NewsItem[]> = {
+  '1.6.0': [
+    { title: 'Find a starting point', text: 'Open Tips to try an example. You can edit the request before sending it.' },
+    { title: 'Follow the work', text: 'Open a worker to see what it has done, what comes next and which checks remain open.' },
+    { title: 'Review a TeX project', text: 'Attach a ZIP, follow comments back to the source and download the review as LaTeX or PDF.' },
+  ],
   '1.5.0': [
     { title: 'Change course', text: 'Send a correction while work is running. You can change the method or ask the Assistant to wait for a result before saving a file.' },
     { title: 'From proofs to papers', text: 'Ask for a LaTeX paper and bibliography using the proofs and sources already in the conversation.' },

@@ -15,7 +15,7 @@ The model runs on your computer or on a GPU in your lab. The assistant proves
 statements and checks the proofs, finds and verifies references, builds reading
 lists, referees manuscripts, explains results, writes up notes in LaTeX and runs
 numerical experiments. You use it in a web app (on a computer or a phone) or in
-the terminal. The current release is version 1.5.0.
+the terminal. The current release is version 1.6.0.
 
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
@@ -795,9 +795,9 @@ Use a new folder for the preview. Before opening an existing workspace,
 back it up, including `.mathagent/`. Saving a conversation can update its
 format. Older releases cannot open the updated copy.
 
-**Downloads.** Once the first stable version is available, the
-[download page](https://squareharness.org/download.html) will list the current
-version, checksums and terminal commands. Look for published prereleases on
+**Downloads.** The [download page](https://squareharness.org/download.html)
+lists the packages, checksums and commands when a release is on offer.
+A public beta is labelled as such. You can also find prereleases on
 [GitHub](https://github.com/Square-Harness/Square-Harness/releases?q=desktop).
 
 | Computer | File |
@@ -812,11 +812,12 @@ Mac download requires an Apple chip.
 The app needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
 a `.sha256` checksum next to it.
 
-**On a Mac.** Open the `.dmg` and drag **Square Harness** onto **Applications**.
+**On a Mac with a stable release.** Open the `.dmg` and drag **Square Harness** onto **Applications**.
 Open it from Applications: a copy opened from the disk image or from Downloads
 cannot update itself. macOS asks once whether to open an app from the internet.
 
-Install a prerelease with the commands on its GitHub page. macOS can block one
+**On a Mac with a beta.** Review and copy the Terminal command from the
+download page or the GitHub release. macOS can block a beta
 that a browser downloaded. Quit the app first. The commands need write access to
 Applications and room for both copies. They check the new copy before replacing
 the old one.

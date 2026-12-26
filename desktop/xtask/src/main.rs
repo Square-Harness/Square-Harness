@@ -139,7 +139,7 @@ fn main() -> Result<()> {
         }
         [cmd, rest @ ..] if cmd=="promote" => feed::promote(rest)?,
         [cmd] if cmd=="check" => python::check(&desktop.join("src-tauri/resources/python"))?,
-        _ => bail!("Usage: cargo xtask python <target> | notices | version [--tag TAG] | package <target> | compile <target> | bundle <target> | feed <version> <assets> <base-url> <notes> <platform>... | describe <feed.json> | verify <feed> | check-site <site> | promote <feed> <site> | check"),
+        _ => bail!("Usage: cargo xtask python <target> | notices | version [--tag TAG] | package <target> | compile <target> | bundle <target> | feed <version> <assets> <base-url> <notes> <platform>... | describe <feed.json> | verify <feed> | check-site <site> | promote <feed> <site> [--public-beta] | check"),
     }
     Ok(())
 }

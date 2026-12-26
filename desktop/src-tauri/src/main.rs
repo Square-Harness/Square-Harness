@@ -538,7 +538,9 @@ async fn launcher_progress(app: AppHandle<Wry>) -> Value {
 
 /// Display-only metadata. No extra capability or server endpoint is needed for About.
 fn desktop_build(app: &AppHandle<Wry>) -> String {
-    let channel = if app.config().identifier.ends_with(".preview") {
+    let channel = if app.config().identifier.ends_with(".preview")
+        || !app.package_info().version.pre.is_empty()
+    {
         "Preview"
     } else if option_env!("RELEASE_TAG").is_some_and(|tag| !tag.is_empty()) {
         "Release"

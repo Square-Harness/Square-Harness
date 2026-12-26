@@ -247,8 +247,10 @@ pub fn verify_published(feed: &str) -> Result<Value> {
 /// checkout of the website. Publishing that change is a separate decision, and reverting it
 /// withdraws the version.
 pub fn promote(args: &[String]) -> Result<()> {
-    let [feed, site] = args else {
-        bail!("Usage: cargo xtask promote <feed> <site>");
+    let (feed, site, public_beta) = match args {
+        [feed, site] => (feed, site, false),
+        [feed, site, flag] if flag == "--public-beta" => (feed, site, true),
+        _ => bail!("Usage: cargo xtask promote <feed> <site> [--public-beta]"),
     };
     let feed = verify_published(feed)?;
     let version = parse(feed["version"].as_str().unwrap_or_default())?;
@@ -271,6 +273,13 @@ pub fn promote(args: &[String]) -> Result<()> {
         })
     };
     let channel = version.channel();
+    if public_beta {
+        ensure!(version.semver.contains("-beta."), "Choose a beta release");
+        ensure!(
+            read("stable")?.is_none(),
+            "A beta cannot replace stable downloads"
+        );
+    }
     let current = read(channel)?;
     if let Some(current) = &current {
         ensure!(
@@ -286,11 +295,11 @@ pub fn promote(args: &[String]) -> Result<()> {
     }
     let text = serde_json::to_string_pretty(&feed)? + "\n";
     let mut changes = vec![(folder.join(format!("{channel}.json")), text.clone())];
-    if channel == "stable" {
-        // Testers of a release candidate move on to its final version.
-        if newer("preview")? {
-            changes.push((folder.join("preview.json"), text));
-        }
+    // Testers move on to the final version. A beta never changes the stable feed.
+    if channel == "stable" && newer("preview")? {
+        changes.push((folder.join("preview.json"), text));
+    }
+    if channel == "stable" || public_beta {
         let html = render_page(&page, &cards(&feed)?, &command_blocks(&feed)?)?;
         changes.push((page, html));
     }
@@ -348,11 +357,17 @@ fn offered(feed: &Value) -> Result<Vec<(&'static Platform, Vec<&Value>)>> {
 fn cards(feed: &Value) -> Result<String> {
     let version = feed["version"].as_str().unwrap_or_default();
     let mut out = String::new();
+    let beta = parse(version)?.channel() == "preview";
+    let badge = if beta {
+        r#"<span class="release-badge">Public beta</span> "#
+    } else {
+        ""
+    };
     let date = feed["pub_date"].as_str().unwrap_or_default();
     let date = date.get(..10).context("no date")?;
     writeln!(
         out,
-        "<p class=\"release-version\">Version {version}, <time datetime=\"{date}\">{date}</time>. \
+        "<p class=\"release-version\">{badge}Version {version}, <time datetime=\"{date}\">{date}</time>. \
          <a href=\"{}\">What is new</a></p>\n<ul class=\"downloads\">",
         feed["page"].as_str().context("no release page")?
     )?;
@@ -369,13 +384,21 @@ fn cards(feed: &Value) -> Result<String> {
                 .find(|(ext, _)| file["kind"] == *ext)
                 .map(|(_, kind)| kind)
                 .context("unknown package kind")?;
+            if beta && platform.system == "mac" {
+                writeln!(out, "<p>This beta is not notarized by Apple. Review the command before running it.</p>\n\
+                     <a class=\"btn btn-large btn-primary\" href=\"#install-mac\">Install from Terminal</a>")?;
+            } else {
+                writeln!(
+                    out,
+                    "<a class=\"btn btn-large{}\" href=\"{}\">Download {kind}</a>",
+                    if i == 0 { " btn-primary" } else { "" },
+                    file["url"].as_str().unwrap_or_default(),
+                )?;
+            }
             writeln!(
                 out,
-                "<a class=\"btn btn-large{}\" href=\"{}\">Download {kind}</a>\n\
-                 <p>{} MB</p>\n\
+                "<p>{} MB</p>\n\
                  <details><summary>SHA-256 checksum</summary><code>{}</code></details>",
-                if i == 0 { " btn-primary" } else { "" },
-                file["url"].as_str().unwrap_or_default(),
                 file["bytes"]
                     .as_u64()
                     .unwrap_or_default()
@@ -424,7 +447,7 @@ fn mac_install(file: &str) -> String {
 }
 
 /// The commands that install each package from a terminal, under the name of its system.
-fn commands(feed: &Value) -> Result<Vec<(&'static str, String)>> {
+fn commands(feed: &Value) -> Result<Vec<(&'static str, &'static str, String)>> {
     let mut out = Vec::new();
     for (platform, files) in offered(feed)? {
         for item in files {
@@ -443,13 +466,14 @@ fn commands(feed: &Value) -> Result<Vec<(&'static str, String)>> {
                 Some("deb") => format!("(curl -fLO {url} ||\n wget -O {file} {url})"),
                 _ => format!("curl -fLO {url}"),
             };
-            let system = match item["kind"].as_str() {
-                Some("deb") => "Ubuntu and Debian on x86-64",
-                Some("AppImage") => "Other Linux on x86-64",
-                _ => platform.name,
+            let (id, system) = match item["kind"].as_str() {
+                Some("deb") => ("deb", "Ubuntu and Debian on x86-64"),
+                Some("AppImage") => ("appimage", "Other Linux on x86-64"),
+                _ => ("mac", platform.name),
             };
             let sum = item["sha256"].as_str().unwrap_or_default();
             out.push((
+                id,
                 system,
                 format!("{get} &&\necho \"{sum}  {file}\" | {check} &&\n{install}"),
             ));
@@ -460,10 +484,10 @@ fn commands(feed: &Value) -> Result<Vec<(&'static str, String)>> {
 
 fn command_blocks(feed: &Value) -> Result<String> {
     let mut out = String::new();
-    for (system, text) in commands(feed)? {
+    for (id, system, text) in commands(feed)? {
         writeln!(
             out,
-            "<div class=\"code\">\n<div class=\"code-head\">{system}</div>\n\
+            "<div class=\"code\" id=\"install-{id}\">\n<div class=\"code-head\">{system}</div>\n\
              <pre tabindex=\"0\">{}</pre>\n</div>",
             text.replace('&', "&amp;")
         )?;
@@ -471,7 +495,7 @@ fn command_blocks(feed: &Value) -> Result<String> {
     Ok(out)
 }
 
-/// What GitHub says beside the files. The download page never shows a prerelease, so its testers
+/// What GitHub says beside the files. Testers of a prerelease
 /// find the commands here.
 pub fn describe(feed: &Path) -> Result<String> {
     let feed: Value = serde_json::from_slice(&fs::read(feed)?)?;
@@ -481,7 +505,7 @@ pub fn describe(feed: &Path) -> Result<String> {
             "\n## Install this prerelease from a terminal\n\nQuit Square Harness first if it is \
                 open. On a Mac, use these commands rather than your browser: macOS can block a \
                 prerelease that a browser downloaded.\n";
-        for (system, text) in commands(&feed)? {
+        for (_, system, text) in commands(&feed)? {
             write!(out, "\n**{system}**\n\n```sh\n{text}\n```\n")?;
         }
     }
