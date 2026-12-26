@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Attach a ZIP: SH opens it and attaches each file it can read, with its folder
+  in its name. An Overleaf download stays one TeX bundle, without its figures.
+  A message says what was left out, and why. SH reads the paper of a bundle but
+  cannot change it, nor use its class for a new document: for either, unzip it
+  and attach the files separately.
+- For a bundle with several TeX projects, Review resolves chapters and
+  bibliography paths from the selected manuscript. Each paper's graphics
+  paths apply to that paper alone. Ambiguous pictures stay attached.
+- When an older file of the folder has the same name as the one you attach, Typo
+  Check and Proof Check are told which one you attached. They read it more often
+  than before, but not always: check which file the answer names.
+- A malformed `\documentclass` in a TeX file can no longer stall a review.
+- A project's page draws its title, notes and lists on their own layers:
+  they were seen blank in Safari.
+- The tab icon has the default theme's colours in browsers that ignore the
+  themed icon, such as Safari.
+
 - **Compile** in the file viewer builds what LaTeX builds in your folder. It reads every file beside the source
   (`.py`, `.dat`, `.pgf`, `.txt`, more than 300 files, more than 50 MB, any depth) and `../` files inside your
   workspace, a Latin-1 document with its Latin-1 chapters, and a document beside a file named `document.tex`. A

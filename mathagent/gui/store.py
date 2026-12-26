@@ -5000,6 +5000,11 @@ def upload_encoding(data):
     return ''
 
 
+def uploadable(base):
+    """Whether a file of this name can be attached, before its content is checked."""
+    return is_source_archive(base) or source_suffix(base) in UPLOAD_SUFFIXES or generic_source_name(base)
+
+
 def upload_name(name, data, *, ask=True):
     """Validate the upload and return its filename. A name the user dropped or typed that the folder cannot keep as
     given (name_problem) is refused once the file itself is accepted, with a name to offer (NameRefused); `ask`
@@ -5009,9 +5014,9 @@ def upload_name(name, data, *, ask=True):
         raise NameRefused(problem, '')
     archive = is_source_archive(base)
     suffix = source_suffix(base)
-    if not base or base.startswith('.') or not (archive or suffix in UPLOAD_SUFFIXES or generic_source_name(base)):
+    if not base or base.startswith('.') or not uploadable(base):
         raise ValueError('Drop text, LaTeX, Markdown or code files, a TeX source archive (.tar.gz/.tgz/.tar/.gz), '
-                         'PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
+                         'a ZIP, PDF, DOCX or XLSX documents, or PNG/JPEG/WebP images')
     size = _upload_size(data)
     if suffix == '.pdf' and size > LOCAL_PDF_BYTES:
         raise ValueError(f'PDF files are limited to {LOCAL_PDF_BYTES // (1024 * 1024)} MiB')

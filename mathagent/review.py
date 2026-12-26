@@ -20,6 +20,7 @@ import json
 import math
 import os
 from pathlib import Path
+import posixpath
 import re
 import threading
 import unicodedata
@@ -37,7 +38,7 @@ from .proof import count_input
 from .router import EXAMINED
 from .worker_errors import WorkerInputError
 from .jsonutil import loads as json_loads
-from .tools import decode_text, editor_lines
+from .tools import decode_text, editor_lines, zip_origin
 from .reporting import usage_footer
 from .repetition import generated_cycle
 from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged, check_time_change
@@ -835,11 +836,12 @@ class ReviewBase(ResearchRunner):
             if inputs and source.get('line_map') is None:
                 mapping['warnings'].append('External TeX inputs were not expanded: ' + ', '.join(dict.fromkeys(inputs)) + '. Their proofs are outside this review.')
                 self.state['source_incomplete'] = True
-            bibliography_sources = [s for s in self.state['sources'][1:] if Path(s['path']).suffix.lower() in ('.bib', '.bbl')]
             # biblatex's \addbibresource often stands in the paper's own package (preamble.sty), read just above.
             names = re.findall(r'\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}',
                                active + '\n' + '\n'.join(manuscript._active_tex(preamble.splitlines())))
-            for name in (n.strip() for group in names for n in group.split(',')):
+            names = [n.strip() for group in names for n in group.split(',') if n.strip()]
+            bibliography_sources = self._pinned_bibliographies(source, names)
+            for name in names:
                 if source.get('source_archive') or source.get('writeup_job'):
                     continue  # Saved snapshots have no neighbouring files in the workspace.
                 name = str(Path(source['path']).parent / (name if Path(name).suffix else name + '.bib'))
@@ -872,13 +874,40 @@ class ReviewBase(ResearchRunner):
         self.emit('notice', f'Mapped {source["path"]}: {len(mapping["units"])} statements, '
                             f'{len(manuscript.checkable(mapping))} with proofs')
 
+    def _pinned_bibliographies(self, source, names):
+        """A different project's .bib often has the same keys. Keep separately pinned references
+        and resolve the selected paper's own bibliography within its bundle, never on disk."""
+        pinned = [s for s in self.state['sources'][1:] if Path(s['path']).suffix.lower() in ('.bib', '.bbl')]
+        result = [s for s in pinned if not s.get('source_archive')]
+        if archive := source.get('source_archive'):
+            main = source['path'].rpartition('::')[2]
+            folder = posixpath.dirname(main)
+            wanted = {posixpath.splitext(main)[0] + '.bbl'}
+            for name in names:
+                name = name.strip('"')
+                if not name.lower().endswith(('.bib', '.bbl')):
+                    name += '.bib'
+                wanted.add(posixpath.normpath(posixpath.join(folder, name)))
+            for s in pinned:
+                if s.get('source_archive') != archive:
+                    continue
+                member = s['path'].rpartition('::')[2]
+                sibling = posixpath.dirname(member) == folder and member.lower().endswith('.bib')
+                if member in wanted or (not names and sibling):
+                    result.append(s)
+        return result
+
     def _assemble_archives(self):
         """Assemble each pinned TeX archive into its main document: \\input, \\include, \\subfile and \\import of
         archive members are inlined as text, in memory (arxiv_source.assemble_tex). The assembled source replaces
         the members it contains and keeps a line map back to them; nothing is read from disk or executed."""
         from .arxiv_source import SourceArchiveError, assemble_tex, main_document
         sources = self.state['sources']
-        for archive in dict.fromkeys(s['source_archive'] for s in sources if s.get('source_archive')):
+        archives = dict.fromkeys(s['source_archive'] for s in sources if s.get('source_archive'))
+        if not archives:
+            return
+        explicit = self._named_paths(sources)
+        for archive in archives:
             group = [s for s in sources if s.get('source_archive') == archive]
             assembled = next((s for s in group if s.get('line_map') is not None), None)
             if assembled is not None:  # before this job was paused, by open_manuscript or by the review it refers to
@@ -892,7 +921,9 @@ class ReviewBase(ResearchRunner):
             # Select before inlining: a second root can have its own relative inputs.
             roots = [main, *others]
             named = self._named_source
-            requested = ([m for m in roots if named(archive + '::' + m)] or [m for m in roots if named(m)]
+            # A bare main.tex can also mean v2/main.tex. Only a qualified path distinguishes them.
+            requested = ([m for m in roots if archive + '::' + m in explicit]
+                         or [m for m in roots if '/' in m and named(m)]
                          or [m for m in roots if named(Path(m).name)])
             if len(requested) == 1:
                 main = requested[0]
@@ -904,7 +935,7 @@ class ReviewBase(ResearchRunner):
             if len(requested) != 1 and set(roots).difference(assembled['members']):
                 role = self._source_role(group[0])
                 if role == 'supporting' or (role != 'primary' and any(
-                        self._source_role(s) == 'primary' or (not requested and named(s['path']))
+                        self._source_role(s) == 'primary' or (not requested and s['path'] in explicit)
                         for s in sources if s.get('source_archive') != archive)):
                     continue
                 choices = [archive + '::' + m for m in (requested or roots)]
@@ -1082,7 +1113,23 @@ class ReviewBase(ResearchRunner):
                           (self.state.get('reference_context') or {}).get('query') or ''))
 
     def _named_source(self, path):
-        return bool(re.search(r'(?<![\w./-])' + re.escape(path) + r'(?![\w/-]|\.[\w-])', self._source_request()))
+        return bool(re.search(r'(?<![\w./-])(?<!::)' + re.escape(path) + r'(?![\w/-]|\.[\w-])', self._source_request()))
+
+    def _named_paths(self, sources):
+        """A qualified path can use either the saved bundle or the original ZIP name."""
+        paths = {s['path'] for s in sources if self._named_source(s['path'])}
+        if '::' in self._source_request():
+            archives = {s['source_archive'] for s in sources if s.get('source_archive')}
+            origins = {a: self._zip_origin(a) for a in archives}
+            paths.update(s['path'] for s in sources if (origin := origins.get(s.get('source_archive')))
+                         and self._named_source(origin + '::' + s['path'].rpartition('::')[2]))
+        return paths
+
+    def _zip_origin(self, archive):
+        try:
+            return zip_origin(self.agent.workspace.path(archive))
+        except (OSError, ValueError):
+            return ''
 
     def _examined_source(self, candidates):
         """The one candidate that the request wants examined, or all of them. A request can name a file only as context."""
@@ -1143,14 +1190,16 @@ class ReviewBase(ResearchRunner):
             return out
         matches = documents(selectable) if roles or len(selectable) == 1 else []
         if len(matches) != 1:
-            matches = [source for source in selectable if named(source['path'])]
+            explicit = self._named_paths(selectable)
+            matches = [source for source in selectable if source['path'] in explicit]
         if not matches:
             matches = [s for s in selectable if s.get('source_archive') and named(s['path'].rpartition('::')[2])]
         if not matches:
             matches = [source for source in selectable if named(Path(source['path']).name)]
         if not matches:
             archives = documents([source for source in selectable if source.get('source_archive')
-                                  and (named(source['source_archive']) or named(Path(source['source_archive']).name))])
+                                  and (named(source['source_archive']) or named(Path(source['source_archive']).name)
+                                       or (origin := self._zip_origin(source['source_archive'])) and named(origin))])
             matches = archives if len(archives) == 1 else []
         if not matches and self.VARIANT == 'quick':
             # A .bib, a .sty or an .aux pinned with the paper is not where a result is stated.
@@ -2593,7 +2642,7 @@ class PaperReviewRunner(ReviewBase):
             read = {p['path'] for p in self.state.get('packages') or []}
             others = [s['path'] for s in self.state['sources'][1:]
                       if Path(s['path']).suffix.lower() not in ('.bib', '.bbl', '.aux') and s['path'] not in read
-                      and not (s.get('source_archive') and Path(s['path']).suffix.lower() in ('.sty', '.cls', '.bst', '.def'))]
+                      and not (s.get('source_archive') and Path(s['path']).suffix.lower() in ('.sty', '.cls', '.bst', '.def', '.clo', '.fd', '.ldf'))]
             if others:  # a bibliography file is read into the references, a package into the theorem numbering
                 self._warn(f'Only {self.state["sources"][0]["path"]} is reviewed as the manuscript; '
                            f'{", ".join(others)} {"was" if len(others) == 1 else "were"} not read.')

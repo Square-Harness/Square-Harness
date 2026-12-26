@@ -35,10 +35,10 @@ export function DropZone() {
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
       return true
     }
-    const toast = (text: string, error = false) => {
+    const toast = (text: string, error = false, time = error ? 7000 : 4000) => {
       const id = ++counter.current
       setToasts((items) => [...items, { id, text, error }])
-      window.setTimeout(() => setToasts((items) => items.filter((item) => item.id !== id)), error ? 7000 : 4000)
+      window.setTimeout(() => setToasts((items) => items.filter((item) => item.id !== id)), time)
     }
     const enter = (event: DragEvent) => {
       if (!hasFiles(event)) return
@@ -67,13 +67,20 @@ export function DropZone() {
         for (const file of files) {
           try {
             if ((isImagePath(file.name) || file.type.startsWith('image/')) && !imageSupport.current) throw new Error('This model cannot read images. Use a vision-capable model or attach text instead.')
-            const result = await uploadAsking(file, target?.project_id, !!target?.staged)
-            if (target?.staged && !result.upload_id) throw new Error('The server did not return a draft attachment.')
-            saved.push(result)
+            const { files: results, left_out } = await uploadAsking(file, target?.project_id, !!target?.staged)
+            if (target?.staged && results.some((result) => !result.upload_id)) throw new Error('The server did not return a draft attachment.')
+            // A ZIP is opened by the server: its images meet the model's limits here, as a dropped image does above.
+            const unread = target?.staged && !imageSupport.current ? results.filter((result) => result.image) : []
+            api.discardUploads(unread.map((result) => result.upload_id!))
+            const kept = results.filter((result) => !unread.includes(result))
+            saved.push(...kept)
+            const [result] = kept
             const original = target?.project_id ? `projects/${target.project_id}/${file.name}` : file.name
             const verb = target?.staged ? 'Attached' : 'Added'
-            toast((result.path === original ? `${verb} ${displayPath(result.path)}` : `${verb} ${file.name} as ${displayPath(result.path)}`)
-              + (result.note ? `. ${result.note}` : ''))
+            const missing = [left_out, unread.length ? `${unread.map((item) => displayPath(item.path)).join(', ')} (this model cannot read images)` : ''].filter(Boolean).join('; ')
+            toast((kept.length !== 1 ? `${verb} ${kept.length} files from ${file.name}`
+              : result.path === original ? `${verb} ${displayPath(result.path)}` : `${verb} ${file.name} as ${displayPath(result.path)}`)
+              + (kept.length === 1 && result.note ? `. ${result.note}` : '') + (missing ? `. Left out: ${missing}` : ''), !kept.length, missing ? 12000 : undefined)
           } catch (reason) {
             toast(`${file.name}: ${(reason as Error).message}`, true)
           }
@@ -93,7 +100,7 @@ export function DropZone() {
         const entry = item.kind === 'file' ? item.webkitGetAsEntry?.() : null
         return entry?.isDirectory ? [entry.name] : []
       }))
-      for (const name of folders) toast(`${name}: folders cannot be dropped. Drop the files inside it, or a .tar.gz archive of its TeX sources.`, true)
+      for (const name of folders) toast(`${name}: folders cannot be dropped. Drop the files inside it, or a ZIP of it.`, true)
       void upload(Array.from(event.dataTransfer?.files || []).filter((file) => !folders.has(file.name)))
     }
     const paste = (event: ClipboardEvent) => {
@@ -148,7 +155,7 @@ export function DropZone() {
           <div className="drop-card">
             <p className="drop-title">{target?.staged ? 'Drop to attach' : `Drop to add to ${folder}`}</p>
             <p className="drop-hint">{target?.staged ? `Saved in ${folder} when you send the message` : target ? target.label : 'Files are saved in the folder; nothing is replaced.'}{project ? ` · ${project.name}` : ''}</p>
-            <p className="drop-types">UTF-8 text and source code · LaTeX and source archives · Markdown · JSON · Jupyter · PDF · DOCX · XLSX{status?.image_support ? ' · PNG JPEG WebP' : ''}</p>
+            <p className="drop-types">UTF-8 text and source code · LaTeX and source archives · Markdown · JSON · Jupyter · PDF · DOCX · XLSX · ZIP{status?.image_support ? ' · PNG JPEG WebP' : ''}</p>
           </div>
         </div>
       )}

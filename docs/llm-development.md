@@ -1101,6 +1101,33 @@ interface and verify the version in the wheel, CLI, status API and start page.
   own signed tokens, and is not checked. Web search keeps its earlier pattern
   for private paths and credential assignments. Local searches within
   documents and pages stay local.
+- **ZIP uploads.** `gui/zips.py` turns a ZIP into ordinary uploads, so no reader
+  knows the format: each member passes `store.upload_name` and is staged or saved
+  like a dropped file. The name keeps the folders that the files do not all share,
+  except for a file that LaTeX finds by its name (`.cls`, `.sty`, `.def`...).
+  TeX sources are repacked together as a `.tar.gz` for `extract_source`, or attached
+  one by one when it refuses them: which paper is meant stays the reader's question.
+  Only a complete document that names no other source, and that none names, leaves
+  the bundle (`_separate`). In doubt it stays: a paper must not lose a chapter. All
+  the files of a ZIP are drafts first and are published together or not at all.
+  Whatever is not attached is in `left_out` with its reason.
+  A picture stays out only when a source prints that exact file (`_figures`) with
+  `\includegraphics`, `\includesvg` or `overpic`. Follow literal includes from each
+  main document separately. Its working folder, active imports and `\graphicspath`
+  can identify a picture only when exactly one file matches. Never reuse another
+  paper's graphics paths. Never match a file's name against the text, and
+  do not read the paper's own macros: both dropped students' copies. What cannot be
+  resolved, or exceeds `MAX_LOOKUPS`, is attached.
+  The bundle's gzip header holds the name of the ZIP (`tools.zip_origin`), so the file
+  says where it comes from in any project or conversation. Such a bundle is read-only:
+  `uploads.with_facts` and the folder's listing state it, and the model tells the
+  user how to get files that SH can change. No archive is a Write-Up template either: the
+  same two texts say so, and that the class files can be attached separately.
+  Never extract a member to a path. Bound the member list, the count and the
+  declared sizes before reading a member. Text from a ZIP is scanned at upload:
+  use only patterns that run in linear time. Report the files left out to the user
+  (`left_out`) and to the models (`uploads.with_facts`), where every name or path from
+  the ZIP is quoted data: its maker chose it.
 - **TeX source archives.** `arxiv_source.extract_source` reads tar/gzip payloads
   into memory only: never use `extract`, `extractall`, a shell unpacker, TeX or
   Python from the source. Validate physical headers before semantic tar parsing,
@@ -1122,6 +1149,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `\input`/`\include`/`\subfile`/`\import` naming another member are replaced
   by that member's text, resolved lexically among the pinned members only (never
   on disk), with depth, count, cycle and 4 MB bounds and a ten-second ceiling.
+  When several roots share a filename, use a qualified path such as
+  `drafts.zip::main.tex` or ask which one. Resolve `\import` from that main
+  document's folder and `\subimport` from the active import folder. The same
+  rules apply when finding figures. Only the paper's own bibliography files
+  and separately pinned references supply citation keys to the review.
   The assembled source keeps the main member's logical name, records
   `assembled_from` (member and text hashes) and a `line_map` of runs
   `[assembled_line, member, member_line, count]`; report locations name the
@@ -3288,9 +3320,13 @@ for the permission checks (`Orchestrator._designated`, `_revision_target`) and k
 reusing the older snapshot (`Hub._review_reference`).
 An attachment whose name was taken is saved under another one, while the message uses the user's own name, which is now
 an older file's. `post_message` keeps the pairs on the user item (`renamed_files`, from `PendingUploads.renamed`), and
-`uploads.with_renamed` states them after the request in the text the models read. In an Assistant conversation that
+`uploads.with_facts` states them after the request in the text the models read, with the ZIPs the attachments come from
+(`archives` on the item, from `PendingUploads.archives`; an older version ignores that key). In an Assistant conversation that
 text is the message's `card_context`, never its `content` or the turn's query: it names the older file, which must not
 count as named by the user. Without it, the older file was used, alone or with the attached one, in 11 of 15 live runs.
+A direct job has no planner: the question that finds the files its message names gets the same text (`_folder_to_read`).
+This informs the model and guarantees nothing: in an independent live check, a direct job read the attached file in 5 of 7
+runs, against 1 of 7 without it.
 Attached files say what a request is about; they do not hide the folder. The
 routing step gives each task the files its work needs, attached or named by
 the request (`source_tasks.SOURCE_POLICY`), and asks when it is unclear which

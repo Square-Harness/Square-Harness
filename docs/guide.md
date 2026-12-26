@@ -255,6 +255,52 @@ about 20 seconds, the message is answered directly instead (the Assistant can st
 start Proof or another workflow itself), and a notice says so; if that turn is
 paused and resumed before its answer, the routing is tried again.
 
+## ZIP files
+
+Drop a ZIP on the message box, or choose it with **Attach files** or a project's
+**Add files**. SH opens it and attaches each file it can read. A file's name keeps
+the folders that the files do not all share: `treated/03.csv` and `control/03.csv`
+become `treated_03.csv` and `control_03.csv`. A class, a style or another file that
+LaTeX finds by its name keeps that name. A character that a file name cannot hold
+becomes `_`. In a message, you can speak of the ZIP, its folders and its files
+by their own names.
+
+TeX sources stay together: an Overleaf download becomes one `.tar.gz` bundle, read
+as described in the next section. A complete TeX document that shares nothing with
+the other sources, such as a referee report beside a paper, is attached on its own.
+Two versions of a paper cut into chapters, or papers that share files, stay in one
+bundle. Name the manuscript to review. If `drafts.zip` contains both `main.tex`
+and `v2/main.tex`, use `drafts.zip::main.tex` for the first or `v2/main.tex` for
+the second. The selected manuscript's folder is the starting point for its chapters
+and bibliography. A single TeX file is attached as it is, and sources that cannot
+form a bundle are attached one by one.
+
+The pictures that the sources print, the PDF of a paper beside its TeX file and the
+other files LaTeX produces (`.aux`, `.log`) are not attached. A picture is left out
+only when a source prints that very file with `\includegraphics`, `\includesvg` or
+`overpic`. Each document has its own graphics paths. If several files could match,
+they stay attached. Other attachments can include a PDF of a cited paper, a student's copy, an unused
+figure, a figure printed by a macro of the paper. To show a figure to a model that reads images, or to work from a
+document that a source prints as a picture, attach it on its own.
+
+**SH reads the paper of a bundle but cannot change it.** Ask for a correction and SH
+gives it in its reply, for you to copy. To have your files changed, unzip the ZIP and
+attach the `.tex` files.
+
+**A bundle is not a template.** To have an article in the class of a journal, unzip
+its ZIP and attach the `.cls`, `.sty` and `.tex` files separately.
+
+A message gives the files left out and the reason, with up to eight names for
+each reason. When the ZIP is attached to a message, the models are told the same,
+except for images set aside because the chosen model cannot read them. Hidden
+files are ignored. If the ZIP is damaged, nothing is attached. For a ZIP added to a
+project, only you see what was left out, when you add it.
+
+A ZIP can bring up to 100 files, a bundle counting apart with at most 512 TeX
+sources and 4 MB of text in all. It can weigh up to 250 MB and expand to as much; hosted
+installations accept at most 32 MiB for one upload. The usual limit of each file
+type applies. A ZIP with a password must be unzipped first.
+
 ## TeX source archives
 
 Attach an arXiv source download with **Attach files**, or pin a `.tar.gz`, `.tgz`,
