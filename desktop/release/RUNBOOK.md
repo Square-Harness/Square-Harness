@@ -51,11 +51,22 @@ jobs** to finish an interrupted upload: it keeps the packages that were built an
 refuses to replace a file. To build again before publication, delete the draft and
 start at step 2. After publication, a change needs a new version.
 
+A stable engine can also ship inside a desktop prerelease with the same numeric
+version. For example, with engine `1.6.0`, check `cargo xtask version --tag desktop-v1.6.0-beta.1`
+in step 1 and use `1.6.0-beta.1` for the notes and workflow input. The app and
+updater use that full version. The bundled engine keeps its original version.
+
 A prerelease follows the same steps. With `mathagent.__version__ = '1.6.0rc1'`,
 `<version>` is `1.6.0-rc.1` everywhere above, in the name of the notes too. Step 6
 then writes `desktop/preview.json` alone, so check that address in step 7. Only
 installed prereleases read it, and they move on to the final version. The download
 page does not change. The release page shows the commands to install it.
+
+Before the first stable desktop release you can offer a public beta. Check the
+website template as for a stable version. Add `--public-beta` after the website
+folder in step 6 to update the download page and preview feed together. Verify
+the preview URL, beta label, Mac command and both Linux packages. This never
+writes the stable feed and refuses to replace an existing stable release.
 
 Without Apple's certificate, the workflow warns and makes a prerelease that macOS
 blocks after a browser download. Testers on a Mac use the commands of the release

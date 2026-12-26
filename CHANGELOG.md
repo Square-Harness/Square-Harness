@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.6.0 — 2026-12-26
+
+- A review shows when proofs were left unchecked. In Square Code, command
+  approvals include the model and the size of the command. The changes panel
+  distinguishes a clean folder from a folder whose Git status is unavailable.
+- The desktop beta has its own update channel. The download page can offer
+  a beta before the first stable desktop release.
+
 - The interface shows what Square Harness can do. The start page lists eight
   tasks (proofs, reviews, the literature, writing, your files, code,
   administrative work, memory and style) with an example of each; **About**

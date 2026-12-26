@@ -292,7 +292,7 @@ propose a simpler version first.
 
 ### Release version
 
-The current release is 1.5.0. Before deploying a new application revision,
+The current release is 1.6.0. Before deploying a new application revision,
 compare it with the last version shipped. Give each new live release a
 distinct version. Increment the patch number for fixes alone (1.2.1 to
 1.2.2). For new features, increment the minor number and reset the patch
@@ -3146,7 +3146,7 @@ documented together when releasing these features.
 | | `gui/projects.py`, `gui/notes_projects.py` | Project notebooks and their folders; the project of a notes conversation (its own, or a new one with the notes moved or copied into its folder; a document stays in place) |
 | Frontend | `frontend/src` | `store.ts` (state from one SSE stream), `api.ts` (types mirror `gui/store.py`), `router.ts`, `modes.ts`, `modeCalls.ts`, `effort.ts`, `views/`, `components/` |
 | Benchmarks | `benchmark.py`, `lemmabench.py` | See [Benchmarks](#benchmarks) |
-| Desktop packaging | `desktop/xtask/`, `desktop/Cargo.lock`, `desktop/locks/` | From `desktop/`, `cargo xtask python <target>` bundles pinned Python, numerical and Office dependencies. `cargo xtask notices` stages licences. `cargo xtask version` maps the package version to tags and updates. `cargo xtask package <target>` produces checksummed installers. `cargo xtask check` checks the relocated interpreter without runtime pip. |
+| Desktop packaging | `desktop/xtask/`, `desktop/Cargo.lock`, `desktop/locks/` | From `desktop/`, `cargo xtask python <target>` bundles pinned Python, numerical and Office dependencies. `cargo xtask notices` stages licences. `cargo xtask version --tag TAG` checks the desktop version against the bundled engine. `cargo xtask package <target>` produces checksummed installers. `cargo xtask check` checks the relocated interpreter without runtime pip. |
 | Desktop launcher | `desktop/src-tauri/`, `desktop/pages/`, `desktop/runtime/square_desktop.py` | On macOS and Linux, Rust reads the installed `mathagent/desktop_launch.json`, starts the private child, redacts the log and stops orphaned harnesses. External links open in the browser. The main chat gets one restricted IPC command for [inline approvals](#desktop-launch-and-direct-mistral-access). The server launcher has its own configuration. |
 | Desktop accounts | `mathagent/desktop_launch.py`, `desktop/src-tauri/src/openrouter.rs` | OpenRouter uses PKCE S256 and state on a random loopback port or a pasted key. The helper exchanges JSON on stdin and stdout and respects `SSL_CERT_FILE`. Keep keys in Keychain, Secret Service or a private file. The child receives a per-launch mode-0600 key file via `OPENROUTER_API_KEY_FILE` or `MISTRAL_API_KEY_FILE`. |
 | Desktop LaTeX | `desktop/src-tauri/src/tex.rs` | Verify the platform-specific TinyTeX archive digest and paths, install packages, recover interrupted swaps and compile in place before writing `.square-ready`. Managed TeX sets `SQUARE_TEX_AUTOINSTALL=1` and prepends its binary folder to PATH. The Linux package depends on Perl. Network installer checks are ignored by default. |
@@ -6472,7 +6472,10 @@ published version.
 
 For a stable release, `cargo xtask check-site <site>` checks the same sections of
 `download.html` that `promote` will replace. Run it on a fresh website checkout
-again before publishing the draft. A prerelease writes only the preview feed.
+again before publishing the draft. A prerelease normally writes only the preview feed.
+Before the first stable release, `promote <feed> <site> --public-beta` can also update
+the download page. A stable engine can ship in a preview of the same numeric version.
+The desktop tag determines which feed the launcher reads.
 Keep the terminal commands shared between the website and GitHub prereleases.
 On Mac, verify the staged copy on the destination volume before exchanging it
 with the installed app. Check a failed copy as well as a successful exchange.

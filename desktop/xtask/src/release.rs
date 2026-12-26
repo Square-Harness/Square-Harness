@@ -107,10 +107,16 @@ fn version(desktop: &Path, tag: Option<&str>) -> Result<Version> {
         .context("missing mathagent.__version__")?;
     let version = parse(raw)?;
     if let Some(tag) = tag {
+        // The desktop launcher can be in preview while its bundled engine is stable.
+        let package = parse(tag)?;
         ensure!(
-            parse(tag)?.semver == version.semver,
+            package.semver == version.semver
+                || (version.channel() == "stable"
+                    && package.channel() == "preview"
+                    && package.numeric == version.numeric),
             "tag {tag} differs from package {raw}"
         );
+        return Ok(package);
     }
     Ok(version)
 }
