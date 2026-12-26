@@ -1153,8 +1153,13 @@ class ModeOrchestrator(Orchestrator):
             names = {'ask_user', 'start_writeup', 'memory', 'read_conversation', 'list_files', 'search_text', 'read_file'}
             plan = [{key: task[key] for key in ('mode', 'request', 'files') if task.get(key)}
                     for task in _routed_tasks(self.state.get('proof_routing') or {})]
-            return super()._payload([tool for tool in tools if tool['function']['name'] in names],
-                                    instruction=WRITEUP_CHECK % json.dumps(plan, ensure_ascii=False))
+            offered = [tool for tool in tools if tool['function']['name'] in names]
+            instruction = WRITEUP_CHECK % json.dumps(plan, ensure_ascii=False)
+            if (self.state.get('writeup_decision_asked') == self.state['main_calls']
+                    and any(t['function']['name'] == 'start_writeup' for t in offered)):
+                instruction += ('\nYour reply did not start the plan. Nothing is running on it. Use start_writeup '
+                                'to proceed, ask_user for a missing decision, or explain why you cannot proceed.')
+            return super()._payload(offered, instruction=instruction)
         payload = self._mode_payload(tools)
         if ((self.state.get('proof_routing') or {}).get('remember') and not self.state.get('note_first')
                 and not self.state.get('main_calls')

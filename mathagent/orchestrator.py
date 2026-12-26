@@ -1703,7 +1703,8 @@ class Orchestrator:
                                     'Provide a standalone objective with public names, dates or URLs only.',
                                     lookup, ['request']))
             # Direct saves are confined to a planned new file that the user named.
-            writable = {'write_file'} if self._direct_saves(offering=True) else set()
+            destinations = self._direct_saves(offering=True)
+            writable = {'write_file'} if destinations else set()
             reads = READ_ONLY_TOOLS
             if (getattr(workspace, 'page_views', None) is None and hasattr(workspace, 'enable_page_views')
                     and any(source_suffix(f) == '.pdf' for f in self.state['files'])):
@@ -1715,8 +1716,18 @@ class Orchestrator:
             stated = self.web_restriction()
             if stated != 'none':
                 reads = reads - WEB_TOOLS
-            tools.extend(copy.deepcopy(item) for item in workspace.schemas()
-                         if item.get('function', {}).get('name') in reads | APPROVED_TOOLS | writable)
+            for item in workspace.schemas():
+                name = item.get('function', {}).get('name')
+                if name not in reads | APPROVED_TOOLS | writable:
+                    continue
+                tool = copy.deepcopy(item)
+                if name == 'write_file':
+                    spec = tool['function']
+                    spec['description'] = ('Create one new text file at a listed path. For other requested files '
+                                           'delegate to the appropriate writer. Use revise for an edit.')
+                    fields = spec['parameters']['properties']
+                    fields['path'] = {**fields['path'], 'enum': sorted(destinations)}
+                tools.append(tool)
             desktop = self._desktop()
             if desktop is not None:
                 tools.extend(desktop.schemas(offline=self._offline()))
@@ -2746,7 +2757,8 @@ class Orchestrator:
         # that provisional verdict, even briefly. Ordinary answer-only calls still stream normally.
         offered = {t['function']['name']: t['function'] for t in payload.get('tools') or ()}
         fixed_review = getattr(self.desktop_command, 'review_snapshot', None) is not None
-        hold = 'delegate' in offered or fixed_review
+        hold = ('delegate' in offered or fixed_review
+                or ('start_writeup' in offered and not self.state.get('writeup_decision_asked')))
         previous = self.state.get('last_call') or {}
         recovering = ('tools' not in payload and ((previous.get('stats') or {}).get('done_reason') == 'length'
                                                  or previous.get('final_recovery') is True))
@@ -2874,7 +2886,8 @@ class Orchestrator:
                 self._warning('The model wrote a tool call as text. It was ignored.')
             discard = self.state['last_call'].get('status') in ('repetition', 'invalid_tool_call')
             if (not discard and not fixed_review and len(assistant['content']) > shown
-                    and (not (hold or retry) or done and warning is not None and (not retry or calls or warning))):
+                    and (not (hold or retry) or done and warning is not None
+                         and (calls or warning or not (retry or self._can_remind_writeup(payload))))):
                 self.emit('text', assistant['content'][shown:])
             self.emit('discard' if discard else 'end', '')
         if calls:
@@ -3629,6 +3642,14 @@ class Orchestrator:
         then start a turn of their own."""
         state = self.state
         return bool(state.get('writeup_check') and not state.get('writeup_ready') and not state.get('writeup_card'))
+
+    def _can_remind_writeup(self, payload):
+        client = self.agent.client
+        return (self._writeup_checking() and not self.state.get('writeup_decision_asked') and self._call_room()
+                and any(t['function']['name'] == 'start_writeup' for t in payload.get('tools') or ())
+                and getattr(client, 'remaining_tokens', math.inf) >= 128  # minimum in _payload
+                and getattr(client, 'remaining_input_tokens', math.inf) > 0
+                and getattr(client, 'remaining_seconds', math.inf) > 0)
 
     def _slides_steps(self, allow_tools):
         """Slides about an attached document take two steps, with the user's word between them, and the controller
@@ -5190,7 +5211,8 @@ class Orchestrator:
                 raise ValueError('This file needs a reviewed proof of the claim, as the user last stated it. Start one with prove '
                                  'if there is none. Then call read_result with this output_name, and save the reviewed text '
                                  'in a later call. A different verdict cannot release this file.')
-            raise ValueError('The requested path does not match the planned save. ' + self._still_to_write())
+            raise ValueError('This path is not available to write_file. For a requested new file, delegate to '
+                             'the appropriate writer with the same conditions. ' + self._still_to_write())
         items = [item for item in self.state['proof_routing']['deliverables'] if item.get('file') == path]
         if len(items) != 1:
             raise ValueError('More than one output claims this destination. Resolve the conflict before saving.')
@@ -7245,6 +7267,11 @@ class Orchestrator:
                 if (open_runs and self.state.get('decision_asked') != open_runs
                         and any(t['function']['name'] == 'start_run' for t in payload.get('tools') or ())):
                     self.state['decision_asked'] = open_runs  # Words start or cancel nothing. Ask once for the call.
+                    self._save()
+                    continue
+                if self._can_remind_writeup(payload):
+                    # A reply cannot start this plan. Give the Assistant one chance to act or explain.
+                    self.state['writeup_decision_asked'] = self.state['main_calls']
                     self._save()
                     continue
                 assistant['content'] = self._offer_reply(assistant['content'])

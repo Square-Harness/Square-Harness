@@ -3562,6 +3562,12 @@ tokens: a small saving is not worth a rule missing from a call or a misjudged
 routing decision that cannot start the right worker.
 
 The Assistant exposes `write_file` for a planned direct save to a path in the current request.
+Its schema lists the destinations offered by the controller. A path can still need a
+reviewed input. Never infer permission from a schema captured on an earlier turn.
+A publication condition also delays the writer. If this creates a dependency cycle,
+show the cycle on correction and keep the reason for tasks still in a cycle. No edge is waived.
+During the initial writing check, a text reply with start_writeup available gets
+one reminder if a call remains. Only a native call can start work or ask a question.
 `Orchestrator._direct_saves` checks the destination again at execution. Most new text files go through
 Document. `Orchestrator._write_file` creates a new file whose exact name is in the user's
 message, as Document does, without a second approval. A desktop session still shows the diff.

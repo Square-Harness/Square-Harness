@@ -215,6 +215,8 @@ the writing skill while leaving room for the jobs that must run first.
 The Assistant can change its approach as findings arrive. If you ask it
 to wait for a result before saving a file, that condition stays with the
 file when the plan changes. You can change or withdraw it in a follow-up.
+A condition on saving a file also delays its writer. If a check needs the
+finished file, Square may ask whether it can save a draft for the check.
 When revising a saved Write-up, Square works on a copy. If you requested
 a PDF and Square cannot verify it against the revised source, it reports
 what is missing.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The Assistant can see which new files it can save directly and which
+  need a writer. If two tasks wait for each other, the planner sees the
+  cycle. If it persists, the Assistant sees why those tasks cannot start.
+  If the Assistant replies before starting a writing plan or asking for
+  missing information, it gets one reminder that the plan is still idle.
+
 - Attach a ZIP: SH opens it and attaches each file it can read, with its folder
   in its name. An Overleaf download stays one TeX bundle, without its figures.
   A message says what was left out, and why. SH reads the paper of a bundle but

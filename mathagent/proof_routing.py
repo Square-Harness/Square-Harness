@@ -1139,9 +1139,13 @@ def _dependencies(tasks, results=(), active=None, *, rejected=None):
     graph = TopologicalSorter({k: [r for r in t['after'] if r in by_id] for k, t in by_id.items()})
     try:
         graph.prepare()
-    except CycleError:
+    except CycleError as cycle:
         if rejected is None:
-            raise InvalidPlan('Task dependencies must be acyclic.') from None
+            raise InvalidPlan(
+                f'Task dependencies must be acyclic. Cycle: {json.dumps(cycle.args[1], ensure_ascii=False)}. '
+                'A writer waits for the publication conditions on its file. A task that needs the file '
+                'cannot be one of those prerequisites. Keep the user’s conditions. If they conflict, '
+                'leave that work for the Assistant to clarify.') from None
     # TopologicalSorter still exposes every component independent of a cycle.
     ordered = {}
     while graph.is_active():
@@ -2575,7 +2579,7 @@ def _validated_tasks(decision, query, files=(), reading=(), known=(), results=()
     if held:
         for task in ordered:
             if held.keys() & set(task['after']):
-                held[task['id']] = 'A prerequisite is unavailable.'
+                held.setdefault(task['id'], 'A prerequisite is unavailable.')
         ordered = [t for t in ordered if t['id'] not in held]
         for item in _file_outputs(decision):
             if (any(edge['task'] in held for edge in item.get('inputs', ()))
