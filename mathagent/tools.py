@@ -958,8 +958,8 @@ class Workspace:
 
     def _document_lines(self, p, deadline=None, needle=None):
         if p.suffix.lower() != '.pdf':
-            text = self.text(p, deadline=deadline)
-            return (editor_lines(text).splitlines() if not needle or needle in text.casefold() else []), (), ''
+            text = editor_lines(self.text(p, deadline=deadline))
+            return (text.splitlines() if not needle or needle in text.casefold() else []), (), ''
         previous = self.literature.deadline
         if deadline is not None:
             self.literature.deadline = min(deadline, previous) if previous is not None else deadline
@@ -1362,14 +1362,19 @@ class Workspace:
         p = self._writable_text(path)
         self._readable(p)
         old = self.text(p)
-        at, end = old.find(old_text), len(old_text)
-        if at < 0:
-            # read_file shows a space for each character that editor_lines replaces. Match what it showed.
-            shown, wanted = editor_lines(old), editor_lines(old_text)
-            at = shown.find(wanted) if shown.count(wanted) == 1 else -1
-        if at < 0 or old.count(old_text) > 1:
-            raise ValueError('old_text must match exactly once; read a larger unique passage first')
-        end += at
+        # A literal match can be a different passage from the one read_file showed. Check uniqueness
+        # on the displayed text, including overlapping matches. Keep offsets in the original file.
+        if '\r\n' in old and '\n' not in old.replace('\r\n', ''):
+            old_text = old_text.replace('\r\n', '\n').replace('\n', '\r\n')
+            new_text = new_text.replace('\r\n', '\n').replace('\n', '\r\n')
+        shown, wanted = editor_lines(old), editor_lines(old_text)
+        at = shown.find(wanted)
+        if '\r' in shown and ('\n' in wanted or '\r' in wanted):
+            # A file with mixed line endings can show two identical multi-line passages.
+            shown, wanted = (s.replace('\r\n', '\n').replace('\r', '\n') for s in (shown, wanted))
+        if at < 0 or shown.find(wanted) != shown.rfind(wanted):
+            raise ValueError('old_text must match exactly once as shown by read_file. Include more surrounding text.')
+        end = at + len(old_text)
         if old[at:end] != old_text:
             if old_text != new_text:  # Write only the part that differs: the file keeps those characters on each side of it.
                 head = len(os.path.commonprefix([old_text, new_text]))

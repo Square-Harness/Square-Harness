@@ -605,7 +605,9 @@ interface and verify the version in the wheel, CLI, status API and start page.
   feed or U+2028, and its numbers then differ from the author's editor. A cached extraction
   numbered the old way keeps its identifier for its citations; `import_local` and
   `_refresh_extraction` save a corrected copy beside it. `replace_text`
-  accepts the text as `read_file` showed it. `write_file`
+  checks uniqueness on the text `read_file` showed, even for an exact match on disk.
+  Two occurrences can look alike when one contains a form feed. Keep those characters
+  in unchanged context and require the actual character to remove it. `write_file`
   uses the replacement content's declared encoding (explicit UTF-8 included),
   or UTF-8 if absent; unrepresentable characters fail before approval or writes.
   Chat attachments remain structured in the

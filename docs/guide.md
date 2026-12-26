@@ -1549,6 +1549,9 @@ refused with a short message and the buttons redraw to the current state.
   if none is present. Changing a declaration to `utf8` also converts the saved
   bytes; characters unavailable in the requested encoding are refused before
   the file changes. Saved template copies use UTF-8, including UTF-16 originals.
+  When the Assistant replaces one passage, it needs enough surrounding text
+  to identify it uniquely. Two passages can look alike to the Assistant when
+  one has a space and the other a page break.
 - **Learn my writing style**, under your instructions in **Memory**, teaches write-ups how you
   write (see [Writing styles](#writing-styles)).
 - **Job pages** show live output, every attempt and review, sources, budgets and

@@ -81,6 +81,8 @@
   they match your editor. This applies to archives and to plain files. Copies
   already saved in the library keep the lines that existing citations use, and
   a paused reading goes on with the lines it began with.
+- A targeted text replacement now requires a passage that is unique as the
+  Assistant sees it, even when a form feed looks like a space.
 - TeX source archives (bug-reports#27): a file whose accented name was stored
   by a Mac is found by its `\input` and reviewed. A line separator in a file
   name no longer cuts the last line of every file.
