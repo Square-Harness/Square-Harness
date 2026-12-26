@@ -68,7 +68,7 @@ fn word(s: &mut &str, home: bool) -> Option<String> {
             }
             (_, '$' | '\x60') => return None,
             (Some('"'), _) => value.push(c),
-            (None, _) if c.is_alphanumeric() || "_-./:+,=@%".contains(c) => value.push(c),
+            (None, _) if c.is_alphanumeric() || "_-./:+,=@%!".contains(c) => value.push(c),
             _ => return None,
         }
         start = false;

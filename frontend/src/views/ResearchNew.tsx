@@ -55,7 +55,7 @@ const REVIEW: Record<ReviewVariant, Copy> = {
   },
   explain: {
     title: 'Explain a result',
-    lede: 'Explain now answers in a conversation: select @explain there.',
+    lede: 'Explanation now answers in a conversation: select @explain there.',
     placeholder: '', pinHint: '', field: 'Request', files: 'Source', noun: 'explanation',
   },
 }
@@ -215,7 +215,6 @@ export function ResearchNew({ kind }: { kind: Kind }) {
           <span className="in-margin" />
           <div>
             {d && !review && <div className="effort">
-              <span className="field-label">High effort</span>
               <p className="field-hint effort-summary">{describeLimits('literature', { seconds: minutes === null ? undefined : minutes * 60, requests, tokens })}.</p>
             </div>}
             {manuscript && <p className="field-hint">{variant === 'typos' ? 'A typo check' : 'A review'} has a fixed checking depth.</p>}

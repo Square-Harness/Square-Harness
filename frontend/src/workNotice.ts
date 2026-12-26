@@ -7,7 +7,8 @@ import { PHASES } from './workProgress'
 const TOOLS: Record<string, string> = {
   read_file: 'Reading the source', search_text: 'Finding a passage', list_files: 'Finding source files',
   list_index: 'Looking through earlier work', read_index: 'Reading earlier findings',
-  check_reference: 'Checking a reference', read_paper: 'Reading the paper',
+  check_reference: 'Checking a reference', read_audit: 'Going through the entries', record_audit: 'Judging the entries',
+  lookup_identifiers: 'Checking bibliographic records', read_paper: 'Reading the paper',
   read_work: 'Consulting a paper', find_quotes: 'Tracing citations', lookup_identifier: 'Checking a bibliographic record',
   open_paper: 'Opening a paper', search_paper: 'Finding a passage in the paper',
   execute_python: 'Running a calculation', read_experiment: 'Reading a calculation',
@@ -20,6 +21,8 @@ const TOOLS: Record<string, string> = {
   replace_text: 'Revising the document', write_file: 'Writing the document',
   read_document: 'Reading the file', search_document: 'Finding a passage in the file', edit_document: 'Changing the file',
   write_document: 'Rewriting the file', check_document: 'Checking the changed file', look_document: 'Looking at the page',
+  report_missing_material: 'Noting what the material lacks', leave_unwritten: 'Leaving the file unwritten',
+  report_blocker: 'Telling the Assistant what stands in the way', resolve_blocker: 'Noting that the obstacle is gone',
 }
 
 // Only for operational messages from the harness. Never filter a mathematical result or source passage.
@@ -28,7 +31,7 @@ export function workNotice(text: string): string {
   if (/^Research [0-9a-f-]{36}:/i.test(text)) return 'Started the research task'
   if (/^Research phase: /.test(text)) return PHASES[text.slice(16)] || 'Continuing the research'
   if (/^Resuming with calibrated Proof policy/.test(text)) return 'Resuming the saved proof'
-  if (/^The verifier found no issue in the response/.test(text)) return 'The reviewer found no issue. The answer may establish the claim or give a counterexample.'
+  if (/^The verifier found no issue in the response/.test(text)) return 'The second reader found no gap. The answer may prove the claim or give a counterexample.'
   if (/^Worker finished\.?$/.test(text)) return ''
   if (/^The worker returned an empty answer after a tool call/.test(text)) return 'Requesting a conclusion'
   if (/^Skipped \d+ repeated tool call/.test(text)) return 'Continuing with the evidence already collected'
@@ -47,10 +50,10 @@ export function workNotice(text: string): string {
     .replace(/\b(?:SHA-?256[ :=]*)?[a-f\d]{64}\b/gi, 'the recorded statement')
 }
 
-export function activityCaption(item: { kind: string; text: string }): string {
+export function activityCaption(item: { kind: string; text: string; tool?: string }): string {
   if (item.kind === 'result') return ''
   if (item.kind !== 'tool') return workNotice(item.text)
-  const tool = item.text.replace(/^Using /, '').match(/^[a-z][a-z0-9_]*/i)?.[0] || ''
+  const tool = item.tool || item.text.replace(/^Using /, '').match(/^[a-z][a-z0-9_]*/i)?.[0] || ''
   return TOOLS[tool] || (/search|lookup/i.test(tool) ? 'Searching the literature' : 'Consulting a research tool')
 }
 

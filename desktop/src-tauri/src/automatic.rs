@@ -96,6 +96,7 @@ pub fn plan(
     cwd: &Path,
     helper: &Path,
     python: &Path,
+    path_env: &str,
     sources: &[String],
     login: github_reads::Login,
 ) -> Result<Plan, String> {
@@ -147,7 +148,7 @@ pub fn plan(
             cwd: cwd.into(),
         });
     }
-    everyday::plan(command, access, cwd, helper, python).map(Plan::Inspect)
+    everyday::plan(command, access, cwd, helper, python, path_env).map(Plan::Inspect)
 }
 
 fn clone_public(

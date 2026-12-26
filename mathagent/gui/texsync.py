@@ -162,6 +162,14 @@ def pair_of(base, relative, *, digest=None):
     return None
 
 
+def out_of_date(base, tex, source_sha=None):
+    """Whether a linked source or an input of its recorded build has changed."""
+    tex = _canonical(tex)
+    meta, source = _record(base, tex)[0], root_file(base, tex)
+    return meta is not None and (meta.get('tex_sha') != (source_sha or file_sha(source))
+                                 or not _inputs_current(base, source, meta.get('inputs'), meta.get('main', 'document.tex')))
+
+
 def source_saved(base, tex, before, after):
     """Carry the association across an editor save without changing the digest of the actual build.
     Never wait on a running compile. A missed update safely requires confirmation next time."""

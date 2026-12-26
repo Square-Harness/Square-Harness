@@ -9,10 +9,10 @@
 .work-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .work-section-head { padding-bottom: 9px; border-bottom: 1px solid var(--line-strong); margin-bottom: 12px; }
 .work-section-head h3 { margin: 0; color: var(--text); font: 700 20px/28px var(--font-text); }
-.work-section-head small, .work-state, .work-entry-note, .work-result-byline { font: var(--small); color: var(--text-2); }
+.work-section-head small, .work-entry-note, .work-result-byline { font: var(--small); color: var(--text-2); }
 .work-entry-kind { font: var(--label); color: var(--text-2); }
-.work-section-head small, .work-state { flex: none; }
-.work-state, .work-assessment { display: inline-flex; align-items: center; gap: 5px; }
+.work-section-head small { flex: none; }
+.work-assessment { display: inline-flex; align-items: center; gap: 5px; }
 .work-question { margin: 5px 0 23px; padding: 2px 0 3px 13px; border-inline-start: 2px solid var(--margin); }
 .work-question .prose { font-size: 17px; line-height: 1.5; }
 .work-step-head { margin-bottom: 0; }

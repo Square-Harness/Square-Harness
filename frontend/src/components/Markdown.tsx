@@ -6,7 +6,7 @@
 // (web and mail addresses, files of this folder in the viewer, a sandbox run's files, places in the same text).
 // The one image source allowed is an image saved by a sandbox run in this folder, which the
 // authenticated /api/artifacts endpoint serves after validating its id and name.
-import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { continuedList, useSectionCount } from './MarkdownSections'
 import { renderToString } from 'katex'
 import { KATEX, MathMacros, macrosKey } from './MathMacros'
@@ -17,14 +17,17 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 // Copying a selection that contains typeset mathematics puts its LaTeX source, between $ or $$, in plain text.
 import 'katex/contrib/copy-tex'
-import { GFM, LONG_TEXT, normalizeMath, remarkCitations, remarkDocumentLines, remarkPaperLinks, remarkRepositoryLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
+import { GFM, literalLine, LONG_TEXT, normalizeMath, normalizeMathBlocks, remarkCitations, remarkDocumentLines, remarkPaperLinks, remarkRepositoryLinks, snippet, splitBlocks, splitSections, type PaperLinks, type Section } from '../mathtext'
 import type { PluggableList } from 'unified'
 import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
 import { EmailDraft, emailFence } from './EmailDraft'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
 import { citationChat, citationTarget, openViewer, useRoute, viewerHref, type ViewerTarget } from '../router'
-import { fileName, linkTarget } from '../links'
+import { folderVersion } from '../format'
+import { fileName, linkTarget, type Place } from '../links'
+import { viewerNotes } from '../resultPlaces'
+import { getState } from '../store'
 import { CopyButton, useLoad } from './common'
 import { CreateFile } from './BlockFile'
 import { FileIcon } from './Icons'
@@ -48,11 +51,14 @@ const safeUrl = (base: string) => (url: string, key: string) =>
 
 type AnchorProps = ComponentProps<'a'>
 
+/** The jobs a text reports on: a place it links to is looked for in the files as they read them. */
+export const ReportJobs = createContext<string[]>([])
+
 /** A link of the text, where links.ts sends it. `base`: the folder its relative links start from. */
 function MarkdownLink({ href, base, children, ...props }: AnchorProps & { base: string }) {
   const target = href ? linkTarget(href, base) : null
   if (!target || target.kind === 'text') return <>{children}</>
-  if (target.kind === 'file') return <FileLink {...props} path={target.path}>{children}</FileLink>
+  if (target.kind === 'file') return <FileLink {...props} path={target.path} lines={target.lines} page={target.page}>{children}</FileLink>
   if (target.kind === 'anchor') {
     // A place in the same text (a footnote and its way back). The app's address is its own: following the link
     // scrolls to the place instead of changing the address.
@@ -70,43 +76,65 @@ function MarkdownLink({ href, base, children, ...props }: AnchorProps & { base: 
 
 /** A file of the open folder, opened in the viewer beside the text as a citation is. Its address can still be opened
  * in another tab or copied. In a reply, the desktop app looks for data-file in the conversation's linked folder first. */
-function FileLink({ path, title, children, ...props }: AnchorProps & { path: string }) {
+function FileLink({ path, lines, page, title, children, ...props }: AnchorProps & { path: string } & Place) {
   const route = useRoute()
-  const target: ViewerTarget = { kind: 'file', path }
-  return <a {...props} href={viewerHref(route, target)} data-file={path} title={title || path} onClick={event => {
+  const jobs = useContext(ReportJobs)
+  // A report names the source relative to the open folder. The viewer
+  // expects the full path, even if a place lookup fails or opens in a new tab.
+  const folder = jobs.length ? getState().status?.workspace_path : ''
+  const target: ViewerTarget = { kind: 'file', path: folder ? folder + '/' + path : path,
+    ...(lines && { lines }), ...(page && { place: { page, y: 0 } }) }
+  const at = lines ? (lines.end > lines.start ? `, lines ${lines.start}–${lines.end}` : `, line ${lines.start}`) : page ? `, page ${page}` : ''
+  return <a {...props} href={viewerHref(route, target)} data-file={path} title={title || path + at} onClick={event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     event.stopPropagation()
-    openViewer(target)
+    if (!at || !jobs.length) { openViewer(target); return }
+    // A report names the lines of the version it read: the file opens where they are now.
+    api.reportPlace(path, jobs, lines).then((now) => {
+      viewerNotes.set(now.path, { text: now.state === 'edited' ? 'These lines were edited after the report.'
+        : now.state === 'removed' ? 'The lines the report speaks of are no longer in this file. They stood here.' : '' })
+      openViewer({ ...target, path: now.path, ...(now.start && now.end && { lines: { start: now.start, end: now.end } }) })
+    }, () => {
+      viewerNotes.set(target.path, { text: 'The current location could not be verified. Showing the original position.' })
+      openViewer(target)
+    })
   }}>{children}</a>
 }
 
 export function SourceLink({ token, label }: { token: string; label: ReactNode }) {
   const chat = citationChat(useRoute())
-  return <SourcePassage key={JSON.stringify([chat, token])} chat={chat} token={token} label={label} />
+  return <PassageLink key={JSON.stringify([chat, token])} chat={chat} token={token} label={label} />
 }
 
 // Switching conversations must also close the previous passage and discard its text.
-function SourcePassage({ chat, token, label }: { chat: ReturnType<typeof citationChat>; token: string; label: ReactNode }) {
+function PassageLink({ chat, token, label }: { chat: ReturnType<typeof citationChat>; token: string; label: ReactNode }) {
   const [open, setOpen] = useState(false)
-  const [excerpt, setExcerpt] = useState<Awaited<ReturnType<typeof api.repositoryPassage>>>()
+  return <span>
+    <button type="button" className="document-cite" aria-expanded={open} onClick={() => setOpen(!open)}><FileIcon size={13} />{label}</button>
+    {open && <SourcePassage chat={chat} token={token} />}
+  </span>
+}
+
+/** The passages on the page: one opened in a reply being written is there at once when the saved reply takes its place. */
+const passages = new Map<string, Awaited<ReturnType<typeof api.repositoryPassage>>>()
+
+/** A passage of the linked folder in the version the Assistant read, asked for when it is shown. */
+export function SourcePassage({ chat, token }: { chat: ReturnType<typeof citationChat>; token: string }) {
+  const name = chat + ':' + token
+  const [excerpt, setExcerpt] = useState(() => passages.get(name))
   const [error, setError] = useState(false)
   useEffect(() => {
-    if (!chat || !open) return
+    if (!chat) return
     let active = true
-    api.repositoryPassage(chat, token).then(data => { if (active) setExcerpt(data) })
+    api.repositoryPassage(chat, token).then(data => { if (active) { passages.set(name, data); setExcerpt(data) } })
       .catch(() => { if (active) setError(true) })
-    return () => { active = false }
-  }, [chat, token, open])
-  return <span>
-    <button type="button" className="document-cite" aria-expanded={open} onClick={() => {
-      setExcerpt(undefined); setError(false); setOpen(!open)
-    }}><FileIcon size={13} />{label}</button>
-    {open && <span className="source-passage" role="status">
-      {!chat || error ? 'This version is unavailable. Ask Square to inspect it again.' : !excerpt ? 'Opening version…' :
-        <><strong>{excerpt.path} · {excerpt.first_line}–{excerpt.last_line}</strong>
-          <small>{excerpt.view} · {excerpt.digest}</small><code>{excerpt.text}</code></>}
-    </span>}
+    return () => { active = false; passages.delete(name) }
+  }, [chat, token])
+  return <span className="source-passage" role="status">
+    {!chat || error ? 'This version is unavailable. Ask Square to inspect it again.' : !excerpt ? 'Opening version…' :
+      <><strong>{excerpt.path} · {excerpt.first_line}–{excerpt.last_line}</strong>
+        <small title={'Version ' + excerpt.digest}>As read in {folderVersion(excerpt.view)}</small><code>{excerpt.text}</code></>}
   </span>
 }
 
@@ -166,6 +194,28 @@ function rehypeNumericColumns() {
   return (tree: unknown) => visit(tree as HastElement)
 }
 
+const CLOSING = '.,;:!?)]}’”»…'
+
+/** What closes a formula in the line (a comma, a full stop, a bracket) is kept in one box with it, where no line breaks
+ * between the two (content.css, .formula-end). */
+function rehypeFormulaEnds() {
+  const visit = (node: HastElement) => {
+    const children = node.children
+    if (!children) return
+    for (let at = 0; at < children.length; at++) {
+      const child = children[at], next = children[at + 1]
+      if (!([] as unknown[]).concat(child.properties?.className).includes('katex')) { visit(child); continue }
+      const text = next?.type === 'text' ? next.value || '' : ''
+      let end = 0
+      while (end < text.length && CLOSING.includes(text[end])) end++
+      if (!end) continue
+      next.value = text.slice(end)
+      children[at] = { type: 'element', tagName: 'span', properties: { className: ['formula-end'] }, children: [child, { type: 'text', value: text.slice(0, end) }] }
+    }
+  }
+  return (tree: unknown) => visit(tree as HastElement)
+}
+
 // A command KaTeX does not know (\cE, \Tr: a macro of the writer's own) is shown as its name, upright, instead of the
 // formula's raw source. Which names KaTeX knows is learnt once per name.
 const known = new Map<string, boolean>()
@@ -194,31 +244,80 @@ function rehypeUnknownMacros(settings: { macros: Record<string, string | object>
   return (tree: unknown) => visit(tree as HastElement)
 }
 
-/** A display formula wider than its column scrolls sideways (without a scrollbar); its right edge fades while
- * more of it is hidden. */
+/** Less than this out of view (rounded widths) is nothing to scroll to. */
+const SHORT_OF_END = 2
+const atEnd = (formula: HTMLElement) => formula.scrollLeft + formula.clientWidth >= formula.scrollWidth - SHORT_OF_END
+
+// A displayed formula is set larger than the text around it: down to this share of its size it still reads easily.
+const SMALLEST_FORMULA = 0.75
+
+/** The share of its size at which a display formula fits its column (above 1, it fits with room). KaTeX puts the number
+ * of an equation over the right edge, outside the formula's width: the formula is centred, so room is kept on both sides. */
+function fittingShare(formula: HTMLElement) {
+  const number = formula.classList.contains('katex-broken') ? null : formula.querySelector('.katex-html > .tag')
+  const parts = number ? [...formula.querySelectorAll('.katex-html > .base')].map((part) => part.getBoundingClientRect()) : []
+  if (!number || !parts.length) return formula.clientWidth / Math.max(1, formula.scrollWidth - 1)
+  // Its rows, when it has several, are not of one length.
+  const wide = Math.max(...parts.map((part) => part.right)) - Math.min(...parts.map((part) => part.left))
+  return formula.clientWidth / (wide + 2 * number.getBoundingClientRect().width + parseFloat(getComputedStyle(formula).fontSize))
+}
+
+/** A display formula wider than its column is set smaller, down to SMALLEST_FORMULA. One that would need less is broken
+ * after its relations and operators instead, as in a line of text; what still does not fit (a matrix, a long fraction)
+ * scrolls sideways, its right edge fading while more of it is hidden. */
 function useWideFormulas(box: RefObject<HTMLElement | null>, text: string | null) {
   useEffect(() => {
     const root = box.current
     if (!root || text === null || !text.includes('$$') || typeof ResizeObserver === 'undefined') return
+    // The column's width and the text's size each formula was last fitted to: only a change of one measures it again.
+    const fitted = new Map<HTMLElement, string>()
     // Every formula is measured first, then marked: marking one before measuring the next made the browser lay the
     // whole conversation out again for each formula.
-    const mark = () => {
-      const formulas = [...root.querySelectorAll<HTMLElement>('.katex-display')]
-      const sizes = formulas.map((formula) => {
-        const wide = formula.scrollWidth > formula.clientWidth + 1
-        return { wide, end: wide && formula.scrollLeft + formula.clientWidth >= formula.scrollWidth - 2 }
-      })
-      formulas.forEach((formula, index) => {
-        formula.classList.toggle('katex-wide', sizes[index].wide)
-        formula.classList.toggle('katex-end', sizes[index].end)
+    const fit = () => {
+      const font = getComputedStyle(root).fontSize
+      const changed = [...root.querySelectorAll<HTMLElement>('.katex-display')]
+        .map((formula) => ({ formula, place: formula.clientWidth + ' ' + font }))
+        .filter(({ formula, place }) => fitted.get(formula) !== place)
+      for (const { formula } of changed) { formula.style.fontSize = ''; formula.classList.remove('katex-broken', 'katex-beside', 'katex-wide') }
+      let tight = changed.map(({ formula }) => ({ formula, size: 1, share: fittingShare(formula) })).filter(({ share }) => share < 1)
+      // A formula in one box has nowhere to break.
+      const broken = tight.filter(({ formula, share }) => share < SMALLEST_FORMULA && formula.querySelectorAll('.katex-html > .base').length > 1)
+      for (const { formula } of broken) formula.classList.add('katex-broken')
+      for (const item of broken) item.share = fittingShare(item.formula)
+      // The width does not follow the size exactly (glyph widths are rounded, and in a matrix that adds up): measured
+      // again until it fits, or cannot be set smaller.
+      while (tight.length) {
+        for (const item of tight) item.size = Math.max(SMALLEST_FORMULA, item.size * Math.min(1, item.share) * 0.995)
+        for (const { formula, size } of tight) formula.style.fontSize = size + 'em'
+        for (const item of tight) item.share = fittingShare(item.formula)
+        tight = tight.filter(({ size, share }) => share < 1 && size > SMALLEST_FORMULA)
+      }
+      // The number of one that still does not fit follows it, which can be enough; otherwise it scrolls with it.
+      const over = changed.map(({ formula }) => fittingShare(formula) < 1)
+      changed.forEach(({ formula }, index) => formula.classList.toggle('katex-beside', over[index]))
+      const left = changed.map(({ formula }) => ({ hidden: formula.scrollWidth > formula.clientWidth + SHORT_OF_END, end: atEnd(formula) }))
+      changed.forEach(({ formula, place }, index) => {
+        fitted.set(formula, place)
+        formula.classList.toggle('katex-wide', left[index].hidden)
+        formula.classList.toggle('katex-end', left[index].end)
       })
     }
-    const scrolled = (event: Event) => { if ((event.target as HTMLElement).classList?.contains('katex-display')) mark() }
-    const observer = new ResizeObserver(mark)
+    const scrolled = (event: Event) => {
+      const formula = event.target as HTMLElement
+      if (formula.classList?.contains('katex-display')) formula.classList.toggle('katex-end', atEnd(formula))
+    }
+    // Measured before the fonts of the formulas arrived, a width is another font's.
+    const fonts = () => { fitted.clear(); fit() }
+    const observer = new ResizeObserver(fit)
     observer.observe(root)
     root.addEventListener('scroll', scrolled, true)
-    mark()
-    return () => { observer.disconnect(); root.removeEventListener('scroll', scrolled, true) }
+    document.fonts?.addEventListener('loadingdone', fonts)
+    fit()
+    return () => {
+      observer.disconnect()
+      root.removeEventListener('scroll', scrolled, true)
+      document.fonts?.removeEventListener('loadingdone', fonts)
+    }
   }, [box, text])
 }
 
@@ -284,10 +383,12 @@ type Props = {
   unlinked?: boolean
   /** A long text appears from its end (a conversation, read from its end) instead of from its start. */
   fromEnd?: boolean
+  /** Asked once, as the text comes: whether to put all of it on the page at once, however long. */
+  atOnce?: () => boolean
   /** Typeset and keep one section of the text (or the whole of a short one, 0) without drawing anything: Warmup. */
   only?: number
   /** The text may be a typo check's report: the ☐ column of its tables becomes tickboxes when `onSendTicked` is
-   * given (a conversation), and is left out otherwise (the check's own page). Any other text keeps its ☐. */
+   * given (a conversation, the check's page beside it), and is left out otherwise. Any other text keeps its ☐. */
   ticks?: boolean
   tickRows?: TickRows
   /** Sends the ticked corrections of a typo check's report; resolves to whether the message was sent. */
@@ -296,7 +397,7 @@ type Props = {
 
 const FIRST_CHARS = 1200
 
-export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, prepared, tasks, linkBase = '', unlinked, ticks, tickRows, onSendTicked }: Props) {
+export const Markdown = memo(function Markdown({ children, className, onCite, flagged, inline, mathProse, papers, quiet, live, only, fromEnd, atOnce, prepared, tasks, linkBase = '', unlinked, ticks, tickRows, onSendTicked }: Props) {
   const macros = useContext(MathMacros)
   const katex = useMemo(() => ({ ...KATEX, macros: { ...macros }, ...(quiet ? { errorColor: 'currentColor' } : {}) }), [macros, quiet])
   const components = useMemo<Components>(() => ({
@@ -402,18 +503,19 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
   const sections = useMemo(() => (inline || whole || source.length <= LONG_TEXT ? null : splitSections(source)), [inline, whole, source])
   // How many sections are on the page: at first those holding the first FIRST_CHARS characters the reader sees (the
   // end of the text in a conversation, its start elsewhere), then more at each frame.
+  const [all] = useState(() => !!atOnce?.())
   const first = useMemo(() => {
-    if (!sections) return 0
+    if (!sections || all) return sections?.length ?? 0
     let chars = 0, n = 0
     while (n < sections.length && chars < FIRST_CHARS) chars += sections[fromEnd ? sections.length - 1 - n++ : n++].text.length
     return n
-  }, [sections, fromEnd])
+  }, [sections, fromEnd, all])
   const count = useSectionCount(sections && only === undefined ? sections.length : 0, first, box, fromEnd)
   const tree = useMemo(() => {
     const make = (text: string) => ReactMarkdown({
       remarkPlugins: plugins, components, urlTransform: safeUrl(linkBase), children: text,
       rehypePlugins: [rehypeNumericColumns, ...(ticks ? [[rehypeTickTables, { bound: !!tickRows }] as [typeof rehypeTickTables, { bound: boolean }]] : []),
-        [rehypeUnknownMacros, katex], [rehypeKatex, katex]],
+        [rehypeUnknownMacros, katex], [rehypeKatex, katex], rehypeFormulaEnds],
     })
     if (whole) return only === undefined ? make(source) : null
     const key = (text: string, cont = false) => [inline ? 'i' : 'b', quiet ? 'q' : '', cont ? 'c' : '', ticks ? (tickRows ? 'tb' : 't') : '', linkBase, unlinked ? 'u' : '', macrosKey(macros), text].join('\u0000')
@@ -459,11 +561,17 @@ export function Inline({ children, limit, className, mathProse, unlinked }: { ch
   return <Markdown inline mathProse={mathProse} unlinked={unlinked} className={className}>{text}</Markdown>
 }
 
+/** One line of a card the Assistant fills in, with its formulas and its code set and nothing else: no link, no markup. */
+export function Literal({ children }: { children: string }) {
+  return <Markdown inline prepared unlinked>{literalLine(children)}</Markdown>
+}
+
 export function StreamingMarkdown({ text, className }: { text: string; className?: string }) {
-  const blocks = splitBlocks(text)
+  // Prepared together: equation numbers go on from one block to the next, as they will in the saved text.
+  const blocks = useMemo(() => normalizeMathBlocks(splitBlocks(text)), [text])
   return (
     <div className={'streaming' + (className ? ' ' + className : '')}>
-      {blocks.map((block, index) => <Markdown key={index} live>{block}</Markdown>)}
+      {blocks.map((block, index) => <Markdown key={index} live prepared>{block}</Markdown>)}
     </div>
   )
 }

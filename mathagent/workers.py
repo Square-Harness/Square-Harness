@@ -116,9 +116,9 @@ def _web_outcome(result):
     if result.get('web_sources_only'):
         return 'No verified web report.'
     if result['status'] == 'complete':
-        return 'Web research finished.'
+        return 'Web Search finished.'
     if result['status'] == 'partial':
-        return 'Web research finished with limitations.'
+        return 'Web Search finished with limitations.'
     issues = (result.get('web_diagnostics') or {}).get('issues', ())
     citation_issues = ('unknown_label', 'unverified_destination', 'passage_required', 'no_citation')
     if any(item['code'] in citation_issues for item in issues):
@@ -214,7 +214,7 @@ def sanity_verdict(session, child, answer):
 def with_sanity_verdict(answer, verdict, source):
     """Put the code-derived verdict first; a model 'Verdict' heading or 'the claim is true' cannot stand."""
     # The header is the code's; the model's text below is never edited (rewording it could change its meaning).
-    header = f'**Numerical sanity check: {verdict}.** {_VERDICT_NOTES[verdict]}'
+    header = f'**Numerical Check: {verdict}.** {_VERDICT_NOTES[verdict]}'
     if verdict in ('no counterexample detected', 'inconclusive', 'unclassified'):
         header += (' Numerical runs do not prove a claim: any statement below that the claim is true is the '
                    'model\'s own reasoning, which the check did not verify.')
@@ -778,13 +778,15 @@ def run_worker(host, parent, budget, action, child, save):
         # Failures are raised inside the worker's try below, so the card reports them.
         selected = parent.state.get('required_mode') == mode and not numerical_assignment
         if not selected and not numerical_assignment:
-            sandbox_error = f'@{mode} runs only when you select it yourself'
+            sandbox_error = WorkerInputError(f'@{mode} runs only when you select it yourself', details={'mode': mode})
         else:
             skill = 'python-lab' if mode == 'python_lab' else 'numerical-sanity-check'
             try:
                 agent.workspace.numerics = host.bind_sandbox(skill, routed=not selected)
             except SandboxUnavailable as exc:
-                sandbox_error = f'@{mode} needs the Python sandbox on this computer. {exc}'
+                sandbox_error = WorkerInputError(f'@{mode} needs the Python sandbox on this computer. {exc}',
+                                                 code='sandbox_unavailable',
+                                                 details={'mode': mode, **({'command': exc.command} if exc.command else {})})
     scoped = (None if explicit or child.get('excluded_sources') or mode == 'web_research' or numerical_assignment
               else briefs.load_view(root, parent.state.get('index_view')))
     deps = child.get('evidence_jobs', [])
@@ -975,8 +977,14 @@ def run_worker(host, parent, budget, action, child, save):
     agent.client = budget.fork(agent.client, allowance=allocation, usage=child['usage'],
                                max_seconds=None if seconds == UNLIMITED_SECONDS else seconds, slots=slots, input_allowance=worker_input)
     runner = None
+    # Its tool uses, counted from the first: an empty count says that it used none. Work begun before they were counted
+    # keeps none, since a count of its last part would read as the whole.
+    if 'agent_timeline' not in child:
+        with state_lock:
+            child.setdefault('tool_counts', {})
 
     def clear_progress():
+        host.stage(child['id'], None)
         with state_lock:
             child.pop('progress', None)
             parent.state.pop('progress', None)
@@ -987,6 +995,14 @@ def run_worker(host, parent, budget, action, child, save):
             save()
 
     def emit(kind, value):
+        document_step = None
+        if kind == 'document_step':
+            document_step, value = value
+            kind = 'notice'
+        if kind == 'stage':
+            # What the model is doing between its tool calls, while it does it: no activity, so not in the timeline.
+            host.stage(child['id'], value)
+            return
         if runner is not None and (not whole_review or kind not in ('thinking', 'text')):
             ident = runner.state['id'] if runner.state else None
             if ident and child.get('job_id') != ident:
@@ -1002,15 +1018,22 @@ def run_worker(host, parent, budget, action, child, save):
                     save()
         if kind in ('notice', 'tool', 'result'):
             # Activity is a display log. Source passages, tool arguments and raw results stay in their native record.
+            used = None
             if kind == 'tool':
                 # A nested reference check relays its tool calls as '↳ <tool> …' and its notices as
                 # '↳ check: …': name the inner tool, or the check itself.
                 value = str(value or '').strip()
-                value = 'check_reference' if value.startswith('↳ check:') else value.removeprefix('↳').strip()
+                notice = value.startswith('↳ check:')
+                value = 'check_reference' if notice else value.removeprefix('↳').strip()
                 # A Proof names the role before its tool ('solver: open_paper (E3)'): show the tool.
                 value = re.sub(r'^(?:solver|verifier): ', '', value)
                 name = value.split(maxsplit=1)[0] if value else ''
-                text = 'Using ' + (name if re.fullmatch('[A-Za-z0-9_]+', name) else 'a tool')
+                known = re.fullmatch('[A-Za-z0-9_]+', name)
+                text = 'Using ' + (name if known else 'a tool')
+                # Each use counts once: not the notices of a check whose own call was counted, nor the calls of a
+                # review's readings, which name the reading instead of the tool and are in the review's own record.
+                if known and not notice and not whole_review:
+                    used = name
             elif kind == 'result':
                 text = 'Tool result received'
             else:
@@ -1018,11 +1041,19 @@ def run_worker(host, parent, budget, action, child, save):
             item = {'kind': kind, 'text': text, 'time': time.time(), 'job': mode, 'id': child.get('job_id'),
                     'child_id': child['id'], 'card_index': child.get('card_index'), 'turn_id': child.get('turn_id'),
                     'batch_id': child.get('batch_id')}
+            if kind == 'tool' and known:
+                item['tool'] = name
+            if document_step:
+                item['document_step'] = document_step
             with state_lock:
                 timeline = child.setdefault('agent_timeline', [])
                 timeline.append(item)
                 del timeline[:-40]
+                if used and 'tool_counts' in child:
+                    child['tool_counts'][used] = child['tool_counts'].get(used, 0) + 1
                 save()
+            if kind != 'result':  # a tool or a notice comes between two outputs: the model neither thinks nor writes
+                host.stage(child['id'], None)
             host.activity(mode, child.get('job_id'), item)
 
     if kind == 'explore' and online:
@@ -1032,7 +1063,7 @@ def run_worker(host, parent, budget, action, child, save):
             max_seconds=seconds)
     try:
         if sandbox_error:
-            raise ValueError(sandbox_error)
+            raise sandbox_error
         missing_papers = []
         if kind == 'explore' and getattr(library, 'retrieve_papers', None):
             library.deadline = time.monotonic() + seconds
@@ -1154,7 +1185,7 @@ def run_worker(host, parent, budget, action, child, save):
                 outcome = runner.state['stop_reason']
             if runner._direct():
                 references.pop('answer', None)  # The worker result already carries the complete answer.
-                outcome = runner.state.get('stop_reason') or 'Literature check finished.'
+                outcome = runner.state.get('stop_reason') or 'Literature Check finished.'
             elif references.get('lookup') == 'standard':
                 outcome = ('Standard reference lookup finished; precise place unconfirmed.'
                            if references.get('references') else
@@ -1484,7 +1515,10 @@ def run_worker(host, parent, budget, action, child, save):
                 result['source_coverage'] = coverage
             elif legacy_packet:
                 result['source_excerpt'] = legacy_packet
-            outcome = ('Worker finished.' if complete else 'Numerical results saved.' if result['status'] == 'partial'
+            outcome = ('Worker finished.' if complete
+                       # Its interpretation is there (recorded_measurements); what it reported stands in the way of the rest.
+                       else 'The problem it reported is still open.' if child.get('calculation_blocked') and 'recorded_measurements' in result
+                       else 'Numerical results saved.' if result['status'] == 'partial'
                        else result['warnings'][-1])
             if experiment and (warning := reading.get('warning')):
                 result['warnings'].append(warning)
@@ -1514,6 +1548,8 @@ def run_worker(host, parent, budget, action, child, save):
                              if answered else {}), outcome=outcome,
                           error=(result.get('error') or {}).get('message') or (outcome if failed else None),
                           native_status=result['status'], error_code=(result.get('error') or {}).get('code'),
+                          **({'interpreted': 'recorded_measurements' in result}
+                             if mode == 'python_lab' and result['status'] == 'partial' else {}),
                           **web_report_fields(result),
                           **({'unchanged': True} if mode == 'revise' and result.get('unchanged') is True else {}),
                           job_id=result['job_id'] if kind not in ANSWER_MODES + ('document', 'revise', 'tikz', notes.MODE) else None,
@@ -1532,7 +1568,7 @@ def run_worker(host, parent, budget, action, child, save):
         error = worker_error(exc, mode)
         host.update_card(child, status='stopped' if error['retryable'] else 'failed',
                           outcome=str(exc), error=str(exc), error_code=error['code'],
-                          agent_error={k: error[k] for k in ('code', 'message', 'scope', 'retryable') if k in error})
+                          agent_error={k: error[k] for k in ('code', 'message', 'scope', 'retryable', 'details') if k in error})
         host.saved()
         # Only a native job that exists is named: Resume reloads the job a child points to.
         return {'status': 'failed', 'answer': ('The saved Write-Up could not be compiled. ' + str(exc)
@@ -1624,21 +1660,6 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
     output_cap = output_limit(agent, 'assistant_final', 16384)
     agent.predict = min(output_cap, agent.document_output_cap or output_cap)
     agent.max_rounds = getattr(host.args, 'max_rounds', None)
-    stage = ['']
-
-    def steps(kind, value):
-        # The card shows the latest step, and the file is the model's answer, not a tool call: say when it thinks
-        # the file out and when it writes it, so that the last file read is not shown for the whole writing.
-        if kind in ('tool', 'result'):
-            stage[0] = ''
-        elif kind == 'thinking' and not stage[0]:
-            stage[0] = 'planning'
-            emit('notice', 'Planning the figure' if figure else 'Planning the document')
-        elif kind == 'text' and stage[0] != 'writing':
-            stage[0] = 'writing'
-            emit('notice', 'Drawing the figure' if figure else 'Writing the document')
-        emit(kind, value)
-
     needs, declined = [], []
     schemas, execute = agent.workspace.schemas, agent.workspace.execute
     if not figure:
@@ -1648,15 +1669,15 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             else declined.append(arguments) or 'No file will be saved.' if name == 'leave_unwritten'
             else execute(name, arguments, **options))
     try:
-        answer = agent.run(goal, steps, fresh=True, recover_empty_tool_answer=True, replay_private=True)
+        answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True)
         truncated = agent.last_stats.get('done_reason') == 'length'
         previous = answer
         written = len(answer.encode('utf-8'))
         while truncated and answer.strip() and written < revisions.MAX_BYTES:
             if host.cancel.is_set():
                 raise KeyboardInterrupt
-            emit('notice', 'Continuing the figure' if figure else 'Continuing the document')
-            rest = _continue_document(agent, goal, answer, steps)
+            emit('document_step', ('write', 'Continuing the figure' if figure else 'Continuing the document'))
+            rest = _continue_document(agent, goal, answer, emit)
             if not rest or (agent.last_stats.get('done_reason') == 'length' and previous == rest):
                 break  # no progress beyond the previous length stop
             written += len(rest.encode('utf-8'))
@@ -1685,7 +1706,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             try:
                 documents.csv_shape(text)
             except ValueError as exc:
-                emit('notice', 'Correcting the CSV record structure')
+                emit('document_step', ('write', 'Correcting the CSV record structure'))
                 prompt = (f'The CSV did not pass its record check: {exc} Return the complete corrected CSV only. '
                           'Use the requested data, preserve quoted fields and do not add explanations or file notes. '
                           'The controller saves a fresh numbered file if the name is already taken.\n\n'
@@ -1701,7 +1722,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
             valid, error = checker(text)
             if valid is False and not truncated:
                 # A syntax error goes back to the worker once, as the record check of a CSV does (parsed, never run).
-                emit('notice', 'Correcting the syntax of the file')
+                emit('document_step', ('write', 'Correcting the syntax of the file'))
                 prompt = (f'The file did not pass its syntax check (it was never run): {error}. Return the '
                           'complete corrected file only, changing only what the error requires, with no explanation.'
                           '\n\nUSER REQUEST:\n' + child['context']['query'] + '\n\nASSIGNED CONTENT:\n'
@@ -2054,7 +2075,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             fixable = (initial or checker(working))[0] is True  # broken by these changes, not before them
             if fixable:
                 for _ in range(revisions.CHECK_ROUNDS):
-                    emit('notice', 'Fixing what the changes broke')
+                    emit('document_step', ('repair', 'Fixing what the changes broke'))
                     try:
                         repair = agent.run(revisions.fix_prompt(message), emit)
                     except (AgentError, ValueError, OSError) as exc:

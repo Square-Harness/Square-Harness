@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import type { Activity, Concurrency, LiveStep, TaskEntry, TaskSnapshot, TaskSummary, TranscriptItem } from './api.ts'
+import type { Activity, Concurrency, FinishedStep, LiveStep, TaskEntry, TaskSnapshot, TaskSummary, TranscriptItem } from './api.ts'
 
 export const taskRunning = (task: TaskSummary | null | undefined) =>
   !!task && ['starting', 'running', 'pausing'].includes(task.state)
@@ -32,7 +32,7 @@ export function commandActivity(live?: TaskEntry['live']) {
   if (phase?.type !== 'notice' || !phase.progress) return
   if (phase.command_phase === 'pending') return { variant: 'ready' as const, text: 'Review command' }
   if (phase.command_phase === 'reading') return { variant: 'ready' as const, text: 'Review folder access' }
-  if (phase.command_phase === 'changes') return { variant: 'ready' as const, text: 'Review changes' }
+  if (phase.command_phase === 'changes') return { variant: 'ready' as const, text: 'Review edits' }
   if (phase.command_phase === 'running') return { variant: 'running' as const, text: 'Running command' }
 }
 
@@ -80,28 +80,28 @@ export function reduceActivity(snapshot: TaskSnapshot, task: string, activity: A
 }
 
 export type ChatEvent = {
-  seq: number; task: string; chat: string; kind: 'start' | 'delta' | 'end' | 'discard' | 'tool' | 'result' | 'notice' | 'experiment' | 'progress' | 'code'
-  code_event?: unknown
-  thinking?: string; text?: string; item?: TranscriptItem; command_phase?: 'pending' | 'running' | 'reading' | 'changes' | null
+  seq: number; task: string; chat: string; kind: 'start' | 'delta' | 'end' | 'discard' | 'tool' | 'result' | 'notice' | 'experiment' | 'progress' | 'done'
+  thinking?: string; text?: string; item?: TranscriptItem; done?: FinishedStep
+  command_phase?: 'pending' | 'running' | 'changes' | null; reading?: Record<string, unknown>
 }
 
 export function reduceChat(snapshot: TaskSnapshot, event: ChatEvent): TaskSnapshot {
   return updateEntry(snapshot, event.task, event.seq, (entry) => {
     if (!entry.live || entry.live.chat !== event.chat) return entry
     // The current phase is replaced, cleared explicitly, or superseded by model output.
-    const steps: LiveStep[] = event.kind === 'start' || event.kind === 'progress' || event.kind === 'code'
+    const steps: LiveStep[] = event.kind === 'start' || event.kind === 'progress' || event.kind === 'done'
       ? entry.live.steps.filter((step) => !('progress' in step && step.progress)) : [...entry.live.steps]
     if (event.kind === 'start') steps.push({ type: 'call', thinking: '', text: '' })
-    else if (event.kind === 'code') steps.push({ type: 'code', code_event: event.code_event })
     else if (event.kind === 'progress' && event.text) steps.push({ type: 'notice', text: event.text, progress: true,
-      ...(event.command_phase && { command_phase: event.command_phase }) })
-    else if (event.kind === 'delta' || event.kind === 'discard') {
+      ...(event.command_phase && { command_phase: event.command_phase }), ...(event.reading && { reading: event.reading }) })
+    else if (event.kind === 'delta' || event.kind === 'discard' || event.kind === 'done') {
       // Output belongs to the current model call, even when a notice (a provider wait) was shown after it started.
       let index = steps.length - 1
       while (index >= 0 && steps[index].type !== 'call') index -= 1
       const call = steps[index]
       if (call?.type === 'call') {
         if (event.kind === 'discard') steps.splice(index, 1)
+        else if (event.done) steps[index] = { ...call, done: [...(call.done || []), event.done] }
         else steps[index] = { ...call, thinking: call.thinking + (event.thinking || ''), text: call.text + (event.text || '') }
       }
     } else if (event.kind === 'tool' || event.kind === 'result' || event.kind === 'notice') steps.push({ type: event.kind, text: event.text || '' })

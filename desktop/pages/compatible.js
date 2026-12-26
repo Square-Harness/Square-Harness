@@ -46,7 +46,7 @@ function displayProfile(p, storage) {
   $('profile-name').textContent = p.label;
   $('profile-destination').textContent = p.base_url;
   $('profile-description').textContent = trial ? 'Choose a model to test.' :
-    [p.model, p.no_key ? 'No key · Ask only · Until quit' : describeAccount({storage})].join(' · ');
+    [p.model, p.no_key ? 'No key · Commands: ask first · Until quit' : describeAccount({storage})].join(' · ');
   $('change-model').hidden = $('forget-profile').hidden = !!trial;
   $('cancel-test').hidden = !trial;
   $('consent').textContent = 'Opening with this connection lets ' + p.base_url

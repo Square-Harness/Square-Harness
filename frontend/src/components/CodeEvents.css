@@ -1,57 +1,51 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
 
+/* What the Assistant shows of its own work on a desktop: its steps, a plan it proposes, the findings of a review. */
 .code-card {
-  margin: .75rem 0;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--sheet);
-  overflow-wrap: anywhere;
-  color: var(--text);
-  font: var(--ui);
-  box-shadow: var(--shadow-sm);
+  margin: 10px 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--sheet); box-shadow: var(--shadow-sm);
+  font: var(--ui); color: var(--text); overflow-wrap: anywhere; container-type: inline-size;
 }
-.code-card > header, .code-card summary {
-  display: flex;
-  align-items: baseline;
-  padding: .8rem 1rem;
-  gap: .6rem;
-}
-.code-card summary { cursor: pointer; list-style: none }
-.code-card summary::-webkit-details-marker { display: none }
+.code-card > header, .code-card summary { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 14px; }
+.code-card summary { cursor: pointer; list-style: none; }
+.code-card summary::-webkit-details-marker { display: none; }
 .code-card summary::after {
-  content: '';
-  border: solid var(--text-3);
-  border-width: 0 1.5px 1.5px 0;
-  width: .38rem;
-  height: .38rem;
-  flex: none;
-  align-self: center;
-  transform: rotate(-45deg);
+  content: '›'; flex: none; width: 14px; font-size: 18px; line-height: 1; color: var(--text-3); text-align: center; transition: transform 0.15s ease;
 }
-.code-card[open] > summary::after, .code-finding[open] > summary::after { transform: rotate(45deg) }
-.code-card summary:hover strong { color: var(--ink) }
-.code-card strong { flex: 1 }
-.code-read { font: var(--ui); overflow-wrap: anywhere }
-.code-card :is(strong, p, li, footer) code { background: var(--code-bg); padding: 0 .18em; border-radius: 3px; font-family: var(--font-mono) }
-.code-card > :is(header, summary) span { color: var(--text-2); font-size: .9em; flex: none }
-.code-card ol, .code-card ul { margin: 0; padding: 0 1.1rem .75rem 2.4rem }
-.code-card li { padding: .2rem 0 .2rem .25rem }
-.code-card li::marker { color: var(--ink); font-weight: bold }
-.code-card footer, .code-finding { border-top: 1px solid var(--line) }
-.code-card footer { padding: .8rem 1rem }
-.code-reuse { display: flex; justify-content: flex-end; font-size: .92em; color: var(--text-2) }
-.code-card footer div + .code-reuse { margin-top: .6rem }
-.code-card b { margin-right: .25rem }
-.code-progress progress { display: block; width: calc(100% - 2rem); margin: 0 1rem .5rem; accent-color: var(--ink); height: 5px }
-.code-progress ul { padding-left: .85rem }
-.code-progress li { display: flex; gap: .55rem; color: var(--text-2) }
-.code-progress li span { width: 1rem; text-align: center; flex: none }
-.code-progress .in_progress { color: var(--ink); font-weight: bold }
-.code-progress .completed span { color: var(--green-text) }
-.code-finding[open] { padding-bottom: .85rem }
-.code-finding > :is(p, code, span) { display: block; margin: .35rem 1rem 0 }
-.code-finding > code { font: .9em var(--font-mono); color: var(--text-2) }
-.code-rank { font-size: .88em; font-weight: bold; text-transform: capitalize; padding: 0 .5rem; border-radius: 5px; background: var(--paper-2) }
-.code-rank.high { color: var(--red); background: var(--red-soft) }
-.code-rank.medium { color: var(--ochre); background: var(--ochre-soft) }
+.code-card[open] > summary::after, .code-finding[open] > summary::after { transform: rotate(90deg); }
+.code-card summary:hover strong { color: var(--ink); }
+.code-card strong { flex: 1; min-width: 0; font-weight: 600; }
+.code-card b { margin-right: 4px; font-weight: 600; }
+.code-card .prose-inline { font: inherit; }
+.code-card .prose-inline code { padding: 0.06em 0.32em; font-size: 0.9em; background: var(--code-bg); border-radius: 4px; }
+.code-note { flex: none; font: var(--small); color: var(--text-2); font-variant-numeric: tabular-nums; }
+/* A step left open that is too long for the line of the title goes under it. */
+.code-steps { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
+.code-steps > strong { flex: 1 0 auto; }
+.code-squares { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 45%; }
+.code-left { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.code-card[open] .code-left { display: none; }
+.code-lists { display: flex; flex-direction: column; gap: 12px; padding: 2px 14px 14px; }
+.code-plan { margin: 0; padding: 0 14px 6px; list-style: none; }
+.code-plan > li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); }
+/* A number to answer by. A finding's is in the red pen, by how serious it is. */
+.code-tile {
+  flex: none; display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 3px; border: 1.5px solid var(--line-strong);
+  border-radius: 4px; background: var(--paper); color: var(--text-2); font: var(--small); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.code-high { border-color: var(--red); background: var(--red-soft); color: var(--red); }
+.code-medium { border-color: var(--ochre); background: var(--ochre-soft); color: var(--ochre); }
+.code-card footer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; padding: 8px 14px 10px; border-top: 1px solid var(--line); }
+.code-card footer p { flex: 1 1 260px; margin: 0; color: var(--text-2); }
+.code-card footer .copy-btn { margin-inline-start: auto; }
+.code-finding { border-top: 1px solid var(--line); }
+.code-finding[open] { padding-bottom: 12px; }
+.code-finding > summary { gap: 12px; }
+.code-finding > :is(p, code, span) { display: block; margin: 5px 14px 0 48px; }
+.code-finding > p { color: var(--text-2); }
+.code-finding > code { font: 13px/18px var(--font-mono); color: var(--text-3); }
+@container (max-width: 440px) {
+  .code-squares { display: none; }
+  .code-finding > :is(p, code, span) { margin-left: 14px; }
+}
+@media (prefers-reduced-motion: reduce) { .code-card summary::after { transition: none; } }

@@ -661,7 +661,7 @@ Respect later instructions when the original result arrives.
 
     def review_failure(self):
         self.client.changes.review_failed(self)
-        return ('No review was completed. Open the applied change, choose Retry review and confirm '
+        return ('No second reading was completed. Open the edit, choose Ask again for a second reading and confirm '
                 'the new preview before sending another question.')
 
     def review_messages(self):
@@ -786,9 +786,11 @@ Respect later instructions when the original result arrives.
         return tools + [
             github_read.schema(),
             schema('run_shell', 'Propose a noninteractive command or /bin/sh script. The desktop app decides '
-                   'whether to run automatically or request approval. Give a short reason. '
+                   'whether to run automatically or request approval. '
                    'Keep secrets out of commands and output. Respect denial.',
-                   {'command': {'type': 'string'}, 'reason': {'type': 'string'},
+                   {'command': {'type': 'string'},
+                    'reason': {'type': 'string', 'description': 'What the command is for, in a short line of plain '
+                               'text. The user reads it as its title.'},
                     **({'check': {'type': 'boolean', 'description': 'True for tests, builds and verification. '
                                   'False for other commands.'}} if self.inspection or self.reader else {}),
                     'workdir': {'type': 'string', 'description': 'Existing directory. Defaults to the linked folder, '
@@ -825,8 +827,8 @@ Respect later instructions when the original result arrives.
             raise ValueError('Provide a command, optional reason, working directory and background flag.')
         # Both the turn's original file permissions and the current settings must allow the full folder.
         if not (self.fresh or self.continuing_eligible):
-            review_reason = ('Square has no automatic permission for this message, for example because it was '
-                             'resumed. Approve the command here, or send your message again.')
+            review_reason = ('Square has no automatic permission for this reply, for example because it was '
+                             'resumed, so you decide on each command and edit.')
         elif self._limited_commands(workspace):
             review_reason = 'File access is limited for this message or workspace.'
         evidence = {}

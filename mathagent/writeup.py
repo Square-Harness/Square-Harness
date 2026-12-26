@@ -55,8 +55,9 @@ from . import tikz
 from .texcheck import (CODE_BLOCK as _CODE_BLOCK, LISTING_INLINE as _LISTING_INLINE, POSITIONAL as _POSITIONAL,
                        mask_tex as _mask_tex)
 from .research import PINNED_SOURCE_BYTES, ResearchBudget, ResearchRunner, _job_directory, _read_state, remaining_limit
-from .style import (_group, annotated, definition_body, departure_line, environment_definitions, grouped,
+from .style import (KNOWN_PACKAGES, _group, annotated, definition_body, departure_line, environment_definitions, grouped,
                     list_profiles, macro_definitions, needed_macros, settable, style_digest, uses)
+from .router import SECOND_READER_LINE
 from .worker_errors import WorkerInputError
 from .tools import implicit_images_allowed, numbered_names, publish_new, unlink_if_unchanged
 from .model_limits import output_limit, input_limit, is_ds4, substantive_output
@@ -1260,6 +1261,53 @@ def _conversion_document(document):
         return document
     fallback = _unicode_fallback(c for c in document if not c.isascii())
     return document.replace(r'\begin{document}', fallback + r'\begin{document}', 1)
+
+
+# Signs that close a proof, and a prime, which end or stand in many texts and which pdfLaTeX's fonts lack.
+_EXPORT_SIGNS = {'\u220e': r'\blacksquare', '\u25a0': r'\blacksquare', '\u25aa': r'\blacksquare', '\u25a1': r'\square',
+                 '\u25ab': r'\square', '\u25fb': r'\square', '\u2610': r'\square', '\u2032': r'{}^{\prime}',
+                 # LaTeX has these for text only, and leaves them out of a formula.
+                 '\u00b2': '{}^{2}', '\u00b3': '{}^{3}', '\u00b9': '{}^{1}', '\u00b0': r'{}^{\circ}', '\u00b7': r'\cdot',
+                 '\u00ac': r'\neg', '\u00b1': r'\pm', '\u00d7': r'\times', '\u00f7': r'\div', '\u00b5': r'\mu',
+                 '\u2225': r'\parallel', '\u2016': r'\Vert', '\u2297': r'\otimes', '\u2295': r'\oplus', '\u2261': r'\equiv',
+                 '\u226b': r'\gg', '\u226a': r'\ll', '\u2081': '{}_{1}', '\u2082': '{}_{2}', '\u2080': '{}_{0}',
+                 '\u2115': r'\mathbb{N}', '\u2124': r'\mathbb{Z}', '\u211a': r'\mathbb{Q}', '\u211d': r'\mathbb{R}', '\u2102': r'\mathbb{C}'}
+# Commands the app's formulas have and LaTeX lacks (KaTeX defines them), and what they need.
+_KATEX_COMMANDS = {
+    'lt': '{<}', 'gt': '{>}', 'argmin': r'{\operatorname*{arg\,min}}', 'argmax': r'{\operatorname*{arg\,max}}',
+    'plim': r'{\operatorname*{plim}}', 'degree': r'{{}^{\circ}}', 'bra': r'[1]{\langle #1|}', 'ket': r'[1]{|#1\rangle}',
+    'braket': r'[1]{\langle #1\rangle}', 'bold': r'[1]{\mathbf{#1}}', 'empty': r'{\emptyset}', 'infin': r'{\infty}',
+    'isin': r'{\in}', 'reals': r'{\mathbb{R}}', 'natnums': r'{\mathbb{N}}', 'cnums': r'{\mathbb{C}}'}
+_KATEX_PACKAGES = {r'\cancel': 'cancel', r'\bcancel': 'cancel', r'\xcancel': 'cancel', r'\begin{dcases': 'mathtools',
+                   r'\begin{rcases': 'mathtools', r'\begin{drcases': 'mathtools', r'\begin{CD}': 'amscd'}
+
+
+def export_latex(markdown, macros=None):
+    """A text of the app (a proof, a review) as a LaTeX document with the same words. `macros`: the user's notation
+    (name -> definition), of which the document defines what the text uses. A command that nothing defines (the title of
+    a cited paper keeps its author's) has its standard meaning, or prints as its name, as the app shows it."""
+    from .markdown_tex import convert_markdown
+    _, document, commands = convert_markdown(markdown, export=True)
+    used = needed_macros([{'name': name, 'definition': text} for name, text in (macros or {}).items()], markdown)
+    # The app shows a macro in place of a command of that name, whichever of the three commands defines it.
+    lines = [(f'\\let\\{name}\\relax' if definition.startswith(r'\DeclareMathOperator') else '') + definition
+             for name, definition in ((m['name'], renewing(re.sub(r'^\\(?:newcommand|providecommand)\b', r'\\renewcommand',
+                                                                 grouped(m['definition'].strip())))) for m in used)]
+    given = {**{name: standard_definition(name, body).replace(r'\newcommand', r'\providecommand', 1)
+                for name, body, _ in STANDARD_NOTATION},
+             **{name: f'\\providecommand{{\\{name}}}{body}' for name, body in _KATEX_COMMANDS.items()}}
+    known = {*KNOWN_PACKAGES, *(m['name'] for m in used), *macro_definitions(document), 'cancel', 'bcancel', 'xcancel'}
+    lines += [given.get(name, f'\\providecommand{{\\{name}}}{{{{\\mbox{{\\ttfamily\\textbackslash {name}}}}}}}')
+              for name in commands if name not in known]
+    packages = [KNOWN_PACKAGES[name] for name in KNOWN_PACKAGES if uses(document, name) or any(uses(line, name) for line in lines)]
+    packages += [package for sign, package in _KATEX_PACKAGES.items() if sign in document]
+    lines = [f'\\usepackage{{{package}}}' for package in dict.fromkeys(packages)
+             if package not in document.partition(r'\begin{document}')[0]] + lines
+    lines += [f'\\DeclareUnicodeCharacter{{{ord(sign):04X}}}{{\\ensuremath{{{command}}}}}'
+              for sign, command in _EXPORT_SIGNS.items() if sign in document]
+    if lines:
+        document = document.replace(r'\begin{document}', '\n'.join(lines) + '\n' + r'\begin{document}', 1)
+    return _conversion_document(document)
 
 
 def prepare_listing_document(document, assets):
@@ -10963,7 +11011,9 @@ class WriteupRunner(ResearchRunner):
     def _proof_caveat(self):
         """One line when the material holds a proof from the Proof skill: a model reviewed it, nothing certified it."""
         conversation = '\n'.join(src['content'] for src in self._notes_in() if src['path'] == 'conversation.md')
-        if re.search(r'(?m)^## Proof result\b', conversation) or 'not a formal certification' in conversation:
+        # Saved conversations keep the earlier sentence.
+        if (re.search(r'(?m)^## Proof result\b', conversation) or SECOND_READER_LINE in conversation
+                or 'not a formal certification' in conversation):
             return ('The proof it writes out comes from a Proof job that a model reviewed; nothing certified it, so '
                     'check the argument before relying on it.')
         return ''
@@ -11042,7 +11092,7 @@ class WriteupRunner(ResearchRunner):
                     f'failed to compile ({len(compile_state.get("errors", []))} errors)' if compile_state else 'not compiled yet')
         if compile_state.get('ok') and self._compiled_references().get('unresolved'):
             compiled = 'PDF compiled with unresolved references'
-        out = ['# Summary' if s.get('variant') == 'summary' else '# Write-up', '',
+        out = ['# Summary' if s.get('variant') == 'summary' else '# Write-Up', '',
                '**Model draft: check the mathematics and the compiled document before using it.**', '',
                f'Status: `{s["status"]}`. Phase: `{s["phase"]}`. Job ID: `{s["id"]}`.', '',
                s.get('stop_reason', 'The write-up is in progress.'), '', '## Output', '',

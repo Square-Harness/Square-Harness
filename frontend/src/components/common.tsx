@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { api, type Budget, type WorkProgress, type WorkspaceFile } from '../api'
 import { meterDisplay } from '../usage'
@@ -90,9 +90,21 @@ export function WorkProgressNote({ progress, status, running = false, pipeline, 
   </div>}{running && taskId && <ModelWaitNote taskId={taskId} />}</>
 }
 
-export function Collapse({ summary, children, open, className }: { summary: ReactNode; children: ReactNode; open?: boolean; className?: string }) {
+/** The parts of the replies that the reader opened or closed, by name. The saved text of a reply takes the place of the
+ * one being written, with its parts as they were left. */
+const left = new Map<string, boolean>()
+/** A part that joins several has all their names: it is open when one of them was. */
+export type PartName = string | string[] | undefined
+export const wasOpen = (name: PartName) => {
+  const were = [name || []].flat().flatMap((one) => left.get(one) ?? [])
+  return were.length ? were.includes(true) : undefined
+}
+export const leaveOpen = (name: PartName, open: boolean) => { for (const one of [name || []].flat()) left.set(one, open) }
+
+/** `name`: opens again as it was left (`wasOpen`). */
+export function Collapse({ summary, children, open, className, name }: { summary: ReactNode; children: ReactNode; open?: boolean; className?: string; name?: PartName }) {
   return (
-    <details className={'collapse' + (className ? ' ' + className : '')} open={open}>
+    <details className={'collapse' + (className ? ' ' + className : '')} open={wasOpen(name) ?? open} onToggle={(event) => leaveOpen(name, event.currentTarget.open)}>
       <summary>{summary}</summary>
       <div className="collapse-body">{children}</div>
     </details>
@@ -321,6 +333,13 @@ export function CopyButton({ text, label, title, className = '' }: { text: strin
       <span className="agent-sr-only" role="status">{state === 'copied' ? 'Copied to the clipboard' : ''}</span>
     </button>
   )
+}
+
+/** A text the page already has, saved as a Markdown file. */
+export function DownloadText({ text, name, title }: { text: string; name: string; title: string }) {
+  const url = useMemo(() => URL.createObjectURL(new Blob([text], { type: 'text/markdown' })), [text])
+  useEffect(() => () => URL.revokeObjectURL(url), [url])
+  return <a className="btn" href={url} download={name} title={title}>Download .md</a>
 }
 
 export function Loading({ children = 'Loading…' }: { children?: ReactNode }) {

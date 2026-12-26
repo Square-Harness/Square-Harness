@@ -31,7 +31,8 @@ from .call_policy import (CallContextError, REPETITION_RECOVERY, allocate_call, 
                           prefer_different_upstream, wire_output_cap)
 from .deepinfra import DeepInfraGenerationError, generation_attempts, rejected_before_inference
 from .router import (CODE_SCOPE, DELIVERABLE_SCOPE, EFFORTS, EXAMINED, LEGACY_EFFORTS, JOB_MODES, PUBLIC_WEB_SCOPE, TASK_SCHEMA, WRITING_SCOPE,
-                     OPPOSITE, REVIEWERS, WORKER_SUCCESS, effort_for, previous_web_context, previous_web_objective)
+                     OPPOSITE, REVIEWERS, SECOND_READER_LINE, WORKER_NAMES, WORKER_SUCCESS, effort_for,
+                     previous_web_context, previous_web_objective)
 from .ledger import LedgerError
 from .prompts import PROJECT_SCOPE, with_notebook_evidence
 from .conversation_view import asked as calls_asked, position, readable, resolve, without_notes
@@ -266,9 +267,10 @@ evade it. Use an available independent capability or explain the blocker.
 """
 
 # Keys the conversation loop puts on messages (2.6, 3.5 of the stage-2 specification); never sent to a model.
+# `worker`: the child whose result this message shows as written, beside the turn's reply (_show_reviews).
 # `questions`: the card of the reply that called ask_user (questions.py), validated when the call ran. `reply_stopped`:
 # a request whose reply the user stopped (store._record_stopped_request); its note is in its content.
-LOOP_KEYS = ('chain', 'foreign', 'work_update', 'worker_observation', 'code_event', 'for_call', 'questions', 'reply_stopped', 'unstarted_request',
+LOOP_KEYS = ('chain', 'foreign', 'work_update', 'worker', 'worker_observation', 'code_event', 'for_call', 'questions', 'reply_stopped', 'unstarted_request',
              'unstarted_outputs', 'unstarted_tasks', 'unstarted_roles', 'unstarted_policy', 'unstarted_web_restriction')
 
 # A step of the interface's conversation loop: delegated work runs in the background (stage 2). The text is assembled
@@ -4576,7 +4578,7 @@ class Orchestrator:
         from .proof_routing import FILE_CHECK, FILE_CHECK_SCHEMA, _permission, conditional, verdict_edges
         edit = args['mode'] == 'revise'
         name = args.get('target') if edit else args.get('output_name') or {
-            'writeup': 'a new Write-up', 'summarize': 'a new summary', 'tikz': 'a new TikZ figure'}.get(args['mode'], 'a new document')
+            'writeup': 'a new Write-Up', 'summarize': 'a new summary', 'tikz': 'a new TikZ Figure'}.get(args['mode'], 'a new document')
         approve = getattr(getattr(self.agent, 'workspace', None), 'approve', None)
         if name in self.state.get('declined_changes', ()) or not callable(approve):
             raise ValueError(f'The request does not include a change to {name}. Ask the user before making it.')
@@ -5345,7 +5347,7 @@ class Orchestrator:
                 and not pending.get('result')
                 and (any(m.get('role') == 'user' for m in wake.get('foreign') or () if isinstance(m, dict))
                      or self._message_pending())):
-            return {'status': 'blocked', 'error': 'Not started. Reassess after the new user message.'}
+            return {'status': 'blocked', 'reason': 'new_message', 'error': 'Not started. Reassess after the new user message.'}
         if pending['call']['id'] not in self._retired_calls:
             return None
         child = next((child for child in self.state['children'] if child['id'] == pending.get('child_id')), None)
@@ -6139,8 +6141,7 @@ class Orchestrator:
         self.state['messages'].append(message)
         self._result_rules(pending, result, handed_back)
         self._save()
-        if 'code_event' in message:
-            self.emit('code', message['code_event'])
+        self.emit('done', (pending['call'], message))
         self.emit('result', message['content'])
 
     def _result_rules(self, pending, result, handed_back):
@@ -6329,10 +6330,10 @@ class Orchestrator:
         start = self.state.get('history_prefix_count', 0)
         shown = [answer] + [message.get('content', '') for message in self.state['messages'][start:]
                             if message.get('role') == 'assistant']
-        for _, review in [*self._reviews(), *self._owned_proofs(), *self._typo_reports()]:
+        for child, review in [*self._reviews(), *self._owned_proofs(), *self._typo_reports()]:
             if any(review in text for text in shown):
                 continue
-            self.state['messages'].append({'role': 'assistant', 'content': review})
+            self.state['messages'].append({'role': 'assistant', 'content': review, 'worker': child['id']})
             self.agent.last_stats = {}
             self.emit('start', '')
             self.emit('text', review)
@@ -6529,9 +6530,9 @@ class Orchestrator:
                 or value.get('review_status') != 'no_issue_found' or not isinstance(answer, str) or not answer.strip()):
             return None
         label = PROOF_OUTCOMES.get(value.get('outcome')) if value.get('reviewed_claim') else None
-        line = (f'**{label}.** A model verifier found no issue in the text below; this is not a formal certification.'
-                if label else '**Model-reviewed response.** A model verifier found no issue in the text below; read it '
-                'to tell whether it proves or refutes the statement. This is not a formal certification.')
+        line = (f'**{label}.** {SECOND_READER_LINE}. This is not a formal proof.'
+                if label else f'**Model-reviewed response.** {SECOND_READER_LINE}; read it '
+                'to tell whether it proves or refutes the statement. This is not a formal proof.')
         return line + '\n\n' + answer
 
     def _owned_proofs(self):
@@ -6670,7 +6671,7 @@ class Orchestrator:
                     continue
                 if update.get('kind') == 'blocker':
                     if child.get('status') == 'running' and child.get('run') == rid:
-                        self._scheduled_receipt(rid, {'run': rid, 'status': 'blocked',
+                        self._scheduled_receipt(rid, {'run': rid, 'status': 'blocked', 'skill': (child.get('action') or {}).get('mode'),
                             'run_state': update['state'], 'observation': update['report'],
                             'note': 'Worker observation. Decide what can proceed now. '
                             'This report is not a completed result or permission to act.'})
@@ -6790,7 +6791,7 @@ class Orchestrator:
                 # Keep this decision open across commits, independently of other starts.
                 entry['needs_decision'] = True
                 if not exact_only:
-                    self._warning(f"Scheduled work {entry['run']} needs a decision. Use Run now or Cancel on its card.")
+                    self._warning(f"The scheduled {WORKER_NAMES.get(entry['skill'], 'work')} waits for your decision: use Run now or Cancel on its card.")
                 continue
             try:
                 if self._start_planned_child(entry['run']).get('status') == 'deferred':
@@ -6804,7 +6805,8 @@ class Orchestrator:
 
     def _reject_due(self, rid, reason):
         """Close a permanent refusal before removing the step's only reminder to start the run."""
-        if not any(e.get('run') == rid for e in self.state.get('due') or []):
+        entry = next((e for e in self.state.get('due') or [] if e.get('run') == rid), None)
+        if entry is None:
             return
         close = (getattr(self, 'run_tools', None) or {}).get('unstartable')
         if callable(close):
@@ -6819,7 +6821,7 @@ class Orchestrator:
             if not self.state.get('pending_calls'):
                 self._scheduled_receipt(rid, {'run': rid, 'status': 'not_started', 'reason': str(reason)})
             self._save()
-        self._warning(f'Scheduled work {rid} could not start: {reason}')
+        self._warning(f"The scheduled {WORKER_NAMES.get(entry['skill'], 'work')} could not start: {reason}")
 
     def _attach_inputs(self, task, runs, required=(), *, saved_proof=False, prior=False):
         """Use saved outputs for both earlier turns and predecessors of this plan."""

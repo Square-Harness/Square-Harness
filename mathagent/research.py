@@ -435,6 +435,7 @@ class ResearchRunner:
                     continue
             sources.append({'id': f'{prefix}{len(sources) + 1}', 'path': str(rel), 'content': content,
                             'sha256': hashlib.sha256(content.encode()).hexdigest(),
+                            'file': True,  # a file of the folder, which a place of the report can open
                             **({'pages': pages} if pages else {})})
         return sources
 

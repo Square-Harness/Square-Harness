@@ -2,19 +2,20 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Questions the Assistant put under its reply with ask_user (mathagent/questions.py). The open card shows one
-// question at a time, whatever their number, with its place in the list; the user picks options and writes in the
-// field every question has. Next leads to the following question and Send is on the last one only, so a card is
+// question at a time, whatever their number, with a numbered square for each (filled once answered); the user picks
+// options by their lettered squares, or their letters on the keyboard, and writes in the field every question has.
+// Next leads to the following question and Send is on the last one only, so a card is
 // never sent from its first question with the others unseen; questions may be left unanswered. What they gave goes
 // to the server as data (option indices and their own text). The answers being given are kept per card in the tab
 // (drafts.ts), so a reload does not lose them, and the card opens on the first question still to answer. A card
 // that is closed (answered, or passed by a typed message) is a list to unfold.
 // When the reply to the answers stops or fails before saving any work, the card reopens with what the user gave.
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type KeyboardEvent } from 'react'
 import type { AskedQuestion, CardAnswers, QuestionAnswer } from '../api'
 import { loadDraftAnswers, saveDraftAnswers } from '../drafts'
 import { literalUnderscores } from '../mathtext'
 import { Collapse, ErrorNote } from './common'
-import { CheckIcon } from './Icons'
+import { PencilIcon } from './Icons'
 import { Inline, Markdown } from './Markdown'
 
 const given = (answer: QuestionAnswer) => answer.choices.length > 0 || !!answer.text.trim()
@@ -32,13 +33,16 @@ function restored(draft: string, questions: AskedQuestion[], returned?: Question
 }
 
 /** A description can be what distinguishes two options with the same label. Keep it after the card closes. */
-function Option({ option, chosen }: { option: AskedQuestion['options'][number]; chosen?: boolean }) {
+function Option({ option, chosen, unlinked }: { option: AskedQuestion['options'][number]; chosen?: boolean; unlinked?: boolean }) {
   return <span className="question-option-body">
-    <span className="question-option-label"><Inline>{option.label}</Inline>
+    <span className="question-option-label"><Inline unlinked={unlinked}>{option.label}</Inline>
       {!chosen && option.recommended && <span className="question-recommended">Recommended</span>}</span>
-    {option.description && <span className="question-option-description"><Inline>{option.description}</Inline></span>}
+    {option.description && <span className="question-option-description"><Inline unlinked={unlinked}>{option.description}</Inline></span>}
   </span>
 }
+
+/** An option's letter on its square, and the key that picks it. */
+const letter = (index: number) => String.fromCharCode(97 + index)
 
 /** The open card. `onSend` resolves to an error to show, or to null once the answers are saved. */
 export function QuestionCard({ draft, reply, questions, returned, onSend }: {
@@ -50,6 +54,9 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
     const open = answers.findIndex((item) => !given(item))
     return open < 0 ? questions.length - 1 : open
   })
+  // The furthest question shown. A numbered square goes back to any question up to it, never past it, so that the
+  // last question, and Send with it, is reached only through the ones before.
+  const [reached, setReached] = useState(() => answers.reduce((far, item, index) => given(item) ? Math.max(far, index) : far, at))
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const label = useId()
@@ -67,6 +74,13 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
       : single ? [option] : [...answer.choices, option].sort((a, b) => a - b) })
   }
   const response = { reply, items: answers.map((item) => ({ choices: item.choices, text: item.text.trim() })) }
+  const next = () => { setAt(at + 1); setReached((far) => Math.max(far, at + 1)) }
+  // An option's letter picks it while the card has the focus outside its text field.
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (sending || event.ctrlKey || event.metaKey || event.altKey || (event.target as HTMLElement).closest('textarea, input')) return
+    const option = event.key.length === 1 ? event.key.toLowerCase().charCodeAt(0) - 97 : -1
+    if (option >= 0 && option < question.options.length) { event.preventDefault(); pick(option) }
+  }
   const send = () => {
     setSending(true)
     setError('')
@@ -76,36 +90,50 @@ export function QuestionCard({ draft, reply, questions, returned, onSend }: {
       else { setError(failure); setSending(false) }
     })
   }
+  const own = question.options.length ? 'Your own answer, or a note on your choice' : 'Your answer'
+  const field = <textarea className="text-input question-field" rows={question.options.length ? 1 : 3} value={answer.text} disabled={sending}
+    aria-label={own} placeholder={own} onChange={(event) => change({ ...answer, text: event.target.value })} />
   return (
-    <div className="question-card" role="group" aria-label="Questions">
-      {questions.length > 1 && <div className="question-place">Question {at + 1} of {questions.length}</div>}
+    <div className="question-card" role="group" aria-label="Questions" onKeyDown={keys}>
+      {questions.length > 1 && <div className="question-head">
+        <span className="question-squares" role="group" aria-label="Go to a question">
+          {questions.map((_, index) => <button key={index} type="button" disabled={sending || index > reached}
+            className={'question-key question-square' + (given(answers[index]) ? ' question-key-on' : '')}
+            aria-current={index === at ? 'step' : undefined}
+            aria-label={`Question ${index + 1}${given(answers[index]) ? ', answered' : ''}`} onClick={() => setAt(index)}>{index + 1}</button>)}
+        </span>
+        <span className="question-count">{done} of {questions.length} answered</span>
+      </div>}
       <div className="question" role="group" aria-labelledby={label}>
         <div className="question-text" id={label}><Markdown>{question.question}</Markdown></div>
-        {question.options.length > 0 && <div className="question-options" role={single ? 'radiogroup' : 'group'} aria-labelledby={label}>
-          {question.options.map((option, index) => {
-            const on = answer.choices.includes(index)
-            return <button key={index} type="button" role={single ? 'radio' : 'checkbox'} aria-checked={on} disabled={sending}
-              className={'question-option' + (on ? ' question-option-on' : '')} onClick={() => pick(index)}>
-              <span className={'question-tick' + (single ? '' : ' question-tick-multi') + (on ? ' question-tick-on' : '')} aria-hidden="true">
-                {on && <CheckIcon size={12} />}</span>
-              <Option option={option} />
-            </button>
-          })}
-        </div>}
-        <textarea className="text-input question-field" rows={question.options.length ? 1 : 3} value={answer.text} disabled={sending}
-          aria-label={question.options.length ? 'Your own answer, or a note on your choice' : 'Your answer'}
-          placeholder={question.options.length ? 'Your own answer, or a note on your choice' : 'Your answer'}
-          onChange={(event) => change({ ...answer, text: event.target.value })} />
+        {question.options.length > 0 ? <>
+          <p className="question-how">{single ? 'Choose one with a click or its letter' : 'Choose any with a click or their letters'}, or answer in your own words.</p>
+          <ol className="question-options" role={single ? 'radiogroup' : 'group'} aria-labelledby={label}>
+            {question.options.map((option, index) => {
+              const on = answer.choices.includes(index)
+              return <li key={index}>
+                <button type="button" role={single ? 'radio' : 'checkbox'} aria-checked={on} aria-keyshortcuts={letter(index)} disabled={sending}
+                  className={'question-option' + (on ? ' question-option-on' : '')} onClick={() => pick(index)}>
+                  <span className={'question-key' + (on ? ' question-key-on' : '')} aria-hidden="true">{letter(index)}</span>
+                  <Option option={option} unlinked />
+                </button>
+              </li>
+            })}
+            <li className="question-own">
+              <span className="question-key question-key-own" aria-hidden="true"><PencilIcon size={13} /></span>
+              {field}
+            </li>
+          </ol>
+        </> : field}
       </div>
       <div className="question-send">
         {/* Keep Next in place. A double click or held Enter must never activate Send. */}
         {questions.length > 1 && <>
           <button type="button" className="btn" disabled={at === 0 || sending} onClick={() => setAt(at - 1)}>Previous</button>
-          <button type="button" className={last ? 'btn' : 'btn btn-primary'} disabled={last} onClick={() => setAt(at + 1)}>Next</button>
-          <span className="muted small">{done} of {questions.length} answered</span>
+          <button type="button" className={last ? 'btn' : 'btn btn-primary'} disabled={last} onClick={next}>Next question</button>
         </>}
-        {last && <button type="button" className="btn btn-primary" disabled={sending || !done} onClick={send}
-          data-square-answers={'squareDesktopAnswer' in window ? JSON.stringify(response) : undefined}>Send</button>}
+        {last && <button type="button" className="btn btn-primary question-send-button" disabled={sending || !done} onClick={send}
+          data-square-answers={'squareDesktopAnswer' in window ? JSON.stringify(response) : undefined}>Send answers</button>}
         {error && <ErrorNote>{error}</ErrorNote>}
       </div>
     </div>

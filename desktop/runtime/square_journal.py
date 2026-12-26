@@ -192,6 +192,30 @@ def _unchanged(found, expected):
     return all(found.get(k) == expected.get(k) for k in ('digest', 'mode', 'group', 'parents'))
 
 
+def _net(description, before, after, source_id):
+    """What takes these files from one state to the other, each on its own: one may give way to a folder, or come back
+    with other permissions, which are not text. Returns the rows to show and what identifies them."""
+    rows, digests = [], []
+    for path in sorted(before):
+        old, new = before[path], after[path]
+        if old == new:
+            continue
+        # A delete followed by a creation can change permissions. Keep that
+        # difference visible and signed without making chmod a text edit.
+        text = (old[0], new[1]) if old and new else old
+        if text == new:
+            row = dict(path=path, kind='edit', hunks=[], additions=0, deletions=0)
+        else:
+            candidate = restore(description, {path: text}, {path: new}, source_id).select()
+            row, = candidate.view['files']
+            digests.append(candidate.digest)
+        if text != old:
+            row['permissions'] = f'{old[1]:04o} → {new[1]:04o}'
+            digests.append([path, old[1], new[1]])
+        rows.append(row)
+    return rows, digests
+
+
 def _requirements(metadata, reverse):
     """Translate dependencies between operations to dependencies between paths."""
     groups = {src: (src, dst) for src, dst in metadata.get('moves', ())}
@@ -240,7 +264,7 @@ def _inverse(original, applied, current):
             out[offset + a - start:offset + b - start] = previous[x:y]
             break
         else:
-            raise ValueError('A later edit overlaps the change or its context. Review this file manually.')
+            raise ValueError('The same text was changed again later, so this edit can only be undone by hand.')
     return b''.join(out), original[1]
 
 
@@ -634,10 +658,11 @@ class Journal:
                 current = None
             if current is None or pending and path == pending['path']:
                 status = 'unknown'
+            elif entry.get('undone'):
+                # What happens to the file afterwards is no longer about this edit.
+                status = 'undone'
             elif not _unchanged(current, expected):
                 status = 'conflict'
-            elif entry.get('undone'):
-                status = 'undone'
             elif 'undone' in entry:
                 status = 'partial'
             elif 'current' in entry:
@@ -645,7 +670,7 @@ class Journal:
             else:
                 status = 'unchanged'
             rows.append(dict(path=path, before=before['digest'], after=after['digest'],
-                             actual=current and current['digest'], status=status,
+                             actual=current and current['digest'], status=status, undone='undone' in entry,
                              can_undo=bool(not pending and 'current' in entry and not entry.get('undone'))))
         states = {row['status'] for row in rows}
         if states & {'conflict', 'unknown'} or ('unchanged' in states and states & {'applied', 'partial'}):
@@ -667,24 +692,27 @@ class Journal:
         with self._locked():
             return self._receipt(self._load(operation_id))
 
+    def _change(self, record):
+        """What the operation writes, whatever became of its files since."""
+        before = {path: self._pair(entry['before']) for path, entry in record['entries'].items()}
+        after = {path: self._pair(entry['after']) for path, entry in record['entries'].items()}
+        return restore('Applied change', before, after, record['operation_id']).select()
+
     def _landed(self, record):
         """Reconstruct only the landed selection, even if the working files have since changed."""
-        entries = record['entries']
         _require(not record.get('pending') and all(
             'current' in entry and 'undone' not in entry and _matches(entry['current'], entry['after'])
-            for entry in entries.values()), 'Review a fully applied change before undoing it.')
-        before = {path: self._pair(entry['before']) for path, entry in entries.items()}
-        after = {path: self._pair(entry['after']) for path, entry in entries.items()}
-        return restore('Applied change', before, after, record['operation_id']).select()
+            for entry in record['entries'].values()), 'Review a fully applied change before undoing it.')
+        return self._change(record)
 
     def preview(self, operation_id):
         """Read a local diff without issuing or replacing a model review token."""
         with self._locked():
             record = self._load(operation_id)
             try:
-                files = self._landed(record).view['files']
+                files = self._change(record).view['files']
             except (OSError, ValueError):
-                # Keep recovery, partial undo and conflict information accessible.
+                # A private copy is missing. Still say what became of each file.
                 files = []
             return self._receipt(record), files
 
@@ -733,6 +761,33 @@ class Journal:
             self._save(record)
             return self._run(record, before, after)
 
+    def _taken_back(self, path, entry, look):
+        """A path as `look` finds it, and as the undo of this entry leaves it."""
+        expected = entry['current']
+        found, pair = look(path)
+        if not _unchanged(found, expected):
+            _require(found['parents'] == expected['parents'] and found.get('group') == expected.get('group'),
+                     'This path was replaced. Review the current file before undoing.')
+        return found, pair, _inverse(self._pair(entry['goal']), self._pair(expected), pair)
+
+    def _undoable(self, record, look, held=frozenset()):
+        """The paths whose undo is still possible, and those that stay as they are because a later change is in the way:
+        their own, or that of a path they go with. Those `held` stay too."""
+        open_paths = {p for p, entry in record['entries'].items() if 'current' in entry and not entry.get('undone')}
+        ties = _requirements(record['metadata'], True)
+        for move in record['metadata'].get('moves', []):
+            for path in move:
+                ties.setdefault(path, set()).update(move)
+        kept = open_paths & held
+        for path in open_paths - held:
+            try:
+                self._taken_back(path, record['entries'][path], look)
+            except (OSError, ValueError):
+                kept.add(path)
+        while tied := {path for path in open_paths - kept if ties.get(path, set()) & kept}:
+            kept |= tied
+        return open_paths - kept, kept
+
     def _inverse(self, record, paths, hunks):
         _require(not record.get('pending'), 'Resolve the interrupted change before undoing it.')
         entries = record['entries']
@@ -746,18 +801,9 @@ class Journal:
         for move in record['metadata'].get('moves', []):
             _require(set(move) & wanted in (set(), set(move) & available), 'Select both halves of a move.')
         snapshots, current, goals = {}, {}, {}
-        drift = False
         for path in sorted(wanted):
-            entry = entries[path]
-            expected = entry['current']
-            found, pair = self._observe(path)
-            if not _unchanged(found, expected):
-                _require(found['parents'] == expected['parents'] and found.get('group') == expected.get('group'),
-                         'This path was replaced. Review the current file before undoing.')
-                drift = True
-            snapshots[path] = found
-            current[path] = pair
-            goals[path] = _inverse(self._pair(entry['goal']), self._pair(expected), pair)
+            snapshots[path], current[path], goals[path] = self._taken_back(path, entries[path], self._observe)
+        drift = any(not _unchanged(snapshots[path], entries[path]['current']) for path in wanted)
         proposal = restore('Undo change', current, goals, record['operation_id'])
         candidate = proposal.select()
         if hunks is not None:
@@ -793,9 +839,14 @@ class Journal:
 
     def preview_undo(self, operation_id, paths=None, *, hunks=None):
         with self._locked():
-            preview, *_ = self._inverse(self._load(operation_id), paths, hunks)
+            record, kept = self._load(operation_id), set()
+            if paths is None and hunks is None:
+                # What a later change is in the way of stays. When that is everything, the refusal below says why.
+                possible, kept = self._undoable(record, self._observe)
+                paths = sorted(possible) or None
+            preview, *_ = self._inverse(record, paths, hunks)
             self.authorize()
-            return preview
+            return dict(preview, kept=sorted(kept))
 
     def undo(self, operation_id, paths=None, *, digest=None, hunks=None):
         with self._locked(write=True):
@@ -806,9 +857,107 @@ class Journal:
             _require(pairs, 'Select changes to undo.')
             _require(digest == preview['digest'] or (digest is None and not preview['drift']),
                      'Review the current undo diff first.')
-            images = {path: self._store(goals[path]) for path in pairs}
-            for pair in pairs.values():
-                self._store(pair)
-            record['last_undo'] = preview['digest']
-            self._save(record)
-            return self._run(record, snapshots, pairs, images)
+            return self._take_back(record, preview, pairs, snapshots, goals)
+
+    def _take_back(self, record, preview, pairs, snapshots, goals):
+        images = {path: self._store(goals[path]) for path in pairs}
+        for pair in pairs.values():
+            self._store(pair)
+        record['last_undo'] = preview['digest']
+        self._save(record)
+        return self._run(record, snapshots, pairs, images)
+
+    # Several operations read and undone as one: the edits of a reply, always given oldest first.
+
+    def preview_all(self, operation_ids):
+        """What these operations wrote, each file once: from before the first of them to after the last.
+        Says also which files changed since, which had changed in between, and which have a part undone."""
+        with self._locked():
+            first, last, undone, between = {}, {}, set(), set()
+            for record in map(self._load, operation_ids):
+                for path, entry in record['entries'].items():
+                    if 'current' in entry:
+                        first.setdefault(path, entry['before'])
+                        if path in last and any(last[path]['after'][k] != entry['before'][k] for k in ('digest', 'mode')):
+                            between.add(path)
+                        last[path] = entry
+                        undone.update([path] if 'undone' in entry else [])
+            changed = set()
+            for path, entry in last.items():
+                try:
+                    if not entry.get('undone') and not _unchanged(self._observe(path)[0], entry['current']):
+                        changed.add(path)
+                except (OSError, ValueError):  # a link or a folder now
+                    changed.add(path)
+            before = {path: self._pair(image) for path, image in first.items()}
+            after = {path: self._pair(entry['after']) for path, entry in last.items()}
+            files, _ = _net('Edits', before, after, operation_ids[0])
+            self.authorize()
+            return files, sorted(changed), sorted(between), undone
+
+    def _inverse_all(self, records):
+        """The undo of these operations, the last one first, worked out before anything is written. A file is taken back
+        through all of them or stays as it is."""
+        _require(not any(record.get('pending') for record in records), 'Resolve the interrupted change before undoing it.')
+        now, held = {}, set()
+        for path in {path for record in records for path in record['entries']}:
+            try:
+                now[path] = self._observe(path)
+            except (OSError, ValueError):  # a link or a folder now: it stays
+                held.add(path)
+        while True:
+            seen, steps, kept = dict(now), [], set()
+            for record in reversed(records):
+                possible, stay = self._undoable(record, seen.__getitem__, held)
+                goals = {path: self._taken_back(path, record['entries'][path], seen.__getitem__)[2] for path in possible}
+                for path, goal in goals.items():
+                    # The file is again as this operation found it, but for what changed later.
+                    seen[path] = dict(record['entries'][path]['before'], **_image(goal)), goal
+                kept |= stay
+                steps.append((record, sorted(possible)))
+            if kept <= held:
+                break
+            held |= kept
+        touched = {path for _, paths in steps for path in paths}
+        _require(touched, 'The same text was changed again later, so these edits can only be undone by hand.')
+        rows, digests = _net('Undo edits', {path: now[path][1] for path in touched},
+                             {path: seen[path][1] for path in touched}, records[0]['operation_id'])
+        last = {path: record['entries'][path] for record in records for path in record['entries'] if path in touched}
+        drift = any(not _unchanged(now[path][0], entry['current']) for path, entry in last.items() if 'current' in entry)
+        snapshots = {path: now[path][0] for path in sorted(touched)}
+        digest = _digest(_encode([digests, snapshots, [[record['operation_id'], paths, record.get('last_undo')]
+                                                                for record, paths in steps]]))
+        return dict(files=rows, digest=digest, kept=sorted(held), drift=drift), steps
+
+    def preview_undo_all(self, operation_ids):
+        with self._locked():
+            preview, _ = self._inverse_all([self._load(key) for key in operation_ids])
+            self.authorize()
+            return preview
+
+    def undo_all(self, operation_ids, digest):
+        """Undo each operation in its own record, so that an interruption leaves every one with a true receipt.
+        Return any incomplete outcome and whether any path was confirmed undone."""
+        with self._locked(write=True):
+            records = [self._load(key, recover=True) for key in operation_ids]
+            preview, steps = self._inverse_all(records)
+            _require(digest == preview['digest'], 'Review the current undo diff first.')
+            begun = False
+            for record, paths in steps:
+                if not paths:
+                    continue
+                try:
+                    receipt = self._take_back(record, *self._inverse(record, paths, None))
+                except (ValueError, OSError) as error:
+                    return getattr(error, 'strerror', None) or str(error), begun
+                # An interrupted edit may disable Undo while the journal
+                # holds a recovery copy. Only a positive receipt counts.
+                done = {row['path'] for row in receipt['files'] if row['status'] == 'undone'}
+                begun |= bool(done.intersection(paths))
+                if receipt.get('recovery_path'):
+                    return 'Check the files before continuing. Retained copy at ' + receipt['recovery_path'], begun
+                if not done.issuperset(paths):
+                    return receipt.get('reason') or 'A file changed in the meantime.', begun
+            if preview['kept']:
+                return 'Left unchanged: ' + ', '.join(preview['kept']) + '.', begun
+            return None, begun

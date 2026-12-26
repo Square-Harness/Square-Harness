@@ -14,9 +14,9 @@ import { PreferenceWarning } from './components/Memory'
 import { BrandMark, SideSpine, Sidebar, TopBar, useHostedAccount } from './components/Shell'
 import { MODES } from './modes'
 import { chatViewKey } from './pageMotion'
-import { usePanelHidden } from './panels'
+import { setPanelHidden, usePanelHidden } from './panels'
 import { useListFolds } from './components/PanelResize'
-import { href, PAGE_MODES, useRoute, type Route } from './router'
+import { fileTabKey, href, PAGE_MODES, useRoute, type Route } from './router'
 import { setPageSection } from './panels'
 import { dismissFolderNotice, getState, setProjectFilter, useApp } from './store'
 import { CloseIcon } from './components/Icons'
@@ -65,8 +65,9 @@ export function App() {
   const listHidden = hiddenByChoice || foldedForNotebook
   const feedbackChatId = ['free', 'critic', 'explore'].includes(route.mode) ? route.id
     : app.chats?.some((chat) => chat.id === route.from) ? route.from : null
-  // Opening a project (its page is the new conversation's) closes the drawer too.
-  useEffect(() => setDrawer(false), [route.mode, route.id, app.projectFilter])
+  // Opening a project (its page is the new conversation's) closes the drawer too, and so does Back to a page of the
+  // notebook: open over it, the drawer took the next tap for itself.
+  useEffect(() => setDrawer(false), [route.mode, route.id, route.panel?.tab, route.panel?.selected, fileTabKey(route), app.projectFilter])
   // On a start page the address says which project's page it is (#/free?project=<id>), so that reloading, Back and
   // Forward keep it; the conversation list opens that project.
   useEffect(() => {
@@ -117,6 +118,8 @@ export function App() {
     <FeedbackButton chatId={feedbackChatId} chatTitle={app.chats?.find((chat) => chat.id === feedbackChatId)?.title} />
   </>
   const openMenu = () => setDrawer(true)
+  // The list put away in a wide window comes back in its place; anywhere else it opens over the page.
+  const revealList = () => { if (hiddenByChoice && window.matchMedia('(min-width: 1200px)').matches) setPanelHidden('sidebar', false); else openMenu() }
   return (
     <div className={'app' + (listHidden ? ' list-hidden' : '')}>
       <button type="button" className="skip-link" onClick={() => {
@@ -125,7 +128,7 @@ export function App() {
       }}>Skip to the message box</button>
       <div ref={navigation} className={'nav' + (drawer ? ' nav-open' : '')}
         role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined} aria-label={drawer ? 'Navigation' : undefined}>
-        <Sidebar route={route} account={account} />
+        <Sidebar route={route} account={account} reveal={revealList} />
       </div>
       <Warmup />
       {listHidden && <SideSpine route={route} onOpen={foldedForNotebook ? openMenu : undefined} />}

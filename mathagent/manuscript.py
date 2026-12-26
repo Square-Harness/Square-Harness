@@ -478,7 +478,7 @@ def _parse_tex(lines, preamble='', aux=''):
     if sources:
         result['numbers_from'] = next(iter(sources)) if len(sources) == 1 else 'mixed'
     if 'inferred' in sources or any(u['statement'] and not u['number'] for u in units):
-        result['warnings'].append('TeX counters are estimates without matching auxiliary labels. Identify those statements by label or source line.')
+        result['warnings'].append('The numbers of the statements were counted from the source, without the .aux file of a compilation, so some can differ from the printed ones. Identify those statements by label or source line.')
     _section_proofs(result, units, clean)
     by_label = {u['label']: u for u in units if u['label']}
     for unit in units:

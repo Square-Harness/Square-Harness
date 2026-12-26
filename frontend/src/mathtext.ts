@@ -54,7 +54,7 @@ function codeLines(text: string): boolean[] {
   return lines
 }
 
-const DISPLAY_ENV = /(^|\n)([ \t]*)(\\begin\{(equation|align|gather|multline|flalign|alignat)(\*?)\}[\s\S]*?\\end\{\4\5\})/g
+const DISPLAY_ENV = /(^|\n)((?:[ \t]*>)*[ \t]*)(\\begin\{(equation|align|gather|multline|flalign|alignat)(\*?)\}[\s\S]*?\\end\{\4\5\})/g
 const THEOREM = 'theorem|lemma|proposition|corollary|definition|remark|example|claim|conjecture|assumption|hypothesis'
 // Cross-references become placeholders while equations are numbered, then resolve:
 // \uE000 in prose, \uE002 inside mathematics, both closed by \uE001.
@@ -252,7 +252,7 @@ function mathSpans(text: string): Span[] {
     const close = text.indexOf('$', at + 1)
     const body = close < 0 ? '' : text.slice(at + 1, close)
     const amount = close >= 0 && (/\d/.test(text[close + 1] || '') || (/\s$/.test(body) && !/^\s/.test(body)))
-    if (close < 0 || !body.trim() || /\n\s*\n/.test(body) || amount || text[close - 1] === '\\') { i = at + 1; continue }
+    if (close < 0 || !body.trim() || /\n[\s>]*\n/.test(body) || amount || text[close - 1] === '\\') { i = at + 1; continue }
     spans.push({ index: at, end: close + 1, body, display: false })
     i = close + 1
   }
@@ -272,6 +272,18 @@ export function subscriptUnderscores(text: string): string {
     .map((part, index) => index % 2 ? part : part.replace(SUBSCRIPT_UNDERSCORE, '\\_')).join('')
 }
 
+// The marks of a Markdown quotation at the start of a line (`> `). A formula in a quoted passage carries them on each
+// of its later lines: they belong to the page, and set as mathematics they read as "greater than".
+const QUOTE_MARKS = /^(?:[ \t]*>[ \t]?)+/
+function unquoted(body: string, marks: string) {
+  const depth = marks.split('>').length - 1
+  if (!depth) return body
+  return body.split('\n').map((line, index) => {
+    for (let level = 0; index && level < depth; level++) line = line.replace(/^[ \t]*>[ \t]?/, '')
+    return line
+  }).join('\n')
+}
+
 function normalizeText(text: string, mathProse: boolean, state: Numbering): string {
   const prepareProse = (part: string, mathBefore: boolean, mathAfter: boolean) => {
     const dollars = literalDollars(ties(part, mathBefore, mathAfter))
@@ -289,14 +301,16 @@ function normalizeText(text: string, mathProse: boolean, state: Numbering): stri
   let last = 0
   for (const span of mathSpans(text)) {
     out += prepareProse(text.slice(last, span.index), last > 0, true)
+    const lineStart = text.lastIndexOf('\n', span.index - 1) + 1
+    const before = text.slice(lineStart, span.index)
+    const marks = QUOTE_MARKS.exec(before)?.[0] || ''
+    const inner = unquoted(span.body, marks)
     if (span.display) {
-      const lineStart = text.lastIndexOf('\n', span.index - 1) + 1
       const lineEnd = text.indexOf('\n', span.end)
-      const before = text.slice(lineStart, span.index)
       const after = text.slice(span.end, lineEnd === -1 ? text.length : lineEnd)
-      const body = span.body.trim()
-      if (!before.trim() && !after.trim()) {
-        // Alone on its line(s): a display block, keeping list indentation.
+      const body = inner.trim()
+      if (!before.slice(marks.length).trim() && !after.trim()) {
+        // Alone on its line(s): a display block, keeping list indentation and quotation marks.
         const numbered = references(numberDisplay(body, state), MATH_REF)
         out += `$$\n${before}${numbered.split('\n').map((line) => line.trim()).join('\n' + before)}\n${before}$$`
       } else {
@@ -304,7 +318,7 @@ function normalizeText(text: string, mathProse: boolean, state: Numbering): stri
         out += inlineMath(body.replace(/\s*\n\s*/g, ' '), true)
       }
     } else {
-      out += inlineMath(span.body.replace(/\s*\n\s*/g, ' '), false)
+      out += inlineMath(inner.replace(/\s*\n\s*/g, ' '), false)
     }
     last = span.end
   }
@@ -329,6 +343,22 @@ export function normalizeMathBlocks(sources: string[], mathProse = false): strin
   const state: Numbering = { count: 0, labels: new Map() }
   const parts = sources.map((source) => literalParts(source).map((part, index) => (index % 2 ? part : normalizeText(part, mathProse, state))))
   return parts.map((list) => list.map((part, index) => (index % 2 ? part : resolveReferences(part, state.labels))).join(''))
+}
+
+/** One line in which only its formulas and its code (`…`) are set and the rest is shown as typed, `__init__`, `*.py` or
+ * a link: Markdown for a renderer that prepares nothing more. */
+export function literalLine(source: string): string {
+  const typed = (text: string) => text.replace(/[!-/:-@[-`{-~]/g, '\\$&')
+  return source.replace(/\s+/g, ' ').trim().split(/(`[^`]+`)/).map((part, index) => {
+    if (index % 2) return part
+    const text = part.replace(/\\\((.+?)\\\)/g, (_match, body: string) => `$${body.trim()}$`)
+    let out = '', last = 0
+    for (const span of mathSpans(text)) {
+      out += typed(text.slice(last, span.index)) + inlineMath(span.body, span.display)
+      last = span.end
+    }
+    return resolveReferences(out + typed(text.slice(last)), new Map())
+  }).join('')
 }
 
 // -- citations such as [M1:L3-L6] or [doc-0123abcd:L12-L28] -----------------------

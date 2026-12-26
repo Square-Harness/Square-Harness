@@ -142,7 +142,7 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
         </div>
       })()}
       {open && <div className={'mode-picker' + (place?.below ? ' mode-picker-below' : '')} style={place ? { visibility: 'visible' } : { visibility: 'hidden' }}>
-        <div className="mode-picker-title">Skills <span>↑ ↓ to browse · Enter or Tab to select · Esc to dismiss</span></div>
+        <div className="mode-picker-title">Skills {!phone && <span>↑ ↓ to browse · Enter or Tab to select · Esc to dismiss</span>}</div>
         <div id={listId} role="listbox" aria-label="Choose a skill" style={place ? { maxHeight: place.height } : undefined}>
           {options.map((item, index) => <div key={item.mode} id={`${listId}-${index}`} role="option"
             aria-selected={index === active} className={'mode-option' + (index === active ? ' mode-option-active' : '')}

@@ -1367,6 +1367,16 @@ def _ops(before, after, *, legacy=False):
     return a, b, ops
 
 
+def lines_in(old, new):
+    """Where each line of `old` is in `new`, as a range of line indices: one line, unless lines were added or removed
+    there."""
+    found = []
+    for _, i1, i2, j1, j2 in _ops(old, new)[2]:
+        one = i2 - i1 == j2 - j1
+        found += [range(j1 + n, j1 + n + 1) if one else range(j1, j2) for n in range(i2 - i1)]
+    return found
+
+
 def blocks(before, after):
     """Number of separately reversible changes in a new revision."""
     return sum(tag != 'equal' for tag, *_ in _ops(before, after)[2])
@@ -1832,12 +1842,12 @@ def view(root, chat_id, rev_id):
         raise ValueError('This version is not a revision')
     data = _now_of(root, record)
     current = None if data is None else sha256(data)
-    # A block put back is an edit like the user's own: the file is then 'changed'.
+    # A block put back from here is not an edit of the user's: the file is 'changed' once someone else changed it.
     state = ('missing' if current is None else 'before' if current == record['before_sha'] else
-             'after' if current == record['after_sha'] else 'changed')
+             'after' if current in _ours(record) else 'changed')
     result = {key: record.get(key) for key in ('id', 'path', 'format', 'created', 'request', 'summary', 'added',
                                                  'removed', 'reverted', 'pdf')}
-    result.update(diff=shows_diff(record['path']), current=state)
+    result.update(diff=shows_diff(record['path']), current=state, partly_reverted=bool(record.get('partial_sha')) and not record.get('reverted'))
     name, legacy = Path(record['path']).name, not record.get('diff_version')
     original = blob(root, chat_id, rev_id, 'before') or b''
     saved = state in ('missing', 'before')
@@ -1852,6 +1862,12 @@ def view(root, chat_id, rev_id):
     return result
 
 
+def _ours(record):
+    """The versions of the file nobody edited by hand since the revision: its own, and what putting blocks of it back
+    left (`partial_own`)."""
+    return {record['after_sha'], *([record['partial_sha']] if record.get('partial_own') else [])}
+
+
 def revert(root, chat_id, rev_id, *, force=False):
     """Put back the version before a revision (and the PDF beside a LaTeX file). Refused when the file changed
     since the revision unless `force`: those later changes would be lost too."""
@@ -1864,7 +1880,7 @@ def revert(root, chat_id, rev_id, *, force=False):
     if not path.is_file():
         raise ValueError(f'{path.name} no longer exists in the folder: nothing was reverted')
     current = sha256(revision_bytes(root, path) if tools.generic_source_name(path) else path.read_bytes())
-    if current not in (record['after_sha'], record['before_sha']) and not force:
+    if current not in _ours(record) | {record['before_sha']} and not force:
         raise FileExistsError(f'{path.name} {CHANGED_SINCE}: reverting would also discard those later changes')
     before = blob(root, chat_id, rev_id, 'before')
     if before is None or sha256(before) != record['before_sha']:
@@ -1887,11 +1903,12 @@ def revert(root, chat_id, rev_id, *, force=False):
 def revert_block(root, chat_id, rev_id, block, expected):
     """Put back one changed block of the diff `view` shows (the version before the revision against the file now,
     numbered as `rows` numbers them), leaving the others. `expected` is the digest of the file that diff was read
-    from: a file changed since is refused, its blocks are numbered differently. Nothing is kept of the result: like
-    the user's own edits, it is a change to the file, and Revert all asks before discarding it. Only its digest is
-    noted (`partial_sha`), for the PDF compiled after it (Hub._recompile_revision). Putting back the last block that
-    differs reverts the whole revision, with the PDF before it. Returns (record, text): the file's text now, for a
-    LaTeX file to recompile."""
+    from: a file changed since is refused, its blocks are numbered differently. Nothing is kept of the result but its
+    digest (`partial_sha`), for the PDF compiled after it (Hub._recompile_revision), and whether the file held only
+    this revision's own versions (`partial_own`): Revert all then discards nobody's edits. Putting back the last block that
+    differs reverts the whole revision, with the PDF before it. Returns (record, text, back): the file's text now, for
+    a LaTeX file to recompile, and the text before the revision with the range of its lines that were put back
+    (None when the whole revision was reverted)."""
     record = load(root, chat_id, rev_id)
     if record.get('kind') != 'revise':
         raise ValueError('This version is not a revision')
@@ -1911,15 +1928,17 @@ def revert_block(root, chat_id, rev_id, block, expected):
     legacy = not record.get('diff_version')
     before, now = version_texts(original, data, name, legacy=legacy)
     a, b, ops = _ops(before, now, legacy=legacy)
-    if type(block) is not int or not 0 <= block < sum(tag != 'equal' for tag, *_ in ops):
+    changed = [op for op in ops if op[0] != 'equal']
+    if type(block) is not int or not 0 <= block < len(changed):
         raise ValueError('This change cannot be reverted')
+    put = changed[block]
     text = compose(before, now, {block}, comparison=(a, b, ops))
     if text == before:
         # The last difference: the file is the version before again, and so is its PDF.
-        return revert(root, chat_id, rev_id, force=True), before
+        return revert(root, chat_id, rev_id, force=True), before, None
     written = encode_as(text, original, name)
     replace_source(root, _workspace_file(root, record['path']), written, current)
-    return update(root, chat_id, rev_id, partial_sha=sha256(written)), text
+    return update(root, chat_id, rev_id, partial_sha=sha256(written), partial_own=current in _ours(record)), text, (before, range(*put[1:3]))
 
 
 class Versions:

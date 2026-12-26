@@ -7,7 +7,7 @@ import type { Candidate, ReviewIssue } from '../api'
 
 export type Variant =
   | 'reviewed' | 'gap' | 'refuted' | 'uncertain' | 'complete'
-  | 'running' | 'paused' | 'spent' | 'error' | 'ready' | 'partial' | 'limited' | 'waiting' | 'halted'
+  | 'running' | 'paused' | 'spent' | 'error' | 'ready' | 'partial' | 'limited' | 'waiting' | 'halted' | 'read'
 
 const BOX = { x: 2.75, y: 2.75, width: 10.5, height: 10.5, rx: 1 }
 
@@ -23,7 +23,7 @@ export function Square({ variant, size = 14, label }: { variant: Variant; size?:
     <svg className={`sq sq-${variant}`} width={size} height={size} viewBox="0 0 16 16" style={phase}
       role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
       {label && <title>{label}</title>}
-      {variant === 'complete' ? (
+      {variant === 'complete' || variant === 'read' ? (
         <rect {...BOX} className="sq-fill" />
       ) : variant === 'running' ? (
         // Frame and filling turn as one group, and the filling grows by its height, not by a transform: a browser
@@ -42,6 +42,7 @@ export function Square({ variant, size = 14, label }: { variant: Variant; size?:
       {variant === 'halted' && <path d="M4.5 11.5l7-7" className="sq-mark" />}
       {variant === 'paused' && <path d="M6.5 5.5v5M9.5 5.5v5" className="sq-mark" />}
       {variant === 'spent' && <path d="M5.2 8h5.6" className="sq-mark" />}
+      {variant === 'uncertain' && <path d="M6.2 6.6a1.8 1.8 0 1 1 2.7 1.5c-.6.35-.9.6-.9 1.2M8 11v.3" className="sq-mark" />}
       {variant === 'error' && <path d="M8 5v3.6M8 10.6v.4" className="sq-mark" />}
     </svg>
   )
@@ -99,7 +100,8 @@ export function proofLook(status: string, running = false, version = 2): Look {
 export function researchLook(status: string, running = false, kind?: string): Look {
   if (running) return { variant: 'running', label: 'Running' }
   switch (status) {
-    case 'reviewed': return { variant: 'reviewed', label: 'Reviewed by the model' }
+    // The report is delivered: the green mark is for a check that found nothing, which only a verdict says.
+    case 'reviewed': return { variant: 'complete', label: 'Reviewed by the model' }
     case 'complete': return { variant: 'complete', label: kind === 'literature' ? 'Review written' : 'Written and compiled' }
     case 'listed': return { variant: 'complete', label: 'Reading list checked' }
     case 'saved': return { variant: 'complete', label: 'Style saved' }
@@ -119,7 +121,7 @@ export function researchLook(status: string, running = false, kind?: string): Lo
 /** A candidate by its review; an unreviewed one by whether the answer was finished. */
 export function candidateLook(candidate: Pick<Candidate, 'review_status' | 'transport_complete'>): Look {
   switch (candidate.review_status) {
-    case 'no_issue_found': return { variant: 'reviewed', label: 'No issue found' }
+    case 'no_issue_found': return { variant: 'reviewed', label: 'No gap found' }
     case 'issues_found': return { variant: 'gap', label: 'Issues found' }
     case 'uncertain': return { variant: 'uncertain', label: 'Review uncertain' }
     case 'review_unavailable': return { variant: 'spent', label: 'Review unavailable' }

@@ -46,6 +46,16 @@ fn binary(paths: &[&str]) -> Result<PathBuf, String> {
         .ok_or_else(|| UNAVAILABLE.to_owned())
 }
 
+// The Python an approved command would use, to say its version. Only a system program: one installed
+// in the home folder may be a script that starts another, and reads files from there. On macOS the
+// system name is Apple's launcher, not a Python.
+fn computer_python(program: &str, path_env: &str) -> Result<PathBuf, String> {
+    crate::tex::find_on(path_env, program)
+        .and_then(|path| path.canonicalize().ok())
+        .filter(|path| path.starts_with("/usr/bin") && !cfg!(target_os = "macos"))
+        .ok_or_else(|| REVIEW.to_owned())
+}
+
 pub(crate) fn count(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit())
 }
@@ -79,7 +89,29 @@ fn test_args(words: &[String]) -> Result<(), String> {
 // Accept only known read-only forms. In particular no git -c, external diff, output file,
 // credential context, aliases, hooks, pager, textconv or remote. Git receives a new repository
 // containing only local refs, objects, index and visible working files, never .git/config.
-fn git(args: &mut Vec<String>) -> Result<Scope, String> {
+// Names after "--" narrow a comparison: they are taken off here, before the fixed options go
+// in at the end, and select among the visible files (`only`). Git never reads them.
+fn git(args: &mut Vec<String>) -> Result<(Scope, Vec<PathBuf>), String> {
+    let mut only = Vec::new();
+    if let Some(at) = args.iter().position(|a| a == "--") {
+        for name in args.split_off(at).drain(1..) {
+            let path = Path::new(&name);
+            relative(path, true)?;
+            // Git would read a pattern or a ":" prefix as more than a name.
+            if name.is_empty() || name.starts_with(':') || name.contains(['*', '?', '[', '\\']) {
+                return Err(REVIEW.into());
+            }
+            only.push(
+                path.components()
+                    .filter(|c| *c != std::path::Component::CurDir)
+                    .collect(),
+            );
+        }
+        let compares = args.first().is_some_and(|a| a == "status" || a == "diff");
+        if only.is_empty() || !compares {
+            return Err(REVIEW.into());
+        }
+    }
     let (sub, options) = args.split_first().ok_or(REVIEW)?;
     let scope = match sub.as_str() {
         "status"
@@ -150,7 +182,7 @@ fn git(args: &mut Vec<String>) -> Result<Scope, String> {
         args.push("--no-renames".into());
     }
     args.insert(0, "--no-pager".into());
-    Ok(scope)
+    Ok((scope, only))
 }
 
 // Resolve leading parent steps only from the verified canonical cwd. Keep
@@ -221,6 +253,7 @@ pub(crate) fn plan(
     cwd: &Path,
     helper: &Path,
     python: &Path,
+    path_env: &str,
     piped: bool,
 ) -> Result<Plan, String> {
     let (program, argv) = words.split_first().ok_or(REVIEW)?;
@@ -233,6 +266,7 @@ pub(crate) fn plan(
     let mut paths = Vec::new();
     let mut scope = Scope::File;
     let mut find = None;
+    let mut only = Vec::new();
     let exe = match program.as_str() {
         "pwd" if args.is_empty() || args == ["-P"] || args == ["-L"] => {
             if !piped {
@@ -242,7 +276,7 @@ pub(crate) fn plan(
                 system("printf")?
             }
         }
-        "echo" => system("echo")?,
+        "echo" | "true" => system(program)?,
         "find" => {
             let query = find::Query::parse(&args)?;
             let (base, rel) = location(&operand(cwd, &query.path)?, access)?;
@@ -370,7 +404,7 @@ pub(crate) fn plan(
                 .map_err(|_| REVIEW)?;
                 args.drain(..2);
             }
-            scope = git(&mut args)?;
+            (scope, only) = git(&mut args)?;
             paths.push(".".into());
             if cfg!(target_os = "macos") {
                 binary(&[
@@ -404,6 +438,9 @@ pub(crate) fn plan(
             paths.push(".".into());
             python.to_owned()
         }
+        "python" | "python3" if args == ["--version"] || args == ["-V"] => {
+            computer_python(program, path_env)?
+        }
         _ => return Err(REVIEW.into()),
     };
     if !exe.as_os_str().is_empty() {
@@ -414,7 +451,7 @@ pub(crate) fn plan(
     }
     let inputs = paths
         .into_iter()
-        .map(|path| select(&directory, path, scope, project, &access.excluded))
+        .map(|path| select(&directory, path, scope, project, &access.excluded, &only))
         .collect::<Result<_, _>>()?;
     Ok(Plan {
         cwd: cwd.to_owned(),
@@ -440,6 +477,8 @@ impl Plan {
     pub fn scope_note(&self) -> &'static str {
         if self.program.file_name().is_some_and(|name| name == "git") {
             "Git inspected a filtered copy. Excluded files and links may have changes even if the result is empty."
+        } else if self.args == ["--version"] || self.args == ["-V"] {
+            "The version of the Python on your computer. Automatic tests use the one that comes with Square."
         } else if self.program.as_os_str().is_empty() {
             "Reported the working directory without starting a shell."
         } else {

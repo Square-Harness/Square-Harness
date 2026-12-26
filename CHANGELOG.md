@@ -2,6 +2,129 @@
 
 ## Unreleased
 
+- The interface shows what Square Harness can do. The start page lists eight
+  tasks (proofs, reviews, the literature, writing, your files, code,
+  administrative work, memory and style) with an example of each; **About**
+  becomes **Tips**, which lists the example requests of every task,
+  with a search and **Try**, which puts an example into a new conversation's
+  message box, and what each small square means. A task of the start page puts
+  its example in the message box. What is new is shown since your last visit.
+- Every worker has one name everywhere: its card, its notebook tab, the task
+  list, the `@` menu and exports (Proof, Proof Check, Review, Typo Check,
+  Explanation, Exploration, Literature Review, Literature Check, Write-Up,
+  Revision, TikZ Figure, …). The `@` commands are unchanged.
+- Every worker's page has the same layout. Its head says who works, its state and,
+  in one sentence, what it is doing now or how it ended and what that is worth.
+  While it works, its steps stand in three lists, **Done**, **Now** and **Still to
+  do**, with what it has saved so far. Once it has ended, what is left for you and
+  the result come first, and the steps are folded. Models, tokens and records are
+  in **Details** only; a proof has **Attempts** in place of Steps and Checks.
+  A proof that refutes the statement says so, and an unfinished report, a check
+  that did not run or a sandbox that could not start is named as such.
+- A worker's page can do more: **Ask again** puts a stopped or failed request back
+  in the message box, the corrections of a typo check are ticked and sent from its
+  page, and a Web Search lists the pages it opened. Several workers of one kind are
+  numbered, and on a phone **‹ Conversation** leaves the notebook.
+- The ticked corrections of a typo check are the same in the reply and on the
+  check's page, the button that sends them stays in sight, and those already
+  asked for are marked. A finished TikZ figure is seen on its card. The report of
+  an investigation starts with its answer.
+- The notebook can be used from the keyboard: opening a page moves to it, closing
+  it returns to the card, and Escape closes it. The search opens the first
+  conversation found with Enter and goes through them with the arrows, and Ctrl+K
+  brings the list back when it is folded. A wide formula shrinks to fit its
+  column, then breaks over lines at its relations; only what cannot be broken
+  scrolls, with **more ›** under it.
+- A finished conversation opens at the start of its last answer, and one you left
+  in the middle opens where you were. Its notebook comes back on the page that was
+  in front, where you left it, files and PDFs included. When a reply you are reading
+  goes on or ends, the line you were on stays where it is, and what you opened in it
+  stays open.
+- What a second reader (the same model) found in a proof is said in the same
+  words, with the same square, on its card, its page, in Contents and in Findings.
+  The card of a finished worker says what its result is worth, as its page does (“The
+  second reader is the same model… This is not a formal proof.”).
+- Two open pages or more have a line of their own in a narrow notebook, and a
+  document a worker made is named by its work (“Write-Up · PDF”). A click on a file
+  in one of your messages opens it. A search shows the words it found.
+- In a narrow panel a PDF is fitted by its lines, so that it can be read beside a
+  conversation or on a phone. A figure or a PDF older than its source says so,
+  and a PDF open in the notebook says when its file is no longer in your folder.
+- The table of a typo check marks the words that change, and its button says how
+  many corrections it applies and to which file. A revision partly put back can be
+  reverted as a whole without a warning about edits you never made; the panel and
+  the card say that part was put back, and the panel says when it can no longer be
+  reverted. A correction put back, alone or with the whole revision, is marked
+  **reverted** and can be ticked and sent again; the card of a reverted revision no
+  longer offers a PDF that went with it.
+- A Python Lab that could not start gives the command that repairs the sandbox.
+- A worker's time leaves out the time it was paused.
+- A card says when the Assistant replaced a worker by another way of doing the
+  work, when planned work is no longer needed, and when a file was not written
+  because its condition is not met. A worker of an investigation that you stopped
+  is no longer said to have stopped by an error, and the page of a Write-Up says
+  under which name it is in your folder.
+- A message that the Assistant took into account with your next one no longer
+  stays marked **Queued**, and a step it set aside for a newer message is not shown
+  as failed. A file it saved itself is offered once, under its reply to the message
+  that asked for it. A file held back because of a newer message says **Not saved**
+  and why, no longer **Failed**.
+- When the Assistant asks about a file you did not clearly ask for, the dialog's
+  title is the question, and the proposed work is under it as it was written.
+- `@writeup` sent alone is shown as sent, not as the request written for it.
+- A worker's card shows the step under way, its working time and, when the number
+  of steps is known, one small square for each.
+- A running time stays in view while the model works, and counts the seconds. The
+  time since the turn began disappeared as soon as the model's thoughts streamed:
+  it now stands beside them (“Thinking 42 s · 3,120 characters”), and an earlier
+  step's finished thoughts say “Thought”. A worker's card and the head of its page
+  count its working time (bug-reports#61).
+- **Reasoning** (Low, High, Max) is set in the model menu, no longer beside the
+  message box; the model's button names the level when it is not High.
+- A write-up's card says which style it follows and whether your standing
+  instructions and LaTeX macros were given to it; the first reply in a project
+  says it read the project's notes. The Assistant's reasoning stays folded
+  under **Thought**, with its length, and thoughts with nothing between them are one.
+- Each step of the Assistant reads as one plain line (“Looked it up on the web:
+  …”, “Ran Python on this computer”, “Stopped a worker”), without tool names,
+  run numbers or raw results; a web answer, a program's output or the reason of
+  a step that failed folds under its line. Step lines use the interface's type; commands keep the typewriter.
+- In the desktop app each thought, reading, command and edit of the Assistant is
+  one line under its reply, in the order it happened, and what you see while it
+  works is what stays, also when the reply is paused, stopped or cut by an error.
+  A square gives its state, and a word only when there is something to say. Three
+  readings or commands that have ended fold under their count. A check that failed
+  shows the last lines it printed.
+- A command or an edit waiting for you opens in place, under the reply that asked,
+  and the count beside **Commands: ask first** at the message box brings it into
+  view. An edit reads as a corrected text, with what goes away struck out and what
+  comes in in green. You can leave parts of it out, and it says why it asks. The
+  permissions show Ask first, Auto and Full access side by side, each with what it
+  runs without asking and what it still asks you.
+- The notebook's **Contents** lists the edits made in a linked folder with the files
+  produced, under **File changes**, with how many files they changed. In the desktop
+  app each edit says where it stands now, and a click goes to it.
+- When a reply made several edits in a linked folder, one line shows them together,
+  one comparison per file, including permission changes. **Undo all…** tells you
+  when it could only reverse part of the work or kept a recovery copy.
+- When **Stop** or **Resume** offers the previous message again, its text, files
+  and quotes return together only if the message box stayed empty and unchanged
+  while the app waited for confirmation.
+- In Auto, `git status`, `git diff -- FILE`, `echo`, a file search with `-not` and,
+  on Linux, the version of the system's Python run without asking.
+- The places of a review and of a typo check open your file at the line, or at the
+  page of a PDF. The link follows lines that moved since, and says when they were
+  edited or removed.
+- Proofs, proof checks and reviews can be downloaded as LaTeX (`.tex`) and as PDF.
+  Their downloads keep the definitions from the files the worker read, even
+  after you edit those files.
+- A reply that gives a worker's result has a link to that worker's page.
+- The conversation list shows the day of each conversation's last change, and says
+  **Waiting for you**, **Paused** or **Stopped by an error**.
+- **High effort**, which every new task uses, is no longer written everywhere.
+- A card of questions numbers its questions in squares, filled once answered,
+  and letters its options: click one or press its letter.
+
 - The Assistant can see which new files it can save directly and which
   need a writer. If two tasks wait for each other, the planner sees the
   cycle. If it persists, the Assistant sees why those tasks cannot start.
@@ -268,14 +391,13 @@
 - Link a folder to one desktop conversation without moving your notebooks
   or switching the workspace for other chats. See the folder's command
   permissions before linking it. If the folder moves, reconnect it.
-- Desktop can show plans, progress checklists and review findings on any
-  topic, even without a linked folder.
+- Desktop can show plans, the Assistant's own steps (Done, Now, Still to do) and
+  review findings on any topic, even without a linked folder.
 - Desktop keeps the selected command mode when you answer a question card
   or send a follow-up during a command.
 - Ask for project work in ordinary desktop chat. Link a folder for
   repository inspection, source links and proposed edits.
-  Open **Changes** for edits and checks by request. Choose **Focus next
-  message…** from the folder menu to limit a single message.
+  Choose **Focus next message…** from the folder menu to limit a single message.
   Browse and select files or folders directly. When you send a follow-up,
   a running command can finish before Square reassesses the remaining work.
   Saved checklists distinguish the last update from live progress.
@@ -288,17 +410,18 @@
   in Square Desktop. Open source citations to see the lines behind an
   answer. These three tasks are read-only even with Full command access.
 - Preview edits to linked text files in Square Desktop, export a patch
-  or apply selected changes. Review and undo Square’s edits in the chat.
+  or apply selected changes. Review and undo Square’s edits in the chat. A file
+  whose same text was changed again later stays as it is, and the undo says so.
   Auto can apply routine edits in all linked folders if you opt in.
   Turn off shell commands in **Focus next message…** → **Edit** for one message. Check
   the changed text in the proposal before you apply it or undo an edit.
 - Open **Files** directly from the desktop message box. Click a linked
   folder's name to show it in the file manager. Expand a command count
   to see the individual commands.
-- Choose **Ask**, **Auto** or **Full access** once for all desktop chats
+- Choose **Ask first**, **Auto** or **Full access** once for all desktop chats
   and workspaces. The choice survives restarts and provider changes.
   Select your mode again if you previously saved it for one folder.
-- Linked folders, **Changes** history and **Undo** survive a restart of the
+- Linked folders, edits and their **Undo** survive a restart of the
   computer. A linked folder can be in iCloud Drive, in another cloud folder or on
   another disk. On a Mac, edits need a disk in the APFS format. On any other, the
   app says so before it changes a file.
@@ -306,27 +429,25 @@
   keeps the labels, and **Undo** restores them with a deleted file.
 - After an interruption, or a change of permissions during a request, the next message
   knows what you had asked and what the Assistant had already changed in the linked
-  folder. In **Ask**, so does a message that follows a read allowed for one message.
+  folder. In **Ask first**, so does a message that follows a read allowed for one message.
 - A request about a linked folder no longer has to say so. Square sees the names at
   the top of the folder and works there, instead of answering from outside it.
 - In **Full access**, a condition on files of the linked folder no longer makes Square
-  ask before each command. The Assistant follows it, and **Changes** shows the edits
-  that it makes.
+  ask before each command. The Assistant follows it, and the conversation shows the
+  edits that it makes.
 - When the Assistant checks its own work in a linked folder, it says that nobody
   else reviewed it.
-- When a change that you approve cannot be applied, its card says why. The
+- When a change that you approve cannot be applied, its request says why. The
   Assistant is told too, instead of reading that you declined it.
-- In **Ask**, Square asks once before it reads a linked folder, for one message or
+- In **Ask first**, Square asks once before it reads a linked folder, for one message or
   for the conversation. It no longer proposes a command for each file.
 - When you rule out the web, commands run without the network. In
   **Full access** they no longer ask one by one. A command that needs the network
   waits for your review.
-- A message sent while **Changes** is open keeps its permissions, and an open panel
-  says when Square is waiting for your answer. If a new mode or folder is waiting
-  for your confirmation, Square asks you to settle it first.
+- If a new command mode or folder is waiting for your confirmation when you send a
+  message, Square asks you to settle it first.
 - A link to a file of the linked folder in a reply shows that file in Finder or
   your file manager.
-- The buttons of a long command stay in view while you read it.
 - When a folder cannot be linked because it is in a hidden folder, Square names it.
 - The test of an OpenAI-compatible model accepts slow models and a context of
   32,000 tokens, and says when the context is too small for several actions in one
@@ -341,9 +462,9 @@
   replacement has been copied and checked.
 - On Linux, a desktop window whose page ends unexpectedly loads it again by
   itself, as on a Mac. The work in progress goes on.
-- Expand a desktop check to see its exit status and the files Square
-  tracked. Pause leaves launched commands running. Choose **Review
-  changes…** on an applied edit for a fresh read-only review.
+- Open a desktop check to see what it printed, its exit code and the files Square
+  followed. Pause leaves launched commands running. Choose **Ask for a second
+  reading…** in an edit that was made for a fresh read-only review.
   An empty or invalid review requires a fresh confirmation to try again.
 - TeX sources (bug-reports#27): a form feed or a Unicode line separator in a
   file no longer shifts the line numbers in reports, searches and links, so
@@ -3615,7 +3736,7 @@ reviews and other jobs run in the background.
   lets chats and the Assistant try to falsify claims with small bounded
   experiments (`/sanity-check`, `@sanity_check`; `--no-numerical-checks`).
   Generated figures and files appear in the conversation. See
-  [docs/guide.md](docs/guide.md#python-lab-and-the-sanity-check).
+  [docs/guide.md](docs/guide.md#python-lab-and-the-numerical-check).
 
 - Robustness fixes found in live tests and code review: a structured answer
   that turns into whitespace is stopped and its complete fields kept (a reading

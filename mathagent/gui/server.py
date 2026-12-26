@@ -39,7 +39,7 @@ import zlib
 
 from .. import __version__
 from ..agent import AgentError
-from ..mode_calls import validated_mode_call
+from ..mode_calls import bare_mode_call, validated_mode_call
 from ..orchestrator import TURN_BUTTONS
 from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..jsonutil import utf8_json
@@ -766,7 +766,7 @@ def chat_check_report(h, body, id, job_id):
 
 @route('GET', '/api/chats/' + UUID + '/answers/' + UUID.replace('P<id>', 'P<answer_id>'))
 def chat_answer(h, body, id, answer_id):
-    return store.saved_chat_answer(h.server.hub.root, id, answer_id)
+    return store.saved_chat_answer(h.server.hub.root, id, answer_id, include_web_sources=True)
 
 
 @route('GET', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>'))
@@ -846,6 +846,7 @@ def chat(h, body, id):
     if saved['mode'] == 'free':
         result['conversation_state'] = hub.conversation_state(id, saved)
         result['run_states'] = _run_states(saved, lambda record: hub.runs.live_check(saved, record))
+        result['unsaved_replies'] = store.unsaved_replies(saved, result['conversation_state']['step']['chain'])
     result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
@@ -875,8 +876,10 @@ def chat(h, body, id):
         run = lane.get('run')
         seen = (result.get('run_states') or {}).get(run['id']) if run else None
         if seen is not None:  # a lane with a run takes its state from the run's effective state
-            lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error')}}
+            lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested')}}
             lane['status'] = RUN_STATUS.get(seen['state'], lane['status'])
+        # What its model is doing now ('thinking' or 'writing'), from the worker itself: never a saved fact.
+        lane['stage'] = hub.stages.get(lane['id']) if lane['status'] == 'running' else None
     return result
 
 
@@ -975,6 +978,7 @@ def chat_route(h, body, id, *, code=False):
     store.admit(h.server.hub.root, id)
     posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
+                                       bare_call=bare_mode_call(_text(body, 'content'), body.get('mode_call')),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
                                        button=button, quotes=quotes.checked(body.get('quotes')),
                                        quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
@@ -1466,7 +1470,10 @@ def files_view(h, body):
         existing = texsync.sibling(hub.base, path)
         if existing:
             result['existing_pdf'] = existing
-    result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
+    stale = bool(pair) and (texsync.out_of_date(hub.base, path, result.get('sha256')) if result.get('kind') == 'text'
+                            else texsync.out_of_date(hub.base, pair))
+    result = {**result, **({'pair': pair} if pair else {}), **({'pair_outdated': True} if stale else {}),
+              **({'compilable': True} if compilable else {})}
     return result
 
 
@@ -1514,6 +1521,19 @@ def document_view(h, body, id):
             raise ValueError('Give a valid citation line range')
     return store.view_document(hub.base, hub.root, id, content=h.query.get('content') == ['1'],
                                chat_id=(h.query.get('chat') or [None])[0], start=start, end=end)
+
+
+@route('GET', '/api/files/place')
+def files_place(h, body):
+    """Where a place that a report links to (a file of the open folder, and its lines) is now."""
+    hub = h.server.hub
+    start = end = None
+    if 'start' in h.query:
+        start = int(h.query['start'][0])
+        end = int((h.query.get('end') or [start])[0])
+        if start < 1 or end < start:
+            raise ValueError('Give a valid line range')
+    return store.reviewed_place(hub.base, hub.root, (h.query.get('path') or [''])[0], h.query.get('job') or [], start, end)
 
 
 @route('GET', '/api/files/pages')
@@ -1881,6 +1901,34 @@ def research_download_md(h, body, id):
 @route('GET', '/api/research/' + UUID + r'/download\.bib')
 def research_download_bib(h, body, id):
     return _review_download(h, id, 'bib', 'application/x-bibtex; charset=utf-8')
+
+
+@route('GET', '/api/proofs/' + UUID + r'/download\.(?P<form>tex|pdf)')
+def proof_download(h, body, id, form):
+    return _document_download(h, 'proof', id, form)
+
+
+@route('GET', '/api/research/' + UUID + r'/download\.(?P<form>tex|pdf)')
+def research_download_document(h, body, id, form):
+    return _document_download(h, 'research', id, form)
+
+
+def _document_download(h, kind, id, form):
+    """The text of a proof or a review as LaTeX, or the PDF that LaTeX makes of it here."""
+    name, tex = store.job_document(h.server.hub.root, h.server.hub.base, kind, id, (h.query.get('chat') or [None])[0])
+    data, content_type, missing = tex.encode('utf-8'), 'application/x-tex; charset=utf-8', []
+    if form == 'pdf':
+        with texsync.COMPILE_SLOTS:
+            result = texsync.compile_latex(tex, timeout=texsync.COMPILE_SECONDS)
+        if not result['ok']:
+            error = result['errors'][0] if result['errors'] else {'message': 'LaTeX is not installed on this computer.'}
+            raise ValueError((f'Line {error["line"]} of the .tex: ' if error.get('line') else '') + error['message'].rstrip('.')
+                             + '. The .tex has the whole text.')
+        dropped = re.findall(r'LaTeX Warning: Command (\\\S+) invalid in math mode', result['log'])
+        data, content_type, missing = result['pdf'], 'application/pdf', [*(result.get('unprintable') or []), *dict.fromkeys(dropped)]
+    h.send_bytes(200, data, content_type, [('Content-Disposition', f'attachment; filename="{name}.{form}"'),
+                                           ('Cache-Control', 'no-store'), ('X-Square-Unprintable', ' '.join(missing))])
+    return Streamed
 
 
 def _review_download(h, id, output, content_type):

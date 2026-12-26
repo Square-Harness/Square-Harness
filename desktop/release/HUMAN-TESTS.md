@@ -173,7 +173,7 @@ a project. Compare the reply, result card and actual file. Try a collision
 and a directory link. Existing files must survive. Ask for an explanation
 without a file and confirm nothing is written.
 
-Leave a command pending in Ask and send a progress question. Check that
+Leave a command pending in **Ask first** and send a progress question. Check that
 the Assistant answers before approval. Repeat during execution. Check
 that the original command appears once, shows its purpose and permission
 reason, and reports its result once. Try Deny, Pause and Stop. Waiting
@@ -184,18 +184,21 @@ Use synthetic files and test repositories. Keep personal files, credentials
 and authenticated remotes out of the checks. Record any unavailable
 prerequisite separately on macOS and Linux.
 
-- Start with **Ask** next to the message box. Request `pwd`. Verify one
-  command line under the Assistant and a review card above the composer,
-  in the active theme, without another window. Check a narrow window too.
+- Start with **Commands: ask first** next to the message box. Request `pwd`.
+  Verify one request under the Assistant's reply, in place of its command
+  line, and the count of requests beside the command mode, in the active
+  theme, without another window. Check a narrow window too.
   Switch chats and return. The proposal should still be pending in the
   original chat. Choose **Deny** and check its saved status.
-- Open the **Ask** picker, check its scope, close it, then choose **Auto** and
+- Open the **Commands: ask first** picker, check its scope, close it, then choose **Auto** and
   **Enable Auto**. Verify **Auto** in another chat in the same workspace.
   Send fresh requests using both Enter and the send button. Try `pwd`,
-  `ls`, a text read and a search. For supported forms expect no prompt
-  when the helper is ready. Expand the line to inspect the command, folder,
-  decision, elapsed time, output and exit code. Check one line per job even
-  for fast completions, repeated identical commands and after reload.
+  `ls`, a text read, a search, `git status --short`, `git diff -- FILE` and,
+  on Linux, `python3 --version`. For supported forms expect no prompt
+  when the helper is ready. Open the line to inspect the command, its output,
+  its folder, who allowed it and, for one that failed, its exit code. Check one
+  line per job even for fast completions, repeated identical commands and after
+  reload.
 - Restart and check Auto with the same provider and key. Try a different
   key and another provider. Expect Auto. Check a keyless connection uses
   Ask temporarily. Reconnect with a key and verify Auto. Change the GitHub
@@ -223,7 +226,7 @@ prerequisite separately on macOS and Linux.
   opt-in across linked folders before and after restart. Replace a linked
   folder and verify that it requires reconnection. Start a separate
   profile with only old folder grants and expect Ask. Test both themes.
-  Selecting a tab without confirming must leave the saved mode intact.
+  Selecting a mode without confirming must leave the saved mode intact.
 - In the test workspace confirm **Enable full access**. Use only a
   harmless new request to write a disposable file. Verify the Full label,
   command trace and result without an approval card. Verify pending commands in
@@ -247,12 +250,15 @@ prerequisite separately on macOS and Linux.
   a command. Decline it and verify the original file is intact.
 - In a linked checkout ask for a plan, a repair with tests and a review
   in ordinary chat. Check live progress, expand a completed checklist,
-  copy a plan and reopen a source passage. Verify that a plan never
+  copy a plan and reopen a source passage. When the reply ends, each line it
+  showed must still be there, in the same order. Verify that a plan never
   approves execution. Use the folder arrow and **Focus next message…**
   to require read-only planning under Full. Try sending before confirming.
-  The message must wait for an explicit choice. Open **Changes**, compare
-  applied and proposed lines, refresh a check, then verify that Undo
-  preserves changes from other programs. Test narrow and wide layouts.
+  The message must wait for an explicit choice. Apply one part of an edit
+  and compare its line with the file. Change that file in another program and
+  look at the check that read it, then verify that **Undo…** preserves the
+  other program's change. Open each edit from the number of files beside the
+  command mode. Test narrow and wide layouts.
 - In a disposable checkout, inspect local history, status and diff. Include
   an edited visible file, a tracked file missing from disk, a staged
   deletion, a hidden file and an ignored file. Compare against Git in the
@@ -279,7 +285,7 @@ prerequisite separately on macOS and Linux.
 - Request a background script that prints a line, sleeps for 60 seconds
   and prints another line. Approve once. Expand its line for live output,
   switch chats and return. Check only the original chat and model can
-  retrieve it through `shell_status`. Switch to **Ask every time** and
+  retrieve it through `shell_status`. Switch to **Ask first** and
   verify the job continues and a fresh `pwd` now requires review. Wait for
   completion and check no automatic reply appeared. Repeat, cancel the
   wait, then use **Stop**. Check that the job’s process group stops, the

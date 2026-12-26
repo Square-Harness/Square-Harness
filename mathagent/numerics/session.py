@@ -369,8 +369,13 @@ class PythonSandbox:
 
     def unavailable(self, cancel=None):
         """None when the sandbox can run, else why (a failure is rechecked after 30 s)."""
+        refusal = self._refusal(cancel)
+        return refusal and str(refusal)
+
+    def _refusal(self, cancel=None):
+        """The error that keeps the sandbox from running, with the command that repairs it when there is one."""
         if not self.enabled:
-            return 'The Python sandbox is disabled (--no-python-sandbox).'
+            return SandboxUnavailable('The Python sandbox is disabled (--no-python-sandbox).')
         with self._lock:
             if self._failure and time.monotonic() - self._failure[0] < 30:
                 return self._failure[1]
@@ -378,11 +383,11 @@ class PythonSandbox:
             self.executor.probe(cancel=cancel)
             failure = None
         except AdmissionCancelled:
-            return 'Cancelled while checking the Python sandbox.'
+            return SandboxUnavailable('Cancelled while checking the Python sandbox.')
         except SandboxAdmissionUnavailable as exc:
-            return str(exc)
+            return exc
         except SandboxUnavailable as exc:
-            failure = (time.monotonic(), str(exc))
+            failure = (time.monotonic(), exc)
         with self._lock:
             self._failure = failure
         return failure and failure[1]
@@ -416,8 +421,8 @@ class PythonSandbox:
             raise ValueError('Only a validated Python Lab assignment can be routed')
         if skill.invocation == 'explicit' and explicit is not True and routed is not True:
             raise PermissionError(f'{skill.name} runs only when the user invokes it')
-        if reason := self.unavailable(cancel):
-            raise SandboxUnavailable(reason)
+        if refusal := self._refusal(cancel):
+            raise SandboxUnavailable(str(refusal), command=refusal.command)
         return NumericsSession(self.executor, ExperimentStore(workspace_root), self.policies[skill.name], skill,
                                explicit=bool(explicit), routed=routed, approve=approve if skill.name == LAB else None, cancel=cancel)
 

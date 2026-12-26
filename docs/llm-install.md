@@ -543,10 +543,10 @@ limits explicitly use `--assistant-input-tokens`, `--assistant-tokens` and
 `--assistant-seconds` for the whole turn, `--research-input-tokens`,
 `--research-tokens` and `--research-seconds` for research jobs, or
 `--proof-tokens` and `--proof-seconds` for Proof. These settings also apply
-inside Investigate. For example, `--assistant-seconds` limits the whole
+inside an Investigation. For example, `--assistant-seconds` limits the whole
 investigation and `--proof-seconds` limits each of its Proof tasks. The scoped API key's
 spending allowance is independent of workflow settings. Proof workers can search scholarly sources online directly and during delegated reference checks. Automatic Proof calculations use the same
-optional numerical sandbox as Explore. Both roles can still work by hand when
+optional numerical sandbox as Exploration. Both roles can still work by hand when
 the sandbox is unavailable.
 
 The profile pins `deepseek-ai/DeepSeek-V4.1-Flash-1017` at
@@ -622,7 +622,7 @@ For **OpenAI-compatible**, enter a name and the API base URL including its
 path prefix (for example `https://gateway.example.org/team/v1`). Check the
 displayed destinations before entering a key. HTTP and **Use without a key**
 are available only on loopback. A connection without a key lasts until quit
-and uses Ask for commands. Finish session-only work before quitting.
+and uses Ask first for commands. Finish session-only work before quitting.
 Checkpoints on those connections cannot resume after quitting.
 Select **Connect** to request the model list.
 If the endpoint does not list models, enter the exact model ID manually.
@@ -725,11 +725,12 @@ When asked to help with an installed app:
   desktop profile. These include file contents and survive restarts.
   Protect them along with the rest of the profile.
 - **Desktop commands.** Open ordinary chat in the native macOS or Linux
-  app. Each new desktop profile starts in **Ask**. Leave it there
-  for manual review. For routine workflows, select **Auto** and
-  **Enable Auto** in a visible project folder. This saves Auto for all
-  chats and workspaces in this profile. Filtered reads cover hidden and visible workspace files
-  and visible files elsewhere under your home folder. Auto also permits
+  app. The control next to the message box starts on **Commands: ask first** in
+  each new desktop profile. Leave it there for manual review. For routine
+  workflows, select **Auto** and **Enable Auto** in a visible project folder.
+  This saves Auto for all chats and workspaces in this profile. Filtered reads
+  cover hidden and visible workspace files and visible files elsewhere under
+  your home folder. Auto also permits
   supported read-only queries through the GitHub CLI.
   Older folder choices require one new selection. Check the desktop
   profile, home folder and provider key availability if Auto fails to
@@ -739,10 +740,10 @@ When asked to help with an installed app:
   and a github.com login in the user's default configuration.
   **Full access** enables unrestricted host commands on new eligible
   turns. Both Auto and Full persist across restarts, provider changes
-  and key replacements. Keyless connections temporarily use Ask.
-  Select Ask to clear saved access everywhere in the profile. Never
+  and key replacements. Keyless connections temporarily use Ask first.
+  Select Ask first to clear saved access everywhere in the profile. Never
   enable Full for a user.
-- **If a command still asks.** Read the explanation above the message box.
+- **If a command still asks.** Read the explanation on its request, under the reply that asked.
   Automatic file operations, Git inspections and tests need the sandbox
   check under **Workspace → Python Lab Status**. Tests use bundled Python.
   Git status and diff cover a filtered copy. Check the actual checkout
@@ -1209,7 +1210,7 @@ Install the parts the user chose in step 1:
   | `pdftoppm` | draws a page as an image: a worker reading a scan, the checks of slides and posters, figures cut from a PDF, the office reader's OCR | no page images |
   | `pdfinfo` | the number of pages of a PDF whose page is drawn, and of each PDF attached to a message in the folder overview the planners read (within one second) | the page is still drawn; the overview gives sizes only |
   Recognition of scanned forms and receipts in the office reader also needs Tesseract (see Office files).
-- **Python sandbox** (`@python_lab`, and the automatic numerical checks of Explore, Proof and Review): requires Docker (Docker
+- **Python sandbox** (`@python_lab`, and the automatic numerical checks of Exploration, Proof and Review): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
   `.venv/bin/python -m mathagent.numerics build` (builds the required version 4 image and leaves an installed version 3 available for older checkouts), then
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the
@@ -1224,7 +1225,7 @@ Install the parts the user chose in step 1:
 - **Spelling dictionaries of the typo check** (optional): the system's `hunspell` or `aspell` dictionaries
   (`hunspell-fr`, `aspell-de`...), when installed, list the words they do not know, which a model then judges. They
   use a few MiB of memory for a fraction of a second.
-- **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
+- **Write-Up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.
   On Linux, provide writable disk space for compiler output. If the temporary

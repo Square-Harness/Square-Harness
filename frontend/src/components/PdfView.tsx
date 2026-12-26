@@ -23,6 +23,8 @@ const DECODERS = '/pdfjs/'
 const CHUNK = 64 * 1024  // the smallest piece asked for (measured: larger pieces fetch more of a scan)
 const PAD = 12
 const ZOOM = 1.2
+/** The pages read for the width of the text: the first ones, where an article has a full line. */
+const READ_FOR_WIDTH = 3
 /** The point of the pages held under the fingers by a pinch: in the scrolled pages, and in the panel's view. */
 type Pinch = { x: number; y: number; left: number; top: number }
 
@@ -33,7 +35,9 @@ type OutlineNode = Awaited<ReturnType<PDFDocumentProxy['getOutline']>>[number]
 /** A link of a page: its box in the page's own size, and where it leads (a place of the PDF, or a web address). */
 type PageLink = { box: { left: number; top: number; width: number; height: number }; url?: string; dest?: OutlineNode['dest'] }
 const webAddress = (url: unknown): url is string => typeof url === 'string' && /^https?:\/\//i.test(url)
-type Loaded = { pdf: PDFDocumentProxy; lib: Pdfjs; outline: OutlineNode[] | null }
+/** Where the text stands between the left and right edges of a page, in PDF points. */
+type Column = { left: number; right: number }
+type Loaded = { pdf: PDFDocumentProxy; lib: Pdfjs; outline: OutlineNode[] | null; column: Column | null }
 
 let loading: Promise<Pdfjs> | null = null
 /** pdf.js, loaded on first use (its own chunk), with its worker from this origin and no WebAssembly (the page's
@@ -43,9 +47,28 @@ function pdfjs() {
   return loading
 }
 
+/** The column of a document's text, or null when its pages are not those of a text: slides, a drawing with a few words,
+ * a scan. Text set sideways (a stamp in the margin) is not part of it. */
+async function textColumn(pdf: PDFDocumentProxy): Promise<Column | null> {
+  let left = Infinity, right = 0, width = 1
+  for (let n = 1; n <= Math.min(pdf.numPages, READ_FOR_WIDTH); n++) {
+    const page = await pdf.getPage(n), viewport = page.getViewport({ scale: 1 })
+    if (viewport.width > viewport.height || viewport.rotation) return null
+    width = Math.max(width, viewport.width)
+    for (const item of (await page.getTextContent()).items) {
+      if (!('str' in item) || !item.str.trim() || item.transform[1]) continue
+      const [x] = viewport.convertToViewportPoint(item.transform[4], item.transform[5])
+      left = Math.min(left, x)
+      right = Math.max(right, x + item.width)
+    }
+  }
+  return right - left >= width / 2 ? { left, right } : null
+}
+
 /**
  * Every PDF the app shows, drawn by pdf.js: pages fit to the panel's width (or zoomed), drawn as they come into
- * view, with their text selectable. Its outline (bookmarks), when it has one, opens over the pages from the button
+ * view, with their text selectable. In a panel narrower than the page, a text is fitted by its lines, the margins out
+ * of view on both sides; the percentage in the toolbar gives the whole page, and back. Its outline (bookmarks), when it has one, opens over the pages from the button
  * left of the zoom, as in the browser's viewer. `place` is scrolled to on opening, and a SyncTeX box flashes there;
  * Cmd+click (Ctrl+click) on a page gives that point to `onSource` (a PDF with a LaTeX source); `handle` lets the
  * header ask for the reader's point: the place the switch or the outline landed on, or the last point clicked, until
@@ -70,7 +93,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
   const outlineButton = useRef<HTMLButtonElement>(null)
   const outlineId = useId()
   const [failed, setFailed] = useState<Error | null>(null)
-  const [zoom, setZoom] = useState<number | 'fit'>('fit')
+  const [zoom, setZoom] = useState<number | 'fit' | 'page'>('fit')
   const [width, setWidth] = useState(0)
   const [flash, setFlash] = useState<{ page: number; box: [number, number, number, number]; key: number } | null>(null)
   // The reader's point while they have not scrolled away from it: where the switch landed, or the last click. A place
@@ -135,9 +158,11 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
         }
       }
       const outline = await pdf.getOutline().catch(() => null)
+      // Not for a PDF read in pieces: its pages are not fetched before they are shown.
+      const column = size && size > PIECES_FROM ? null : await textColumn(pdf).catch(() => null)
       if (!controller.signal.aborted) {
         setSizes(measured)
-        setDoc({ pdf, lib, outline: outline?.length ? outline : null })
+        setDoc({ pdf, lib, outline: outline?.length ? outline : null, column })
       }
     })().catch(fail)
     return () => { controller.abort(); void task?.destroy() }
@@ -156,7 +181,10 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
   const widest = useMemo(() => sizes.reduce((max, page) => Math.max(max, page.width), 1), [sizes])
   // Fit to the width, a pixel short of it: a fractional overflow would add a horizontal scroll bar, shrink the
   // panel's height, and so on. (The vertical scroll bar's room is kept free: scrollbar-gutter in PdfView.css.)
-  const scale = zoom === 'fit' ? Math.max(0.2, Math.floor(width - 2 * PAD - 2) / widest) : zoom
+  const room = Math.floor(width - 2 * PAD - 2), whole = Math.max(0.2, room / widest)
+  const column = whole < 1 ? doc?.column : null
+  const scale = zoom === 'page' || zoom === 'fit' && !column ? whole
+    : zoom === 'fit' ? Math.max(whole, Math.min(1, room / (column!.right - column!.left))) : zoom
   const tops = useMemo(() => {
     let next = PAD
     return sizes.map((page) => {
@@ -252,6 +280,12 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
     } else box.scrollTop = moved(old.top)
     now.top = box.scrollTop
   }, [tops, scale, pointTop])
+
+  // Fitted by its lines, a page is wider than the panel: the text is put in its middle.
+  useLayoutEffect(() => {
+    const box = scroller.current
+    if (box && column && zoom === 'fit') box.scrollLeft = PAD + (column.left + column.right) / 2 * scale - box.clientWidth / 2
+  }, [column, zoom, scale, width])
 
   // A pinch on a trackpad (Chrome and Firefox send it as a wheel with ctrlKey, Safari as gesture events) zooms the
   // pages at the fingers. The pages scale as a picture while it lasts (the page layout and the bitmaps would be redone
@@ -424,8 +458,8 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
         aria-label="Outline" onClick={() => setOutlineOpen(!outlineOpen)}><OutlineIcon size={16} /></button>}
       <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom out" title="Zoom out" disabled={!doc}
         onClick={() => setZoom(Math.max(0.25, scale / ZOOM))}>−</button>
-      <button type="button" className="btn btn-quiet btn-small" aria-pressed={zoom === 'fit'} disabled={!doc}
-        onClick={() => setZoom('fit')} title="Fit the page width to the panel">{Math.round(scale * 100)}%</button>
+      <button type="button" className="btn btn-quiet btn-small" disabled={!doc} onClick={() => setZoom(column && zoom === 'fit' ? 'page' : 'fit')}
+        title={column && zoom === 'fit' ? 'Show the whole width of the page' : column ? 'Fit the lines of the text to the panel' : 'Fit the page width to the panel'}>{Math.round(scale * 100)}%</button>
       <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom in" title="Zoom in" disabled={!doc}
         onClick={() => setZoom(Math.min(5, scale * ZOOM))}>+</button>
       {doc && <label className="pdf-view-page muted small">Page
@@ -446,7 +480,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       </div>
       {/* Kept while hidden: the entries opened stay open, as in the browser's viewer. */}
       {outline && <nav id={outlineId} className="pdf-outline" aria-label="Outline" hidden={!outlineOpen}
-        onKeyDown={(event) => { if (event.key === 'Escape') { setOutlineOpen(false); outlineButton.current?.focus() } }}>
+        onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); setOutlineOpen(false); outlineButton.current?.focus() } }}>
         <OutlineList items={outline} onGo={(dest) => void goTo(dest)} />
       </nav>}
     </div>
@@ -517,7 +551,9 @@ function PdfPage({ doc, number, size, scale, root, flash, onClick, onLink, onSiz
       const own = page.getViewport({ scale: 1 })
       onSize(number, { width: own.width, height: own.height })
       const viewport = page.getViewport({ scale })
-      const ratio = window.devicePixelRatio || 1
+      // Below its own size a page is drawn finer than the screen (as at 200%): drawn at the screen's own resolution, the
+      // thin strokes of small mathematics, a minus sign in an exponent, disappear.
+      const ratio = Math.max(window.devicePixelRatio || 1, Math.min(2, 2 / scale))
       const target = canvas.current
       target.width = Math.floor(viewport.width * ratio)
       target.height = Math.floor(viewport.height * ratio)
@@ -573,4 +609,36 @@ function PdfPage({ doc, number, size, scale, root, flash, onClick, onLink, onSiz
     {flash && flash.box[1] < size.height && <span key={flash.key} className="pdf-flash" aria-hidden="true" style={{ left: flash.box[0] * scale - 4,
       top: flash.box[1] * scale - 2, width: flash.box[2] * scale + 8, height: flash.box[3] * scale + 4 }} />}
   </div>
+}
+
+/** The largest a picture of a figure is drawn, in CSS pixels, and how much a small one is enlarged. */
+const PICTURE = { width: 560, height: 320, scale: 1.6 }
+
+/** The first page of a figure's PDF as a picture, to see it where its card is. Nothing while it loads, nor when it cannot
+ * be drawn: the card's buttons open the file. */
+export function PdfPicture({ path, sha256, label, onOpen }: { path: string; sha256: string; label: string; onOpen: () => void }) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    let task: ReturnType<Pdfjs['getDocument']> | null = null
+    ;(async () => {
+      const [lib, response] = await Promise.all([pdfjs(), apiFetch(fileRawUrl(path, sha256), { signal: controller.signal })])
+      if (!response.ok) return
+      task = lib.getDocument({ data: new Uint8Array(await response.arrayBuffer()), useWasm: false, wasmUrl: DECODERS })
+      const page = await (await task.promise).getPage(1)
+      const own = page.getViewport({ scale: 1 })
+      const scale = Math.min(PICTURE.width / own.width, PICTURE.height / own.height, PICTURE.scale)
+      const viewport = page.getViewport({ scale: scale * Math.max(2, window.devicePixelRatio) })
+      const target = canvas.current
+      if (!target || controller.signal.aborted) return
+      target.width = Math.ceil(viewport.width)
+      target.height = Math.ceil(viewport.height)
+      await page.render({ canvas: target, viewport }).promise
+      if (!controller.signal.aborted) setWidth(Math.ceil(own.width * scale))
+    })().catch(() => { if (!controller.signal.aborted) setWidth(0) })
+    return () => { controller.abort(); void task?.destroy() }
+  }, [path, sha256])
+  return <button type="button" className="pdf-picture" hidden={!width} aria-label={label} onClick={onOpen}>
+    <canvas ref={canvas} style={{ width }} /></button>
 }
