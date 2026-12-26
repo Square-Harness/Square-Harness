@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The Memory page no longer loses what you type (bug-reports#38). Closing the
+  page or a note with an unsaved edit asks first. If the note, or your
+  instructions, change or disappear in another window meanwhile, your text
+  stays and you choose which version to keep; the page can always be closed.
+- A file dropped on **Import memory** is read there. It used to be attached to
+  the message behind the dialog, or saved in the workspace. While any dialog is
+  open, a dropped file no longer goes to the page behind it.
+- A note you wrote and the Assistant changed says "modified by the Assistant"
+  instead of "written by you".
+- Starting a second interface under the same `--gui-root` no longer erases the
+  text that Undo needs in the first one.
+
 - When you select Proof, Literature, Explain, TikZ or Investigate yourself, a
   request that says nothing about sources is much less often misread as asking
   for no web access. The model now reasons before it decides this. It still

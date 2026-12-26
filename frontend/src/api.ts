@@ -75,6 +75,8 @@ export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
 export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string
   /** Who wrote its current text; '' for a note older than the field. */
   by: '' | 'user' | 'assistant' | 'review' | 'import'
+  /** A note of the user that the Assistant has changed since. */
+  edited: boolean
   /** Why the note's file cannot be read (edited by hand, damaged): it can only be deleted here. */
   problem?: string }
 /** A preference file that cannot be read: its path from `.mathagent`, and what that means, said to the user. */
