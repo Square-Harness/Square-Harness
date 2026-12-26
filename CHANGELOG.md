@@ -65,7 +65,9 @@
 - A worker pauses if its saved inputs or progress become unavailable. Resume
   tries again when the files are back. Stopping a worker from an earlier
   message keeps its timeline and usage on one card. If the worker reports its
-  result twice, the conversation keeps the first result.
+  result twice, the conversation keeps the first saved result. After a
+  truncated result file, Resume can save a fresh result. Stop all still
+  works if an obsolete worker file is busy.
 
 - Repeating a message in a new turn no longer interrupts a worker reading
   the conversation. When a planned review was blocked but a separate review

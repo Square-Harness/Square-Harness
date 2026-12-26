@@ -2688,7 +2688,11 @@ write cannot lose a finished result: the next write that touches the runs, or
 the end of the Assistant's step, records it once (`store._settle_ends`,
 `settle_runs`). With neither, the run reads paused until Resume or a new
 message. The first saved outcome wins even if a second arrives before the
-chat write succeeds. Restore a stopped worker's view before archiving an
+chat write succeeds. A fresh outcome can replace an empty file or broken
+JSON with the expected event header. Preserve unfamiliar formats and propagate read errors without
+overwriting the file (`_keep_outcome`). Cleanup after a successful save
+is best effort even when settling a late duplicate before Stop all.
+Restore a stopped worker's view before archiving an
 older chain in the same save (`_release_ended`, `_archive_closed`).
 Remove files when no saved state needs them (`_sweep_runs`). Deleting
 a conversation marks its folder first, so an interrupted deletion finishes
