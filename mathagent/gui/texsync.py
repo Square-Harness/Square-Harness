@@ -104,6 +104,13 @@ def verified_build(root, tex, source_sha, pdf_sha):
     return (meta, data) if _linked(meta, source_sha, pdf_sha) else None
 
 
+def built_here(root, tex, pdf_sha):
+    """Whether these exact bytes are the last PDF built here from this path. The user can have edited the source
+    in another program since: the PDF is still this document's, and a new build can replace it."""
+    meta = _record(root, tex)[0]
+    return meta is not None and pdf_sha is not None and meta.get('pdf_sha') == pdf_sha
+
+
 def pair_of(base, root, relative, *, digest=None):
     """Return a partner only for a recorded build. A name match alone never enables source navigation."""
     try:

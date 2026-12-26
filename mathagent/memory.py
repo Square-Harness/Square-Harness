@@ -1485,7 +1485,7 @@ class Memory:
             if self.on_open is not None:
                 # The answer will be a report of it, in the Assistant's words: the interface offers the conversation itself.
                 self.on_open({'conversation': row})
-            # No `written_by`: like a note, this text stays out of the workers' copies of the turn (orchestrator._without_notes).
+            # No `written_by`: like a note, this text stays out of the workers' copies of the turn (conversation_view.without_notes).
             return {'path': path, 'earlier_conversation': _line(row['title'], DESCRIPTION_CHARS),
                     'last_changed': row['updated_at'][:10], **self._window(text, args, budget),
                     'reminder': EARLIER + (' ' + FOREIGN if foreign else '')}

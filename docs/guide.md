@@ -659,6 +659,8 @@ answers cannot change what the harness is allowed to do:
 
 <!-- server -->
 - If the Assistant proposes an edit missing from the plan, it asks you to confirm.
+  If you ask for a new file and already have one of that name, yours stays as it is.
+  The new file gets a number, and what the same request does next concerns the new one.
   When the plan misses a new file, Square can save it directly if you named it
   and a separate check confirms the request. An unrequested new file needs your approval,
   except for a Write-up, a summary or a figure that the Assistant prepares for your request;
@@ -1528,7 +1530,9 @@ refused with a short message and the buttons redraw to the current state.
   **View the PDF** uses SyncTeX to match a source line to its page. It
   rebuilds a verified PDF after you save edits in the app or change a local
   input. If the build fails, you stay in the editor and the PDF is preserved.
-  Changing the source outside the app can require confirmation again.
+  Changing the source outside the app can require confirmation again. A revision
+  does not ask: it replaces the PDF if that PDF was built here, and keeps the old
+  one with the earlier version.
   **View the PDF** and **Download PDF** on a document in an earlier
   message also check the latest saved version. If a different PDF took
   its place, the buttons open the source so you can check it. If the file
@@ -1975,7 +1979,10 @@ it, and what you change in it.
    message sent while a reply is being written is answered right after it.
 2. **Results come back by themselves.** When a job ends, the Assistant reads its
    result and reports it in a new message, or starts the next piece of work.
-   Each result goes back to the message it answers.
+   Each result goes back to the message it answers. If the planned review
+   could not start, the delivery notice can also show that a separate review
+   finished on the same versions of the files given to the report writer.
+   Open the review card to see what it checked.
 3. **Pause, Resume and Stop**, on the right of the text box, act on everything
    in the conversation, the reply being written included; Pause turns into
    Resume when only paused work is left. A reply paused before it wrote anything
@@ -1985,15 +1992,21 @@ it, and what you change in it.
    answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume** continues it. A job whose progress cannot be saved (a full
-   disk) pauses the same way before its next model call. Once a conversation
-   reaches 16 MiB, the interface refuses new messages, card starts and reviews
-   before calling the model. This counts the full conversation after restoring
+   disk) pauses the same way before its next model call. If a worker cannot
+   read its saved inputs or progress, restore access to the files and press
+   **Resume** to continue from its last saved step. Stopping an older worker
+   keeps its saved timeline and usage on its card.
+   Once a conversation reaches 32 MiB, the interface refuses new messages,
+   card starts and reviews before calling the model. This counts the full conversation after restoring
    repeated text, so the file on disk may be smaller. A Linux server running
    low on memory can refuse a request earlier. You can try again after other
    work finishes. Your draft stays in the box so you can copy it into a new
    chat. Work already in progress can still be saved up to 64 MiB, counting
    the full conversation. If a reply would exceed that limit, it may not appear
-   in the conversation even after you click **Resume**.
+   in the conversation even after you click **Resume**. The work of running
+   workers is saved apart and does not count, so many of them can run in a long
+   conversation. If a finished result cannot be added to the conversation at
+   once (a full disk), it is kept and added at the next save.
    After a restart, work that was running comes
    back paused and nothing starts until **Resume**; work begun on another
    model endpoint waits, with a line (or, for a job, its card) saying why, until
@@ -2195,7 +2208,10 @@ labelled ideas from earlier work, including results obtained earlier in the
 same message and earlier proof attempts with their objections. The independent
 reviewer receives none of these, nor an answer that reported an earlier proof
 or review: it sees the candidate and verifies it against the shared task and
-sources. A proof whose sources cannot fit the model's context with its review
+sources. To check a definition, it can open the text files, web pages and
+calculations that the Assistant opened earlier in the conversation. A worker's
+answer reaches it only if it was shown to you as the reply. A proof whose
+sources cannot fit the model's context with its review
 is refused before it starts. The Proof page's **Sources** tab shows **Original request**
 and, when the delegation differs from it, **Prepared task**.
 
@@ -2207,7 +2223,9 @@ can discuss related results separately.
 
 A request to prove that names no statement ("Prove the lemma.", with nothing in
 the message, its files or the conversation to say which) gets a question asking
-for the statement instead of a Proof job. When you explicitly ask to attempt
+for the statement instead of a Proof job. A term that the Assistant does not
+know is not a reason to ask when web access is allowed: the Proof can search the
+literature for it. When you explicitly ask to attempt
 a famous open problem despite its status, the Assistant can start Proof
 directly. Otherwise it can explain what is known, and **Start the proof**
 lets you run it anyway. The offer is a proposed Proof: the button starts it with
@@ -2426,7 +2444,18 @@ Both roles can search scholarly databases directly, open a paper and inspect the
 relevant passage. A request to use only the attached manuscript also applies
 to evidence gathered during that proof.
 
-Every version is kept, and the first answer is never lost. The default is five solver attempts. You can change the attempt and time limits. “Response reviewed” means the verifier found
+Every version is kept, and the first answer is never lost. If no attempt passes
+its review, the Assistant receives all of them: the exact task, each attempt with
+its own objections, the evidence used and any text left unfinished when the
+proof stopped. It can read them again later, also after a restart, and so can a
+new proof or a worker that explores the same question. An independent reviewer
+is not given it. An objection is a reviewer's reading, not a
+refutation, and an unfinished text is an idea to check. If a file changed since
+the proof read it, the record says so. A proof can look up papers. It does not put eight
+consecutive words of its sources or of the conversation in a public search. A
+paper whose long title it knows only from there is looked up by its identifier or
+with other words. The default is five solver attempts. You can change the
+attempt and time limits. “Response reviewed” means the verifier found
 no blocking mathematical issue in the selected response; any nonblocking notes
 remain visible in its review and report. The response can prove the statement or
 refute it with a counterexample; this status does not assert the statement is
@@ -2445,7 +2474,9 @@ output. An unfinished generation follows a separate continuation path, which
 does reuse saved reasoning notes, or a labelled ending excerpt when necessary.
 
 Square Harness checks a passing review in code before calling the response a
-model-reviewed proof or refutation. The verifier assesses the requested statement.
+model-reviewed proof or refutation. The verifier assesses the statement of this Proof. When Square Harness
+splits a large request, that statement can be one lemma or one half of your theorem: its verdict then covers that part
+only. A part that quietly weakens your claim is rejected.
 Mentioning an open question about a different case does not override that assessment.
 A claim that relies on executing code must be backed by the recorded experiment.
 The verifier still has to check what the calculation establishes. Sampling a
@@ -2696,7 +2727,8 @@ requests to arXiv.
 
 A hosted response can repeat a passage while the connection stays active.
 Square Harness stops sustained repetition in the answer or reasoning,
-including repeated labels, symbols and uninterrupted whitespace. Proof
+including repeated labels, symbols and uninterrupted whitespace. The plan of
+a request is made once more. Proof
 retains the candidate and completed checks and retries the affected step.
 A second repetition leaves the job available to resume.
 
@@ -2735,6 +2767,19 @@ of a line. Keep-alives and empty tool fragments do not extend those limits.
 
 The review kinds work on a proof you paste, or on a manuscript you attach
 (TeX gives the best results: formulas extracted from a PDF can be garbled).
+
+You can also ask that somebody else check an argument of the conversation, in
+any subject: "have my reasoning about the heating costs challenged". A Quick
+review then reads your exact words, not the Assistant's replies, so it does not
+know what the Assistant thinks of the argument. If something it needs is
+missing, the report says so. Name the message if the conversation holds several
+arguments.
+
+The reviewer of a file is independent in the same way. It gets the file, your
+messages, and the sources and computations of the conversation. It does not get
+the Assistant's replies, an earlier verdict or what the writer said of its own
+changes. If it must know a convention that only the Assistant wrote, ask for that
+in your request.
 
 If a TeX archive contains several papers, name the document to read, for
 example `supplement.tex`. The reader follows its inputs within the archive.
@@ -2933,7 +2978,9 @@ the checker reads a copy of the LaTeX source delivered by Write-up. You can
 also ask it to check the original paper instead. A report on a download
 has no boxes to tick for edits, since the download has no file in your
 folder to change. If the document fails to compile, or a draft is waiting
-for your decision about a mathematical review, the check stays blocked.
+for your decision about a mathematical review, a check planned after it does
+not start by itself. The Assistant can still read the draft, correct it, finish
+it and have it checked, or tell you what is missing.
 
 Write-up and its summary form can justify a requested specialization from the supplied
 hypotheses. Their mathematical fidelity check examines the derivation and
@@ -3514,7 +3561,11 @@ Changes a file of your folder when you ask for a change to it: fix a bug,
 rename a variable, complete or shorten a section, make a proof more detailed,
 reorganise notes, translate a passage or the whole file. Revise keeps the
 document: its plan stays, and the change takes its style from the text around
-it. When you ask for another document (a 15-minute talk turned into a
+it. It can put in a repair that a review or you proposed, once it has checked it
+against the hypotheses of the file, and it never changes a statement to make a
+repair fit. The reply names the arguments that no reviewer has passed. If one of
+several changes cannot be made and the others stand without it, they are saved
+and the reply names the missing one. When you ask for another document (a 15-minute talk turned into a
 50-minute one for specialists, a talk reorganised around its applications, a
 draft rebuilt as one coherent paper, a draft turned into a short announcement),
 a write-up writes a new file from the existing one, which stays as it is; for
@@ -3992,6 +4043,7 @@ Everything is saved in your folder under `.mathagent/`:
 | `investigations/` | Investigation statements, task records and final reports, removed with their owning conversation |
 | `answers/` | Delegated chat-worker answers, removed with their owning conversation |
 | `index/experiments/` | Experiment records retained when older sandbox artifacts are pruned |
+| `runs/` | What running workers were given, their progress and their results until the conversation has them |
 | `experiments/` | Sandbox runs |
 | `literature/` | Cache of downloaded sources |
 | `memory/` | The Assistant's notes for each project. The notes about you, your standing instructions and the memory switches are in the `.mathagent/memory/` folder of `--gui-root` |
@@ -4003,7 +4055,10 @@ work.
 
 Back up the workspace before updating. Conversations in the old format
 remain readable. On the next save, the app may store repeated text once.
-Earlier releases cannot open files saved in this new format.
+Earlier releases cannot open files saved in this new format. Work in progress is
+kept in `runs/`, next to `chats/`: back up both. Version 1.5.0 refuses to open a
+conversation saved with unfinished work by a later version. Finish or stop that
+work before you go back to 1.5.0.
 
 What leaves your computer:
 

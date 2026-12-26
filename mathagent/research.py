@@ -24,7 +24,7 @@ from .reporting import usage_footer
 from .agent import AgentError, with_worker_notes, worker_messages
 from .backends import MeasuredStreamCancellation, RepetitionLoop, TokenBudgetError
 from .literature import LiteratureError, UNLIMITED_SOURCE
-from .source_tasks import scoped_literature
+from .source_tasks import ONE_PART, scoped_literature
 from .ledger import MAX_FILE_BYTES, _atomic_write, _bytes, _directory, _publish_job, _read, _regular, _now, _ID, MAX_STREAM_BYTES
 from .proof import count_input
 from .tools import editor_lines, schema, unicode_source, is_source_archive
@@ -35,7 +35,7 @@ from .model_limits import (input_limit, is_ds4, output_limit, substantive_output
                            HOSTED_DS4, ProviderChanged)
 from .deepinfra import (DeepInfraGenerationError, DeepInfraRefusal, TesterAllowanceInsufficient, check_dispatch,
                         rejected_before_inference, retry_generation_call)
-from . import images
+from . import conversation_view, images
 
 
 class ResearchBudget(AgentError):
@@ -157,14 +157,11 @@ def _reference_snapshot(value):
 def _reference_prompt(value):
     """Render exact context once, retaining the full snapshot for storage.
 
-    Assistant history is normally a prefix of messages. Reference that prefix
-    instead of sending every earlier report twice. Nonduplicate history stays
-    verbatim, including native tool identifiers and any additional fields.
+    Older snapshots can include the history as a prefix of messages. Reference
+    it once. Separate turns stay verbatim, even when the user repeats a request.
     """
     context, _, _ = _reference_snapshot(value)
-    history = context.get('history')
-    if type(history) is list and context['messages'][:len(history)] == history:
-        context['history'] = {'same_as_messages_prefix': len(history)}
+    conversation_view.compact_history(context)
     return json.dumps(context, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
@@ -177,7 +174,7 @@ def research_assignment(context, sources, room, objective):
             + '\n\nDelegated objective (assistant proposal):\n' + objective
             + '\nUse the user messages, including earlier turns, for the actual question and constraints. '
               'Preserve the direction of claims. Check speculative leads independently and flag conflicting '
-              'restatements. Never attribute a lead to the user on the strength of the assignment.')
+              'restatements. Never attribute a lead to the user on the strength of the assignment. ' + ONE_PART)
 
 
 def _working_reference_prompt(value, source_files=(), *, room=None):

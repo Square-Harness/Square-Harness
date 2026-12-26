@@ -50,6 +50,9 @@ QUOTA_HOSTS = {'api.semanticscholar.org': 'semantic_scholar', 'api.crossref.org'
                'api.search.brave.com': 'brave', 'mcp.exa.ai': 'exa', 'api.mwmbl.org': 'mwmbl'}
 _RATE_LOCK = threading.Lock()
 _LAST_REQUEST = {}
+# Most sites that set a delay between two pages ask for 30 seconds or less. One asked for 1,200, and the reader held its
+# worker that long. Beyond a minute the caller decides: read something else, or come back.
+SITE_WAIT = 60
 _HOST_LOCKS = {}
 MAX_BYTES = 10_000_000  # a download, a cache file, a local text manuscript (a local PDF: LOCAL_PDF_BYTES)
 # Scholarly hosts whose plain-HTTP links (old papers, MathSciNet exports, .bib files) are read over HTTPS.
@@ -536,6 +539,57 @@ def _fold(text):
     return ''.join(c for c in text if not unicodedata.combining(c)).casefold()
 
 
+# Chinese, Japanese, Thai, Lao, Burmese and Khmer leave no space between words. About two of their characters make one.
+_UNSPACED = '\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff'
+
+
+def search_words(text):
+    return re.findall(rf'(?=\w)[{_UNSPACED}]|[^\W{_UNSPACED}]+', _fold(text))
+
+
+def phrase(words):
+    return ' ' + ' '.join(words) + ' '
+
+
+def _length(words):
+    """In words. A character of a script without spaces counts for half."""
+    return sum(.5 if re.match(f'[{_UNSPACED}]', word) else 1 for word in words)
+
+
+def private_phrases(text):
+    """A private text as `repeats` reads it: as it stands, and without its LaTeX commands, which would break a sentence.
+    An address or a DOI in it is not private prose."""
+    from .proof_tools import ADDRESS
+    text = ADDRESS.sub(' ', text)
+    plain = re.sub(r'\\[`\'^"~=.]\s*\{?([A-Za-z])\}?|\\[uvHck]\s*\{([A-Za-z])\}', lambda m: m.group(1) or m.group(2), text)
+    return [phrase(search_words(text)), phrase(search_words(re.sub(r'\\[a-zA-Z]+|[{}$~_]', ' ', plain)))]
+
+
+def repeats(query, private, requested, public=()):
+    """Whether a search copies five words in a row, or all of three or four, from a private text and not from the request.
+    The texts are given as phrases. `public`: titles that a public index returned. A file that cites a work does not make
+    its title private. A title of fewer than five words is too common to tell a citation from the user's own sentence."""
+    if public := [title for title in public if _length(title.split()) >= 5]:
+        text = phrase(search_words(query))
+        for title in public:
+            text = text.replace(title, ' \0 ')
+        requested += ''.join(public)
+        return any(repeats(part, private, requested) for part in text.split('\0'))
+    words = search_words(query)
+    sizes = [.5 if re.match(f'[{_UNSPACED}]', word) else 1 for word in words]
+    long = min(5, sum(sizes))
+    if long < 3:
+        return False
+    for start in range(len(words)):
+        end = next((n for n in range(start + 1, len(words) + 1) if sum(sizes[start:n]) >= long), None)
+        if end is None:
+            return False
+        run = phrase(words[start:end])
+        if run not in requested and any(run in text for text in private):
+            return True
+    return False
+
+
 LABEL_WORDS = r'(?:theorem|thm|lemma|proposition|prop|corollary|cor|remark)'
 
 
@@ -979,6 +1033,7 @@ class LiteratureTools:
         self._last_request = {}
         self.down = set()  # sources that kept failing: not asked again until DOWN_COOLDOWN has passed
         self._down_at, self._strikes = {}, {}
+        self.public_titles = set()  # of the records that public indexes returned: a search can repeat them (phrase)
         self.on_budget_change = None
         self._budget_lock = threading.RLock()
         self._budget_parent = None
@@ -1005,6 +1060,15 @@ class LiteratureTools:
         # Independent verifiers debit their own persisted counters and the parent job on actual use.
         self._budget_parent = parent
         self._budget_lock = parent._budget_lock
+
+    def share_findings_with(self, parent):
+        """What one reader learned about the public services holds for the others: which of them refuses requests, and which
+        titles are public. What it read and concluded stays its own."""
+        self._transport_lock, self.public_titles = parent._transport_lock, parent.public_titles
+        self.down, self._down_at, self._strikes = parent.down, parent._down_at, parent._strikes
+
+    def _published(self, records):
+        self.public_titles.update(phrase(search_words(r['title'])) for r in records if isinstance(r.get('title'), str))
 
     def _remaining(self, key):
         limit = self.max_requests if key == 'requests' else self.max_chars
@@ -1334,6 +1398,7 @@ class LiteratureTools:
             result['results'] = [r for r in result['results'] if not self._record_excluded(r)]
         if provider == 'zbmath':
             result['results'] = self._unhide(result['results'])
+        self._published(result['results'])
         if provider == 'arxiv':
             for record in result['results']:
                 self._arxiv_status(record, cache_only=True)
@@ -1607,6 +1672,7 @@ class LiteratureTools:
             result = self._lookup_record(key)
             if not self._record_excluded(result.get('record') or {}):
                 record = result.get('record') or {}
+                self._published([record])
                 if result.get('found') and record.get('latest_version'):
                     self._arxiv_status(record, cache_only=not verify_status)
                 return result
@@ -2453,6 +2519,8 @@ class LiteratureTools:
                     return self._open_document(canonical, url, arxiv_id, cache_only, section_offset, 'pdf')
                 if metadata:
                     metadata['cached'] = True
+                    metadata['note'] = (f"This is the copy saved on {metadata.get('retrieved_at') or 'an earlier date'}. The source was not "
+                                        'contacted now, so this does not show that it can still be read or is unchanged.')
                     if stale:
                         metadata['stale_cache'] = True
                     return self._document_summary(metadata, section_offset)
@@ -3368,10 +3436,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             raise LiteratureError('Source download host is outside the permitted arXiv origins')
         provider = QUOTA_HOSTS.get(original_host)
         with self._transport_lock:
+            self._refuse_down(provider)
             if provider in self.down:
-                since = self._down_at.get(provider)
-                if since is None or time.monotonic() - since < DOWN_COOLDOWN:
-                    raise LiteratureError(f'{provider} unavailable earlier in this session; use cached evidence or another provider', code='source_unavailable')
                 # A rate limit or an outage may have passed: one probe, and one more failure marks it down again.
                 self.down.discard(provider)
                 self._strikes[provider] = STRIKES - 1
@@ -3401,6 +3467,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
             if rules:
                 interval = max(interval, rules.delay)
             rate_host = ('export.arxiv.org' if api else 'arxiv.org') if arxiv else host
+            if url.endswith('/robots.txt'):
+                rate_host += '/robots.txt'  # reading the rules of a site is not reading one of its pages
             with _RATE_LOCK:
                 host_lock = _HOST_LOCKS.setdefault(rate_host, _Gate())
 
@@ -3434,6 +3502,10 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                                 reserve()
                                 _LAST_REQUEST[rate_host] = time.monotonic()
                                 break
+                        if delay > SITE_WAIT:
+                            raise LiteratureError(f'{host} asks for {interval:.0f} seconds between two pages. The next one can be '
+                                                  f'read in {int(delay) + 1} seconds. Nothing was requested. Use what was read, '
+                                                  'another source, or ask again after that time.', code='source_unavailable')
                         self._pause(delay)
                 self._persist_usage()
             try:
@@ -3442,6 +3514,8 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                         reserve()
                         self._persist_usage()
                     with host_lock.hold(self.urgent, cancelled):
+                        # Another request can have found arXiv closed while this one waited for its turn.
+                        self._refuse_down(provider, code='source_admission')
                         try:
                             status, response_headers, body = arxiv_gate.transfer(
                                 api, interval, self._pause, admit, send, ARXIV_BACKOFF[min(retries, 1)])
@@ -3520,6 +3594,11 @@ with open(sys.argv[2], 'w', encoding='utf-8') as out:
                     if field in response_headers:
                         _policy_headers[field] = response_headers[field]
             return body, response_headers.get('content-type', '').lower(), url
+
+    def _refuse_down(self, provider, *, code='source_unavailable'):
+        since = self._down_at.get(provider)
+        if provider in self.down and (since is None or time.monotonic() - since < DOWN_COOLDOWN):
+            raise LiteratureError(f'{provider} unavailable earlier in this session; use cached evidence or another provider', code=code)
 
     def _strike(self, provider, *, permanent=False):
         """Count a failed request; a provider is marked down after STRIKES failures in a row (each already retried)."""

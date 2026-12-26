@@ -631,7 +631,9 @@ class SurveyRunner(ResearchRunner):
             issues.append('the independent reading did not confirm the whole answer')
         if not self._needs_reader() and review.get('unmatched_locators'):
             issues.append('some precise citations could not be matched to the passages. See the job report')
-        if not any((s['cards'].get(str(n)) or {}).get('passages') for n in review.get('cited', [])):
+        own = (not s['settings'].get('online') and not review.get('cited')
+               and re.search(r'\[M\d+:', review['answer']))  # a survey of the user's files alone, which it cites
+        if not own and not any((s['cards'].get(str(n)) or {}).get('passages') for n in review.get('cited', [])):
             issues.append('no primary passage could be linked to the citations' if review.get('version') == 3
                           else 'no cited primary passage was read')
         if s['cuts']:

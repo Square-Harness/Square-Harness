@@ -1041,40 +1041,55 @@ def instructions(name, lines, check_note='', look=False, slides=''):
             'passage before you change it; use read_file only for the other files you need.' + check +
             ' You only write: you cannot search, prove or compute. What you add comes from the objective (it carries the '
             'results of the workers that ran before you), the conversation and the files. Never write a proof, the '
-            'outline of a proof, a computed value or a citation that they do not give. Even a one-line missing '
-            'proof needs a reviewed Proof result. A review identifying a gap cannot supply that result. '
+            'outline of a proof, a computed value or a citation that they do not give. An argument that they do give '
+            'can go in, a repair proposed by a review included, once you have checked each step against the '
+            'hypotheses of the file. Leave it out if a step fails or needs a hypothesis that the file does not '
+            'have. Never change a statement or its hypotheses to make an argument fit unless the '
+            'objective asks for it. '
             'A definition, a rewording, a reorganisation or a translation '
             'is yours to write. If part of the objective needs content they do not give, leave that part out. '
             'You cannot run the file either: never say what running it gives. When the user reports a defect (a bug, '
             'a wrong result, an error), trace the reported behaviour through the code by hand, on the user\'s own '
             'example when there is one, before concluding. If you still cannot find its cause, say what you examined '
             'and that you did not find it. Never answer that the file already works.'
-            ' When you have finished, briefly say what you changed. Only if you left a requested content change '
-            'out, add a final line "UNFINISHED: " followed by that change and its reason. A requested change that the '
-            'file no longer calls for (the passage it names is no longer there, or already says what was asked) is not '
-            'left out: for each, add instead a final line "NOT NEEDED: " followed by that change and why. The '
+            ' When you have finished, briefly say what you changed. Then add a final line for each of these that '
+            'applies, with the change it concerns and why. "NOT REVIEWED: " an argument you wrote in that no reviewer '
+            'has passed. "NOT NEEDED: " a requested change that the file no longer calls for (the passage it names is no '
+            'longer there, or already says what was asked). "LEFT OUT: " a requested change you did not make, when '
+            'the others stand without it: they are saved, and the user reads your line. "UNFINISHED: " the same when '
+            'they do not stand without it: then nothing is saved. The '
             'controller reports validation and compilation separately.')
 
 
-def not_needed(reply):
-    """The requested changes a Revise worker found the file no longer calls for: its "NOT NEEDED:" lines (instructions).
-    The account of a revision is written from its diff, where a change not made cannot appear; these are listed beside
-    it, so that a user who asked for several changes (ticked corrections of a typo check, after the file changed) learns
-    which were not made and why."""
-    # Only the trailing status lines count. The account may itself quote a file or a code block.
-    items = []
-    for line in reversed(str(reply or '').rstrip().splitlines()):
-        if not line.lstrip().startswith('NOT NEEDED:'):
-            break
-        item = readable_summary(line.partition(':')[2])
-        if item:
-            items.append(item)
-    return items[::-1]
+STATED = {'NOT REVIEWED': 'Written in, and passed by no reviewer:',
+          'NOT NEEDED': 'Not changed, because the file no longer calls for it:',
+          'LEFT OUT': 'Asked for and not done:'}
 
 
-def not_needed_text(items):
-    """The not-needed changes as a paragraph of the account; '' when there are none."""
-    return ('Not changed, because the file no longer calls for it:\n' + '\n'.join('- ' + item for item in items)) if items else ''
+def stated(reply):
+    """What a Revise worker declares at the end of its reply (instructions), by label. The account of a revision is written
+    from its diff, where a change not made or an argument not reviewed cannot appear. These are listed beside it."""
+    found, label, quoted = {}, None, False
+    for line in str(reply or '').splitlines():
+        if line.lstrip().startswith('```'):
+            quoted, label = not quoted, None  # the reply may itself quote a file
+            continue
+        if quoted:
+            continue
+        if opened := re.match(r'\W*(?:\d+\W+)?(' + '|'.join(STATED) + r')\b[\s:：*_`|—–-]*(.*)', line):
+            label = opened[1]
+            found.setdefault(label, []).append(opened[2].strip('*_`| '))
+        elif label and line.strip():
+            found[label][-1] += ' ' + line.strip()  # a reason can take several lines, and a list can follow the label
+        elif label and found[label][-1]:
+            label = None
+    return {label: list(dict.fromkeys(readable_summary(t) or t for t in items if t)) or ['(no detail given)'] for label, items in found.items()}
+
+
+def stated_text(found):
+    """These declarations as paragraphs of the account; '' when there are none."""
+    return '\n\n'.join(title + '\n' + '\n'.join('- ' + item for item in found[label])
+                       for label, title in STATED.items() if found.get(label))
 
 
 def fix_prompt(message):

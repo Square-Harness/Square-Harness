@@ -13,13 +13,15 @@ import json
 from pathlib import Path
 import re
 import unicodedata
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
+from .conversation_view import resolve
 from .conversation_sources import instruction_prose, review_paper_urls, without_web_links
 from .router import FIXED_EFFORT
 from .tools import PDF_LOCATORS, PageStarts, editor_lines, pdf_page_label
 from .worker_errors import WorkerInputError
 
+ONE_PART = 'Do only the assigned part of the user request. Other work delivers the rest.'
 
 _FILE = re.compile(r'(?<![\w./-])([\w-][\w.-]*(?:/[\w.-]+)*\.(?:tar\.gz|tgz|tar|gz|pdf|tex|md|txt))(?![\w-]|\.\w)', re.I)
 
@@ -205,10 +207,14 @@ def quoted_clause(value, query):
     """The clause that a decision quotes from the message, or ''."""
     if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
         return ''
-    # A substring from the middle of a clause could silently omit a negation.
-    value, prose = value.strip(), instruction_prose(query)
-    for match in re.finditer(re.escape(value), prose):
-        before, after = prose[:match.start()].rstrip(' \t'), prose[match.end():].lstrip(' \t')
+    # A substring from the middle of a clause could silently omit a negation. Words that the user quotes from elsewhere are
+    # no instruction, but the user's own sentence can contain some.
+    value, prose = value.strip(), instruction_prose(query, mask_literals=True)
+    for match in re.finditer(re.escape(value), query):
+        said = prose[match.start():match.end()]
+        if not said[:1].strip() and value[0] not in '"“«‘`\'' or not any(c.isalnum() for c in said):
+            continue  # inside a quotation, or nothing else than one
+        before, after = query[:match.start()].rstrip(' \t'), query[match.end():].lstrip(' \t')
         boundary = '.,;:!?\n。！？；，'
         if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
             return value
@@ -306,6 +312,22 @@ def exclude_url_keys(library, blocked):
     library.outbound_guard = guard
 
 
+def keep_private(library, context, request):
+    """A worker kept apart can read a text that the user pasted for another one. Its searches may repeat only its assignment."""
+    from .literature import LiteratureError, phrase, private_phrases, repeats, search_words
+    from .proof_tools import outbound_terms
+    private = [form for text in (context['query'], *(m['content'] for m in context['history'])) for form in private_phrases(text)]
+    given, previous = phrase(search_words(request)), getattr(library, 'outbound_guard', None)
+
+    def guard(url):
+        if previous:
+            previous(url)
+        terms = [*outbound_terms(url)[1:], *(value for values in parse_qs(urlsplit(url).query).values() for value in values)]
+        if any(repeats(term, private, given, getattr(library, 'public_titles', ())) for term in terms):
+            raise LiteratureError('This search copies a text of the user that is not in your assignment. Use public terms in your own words.')
+    library.outbound_guard = guard
+
+
 def exclude_file(workspace, name):
     """Remember image exclusions even though image inputs bypass the text/PDF reader."""
     from . import images
@@ -339,21 +361,48 @@ def assignment_workspace(workspace, excluded=()):
     return selected
 
 
-def worker_context(child, action, files):
-    """What a worker knows of the conversation. A list of files limits the files, not the results of this request."""
+def prose(context):
+    """The conversation without what any source or worker returned: it may hold a source this reader must not see."""
+    said = [{'role': m['role'], 'content': m['content']} for m in context.get('history', ())
+            if m.get('role') in ('user', 'assistant') and m.get('content') and not m.get('tool_calls')]
+    later = [{'role': 'user', 'content': m['content']} for m in context.get('messages', ())[1:] if m.get('role') == 'user']
+    return dict(context, history=said, messages=later, messages_scope='current_turn')
+
+
+def worker_context(child, action, files, state=None):
+    """What a worker knows of the conversation. A list of files limits the files, not the results of this request.
+    ``state`` is the request that delegated it. Without it, the context keeps its position in that request's log."""
     context = child['context']
+    if state is not None:
+        context = resolve(state, context)
     if action.get('mode') in ('python_lab', 'web_research'):
         return context  # These already have their own restricted input format.
     isolated = child.get('isolate_sources')
     images = [ref for ref in context.get('images', ()) if ref['name'] in files]
-    if not (isolated or child.get('excluded_sources')):
-        return dict(context, files=files, images=images) if child.get('files_explicit') else context
     if isolated:
-        return {'query': action['request'], 'history': [], 'messages': [], 'messages_scope': 'current_turn',
-                'files': files, 'images': images}
-    history = [{'role': m['role'], 'content': m['content']} for m in context.get('history', ())
-               if m.get('role') in ('user', 'assistant') and m.get('content') and not m.get('tool_calls')]
-    return dict(context, history=history, messages=[], messages_scope='current_turn', files=files, images=images)
+        # It does not read what others found. With the user's files it also needs their words, which can limit the use of
+        # those files, for instance in a search. A Proof works from its statement alone.
+        own = bool(files) and action.get('mode') != 'prove'
+        said = [{'role': 'user', 'content': m['content']} for m in context.get('history', ()) if m.get('role') == 'user'] if own else []
+        return {'query': context['query'] if own else action['request'], 'history': said, 'messages': [], 'isolated': True,
+                'messages_scope': 'current_turn', 'files': files, 'images': images}
+    if child.get('excluded_sources'):
+        context = dict(context if 'seen' in context else prose(context), files=files, images=images)
+    elif child.get('files_explicit'):
+        context = dict(context, files=files, images=images)
+    return context
+
+
+def admit_written(workspace, state):
+    """A limit to the given files leaves out other sources, not what this request wrote: it is read, reviewed and corrected."""
+    if getattr(workspace, 'selected_files_only', False):
+        for child in state.get('children') or ():
+            for receipt in (child.get('document_result') or {}, child.get('revision_result') or {}):
+                if name := (receipt.get('outputs') or {}).get('document'):
+                    try:
+                        workspace.pin_files([name])
+                    except ValueError:
+                        continue
 
 
 def _names_only_outputs(state, decision):
@@ -408,9 +457,10 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
     documents = [name for name in files if not images.is_image(name)]
     if decision.get('web_restriction') == 'given_sources_only':
         # The supplied material: the request's files, and the listed files its plan reads (the routing step took
-        # them from the request). A resumed turn reads them from its saved plan.
+        # them from the request; a plan that is one Proof keeps them as statement_files). A resumed turn reads them from its saved plan.
         plan = decision if 'tasks' in decision else state.get('proof_routing') or {}
-        planned = [name for task in [*(plan.get('tasks') or ()), *(plan.get('later') or ())] if isinstance(task, dict)
+        planned = [name for task in [{'files': plan.get('statement_files')}, *(plan.get('tasks') or ()),
+                                     *(plan.get('later') or ())] if isinstance(task, dict)
                    for name in [*(task.get('files') or ()), task.get('target')]
                    if isinstance(name, str) and '://' not in name and not images.is_image(name)]
         workspace.pin_files(list(dict.fromkeys([*documents, *planned])), selected_only=True)
@@ -722,12 +772,14 @@ def _page_view_note(workspace, names):
 
 
 def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=None, history=(), replay_private=False,
-                    coverage_mode=None, locator=None, reference_checks='', inline_goal=None):
+                    coverage_mode=None, locator=None, reference_checks='', inline_goal=None, untooled=None):
     """Read every fitting attachment in one call, otherwise page in order and retain the findings across calls.
 
     A completed model response acknowledges a page. The next cursor is committed together with its findings,
     so a stopped generation can retry the uncommitted page without skipping it. Hashes bind those cursors
     to the same extracted texts on resume.
+
+    ``untooled`` gives the objective for a call without tools, where the goal points to records that a tool opens.
     """
     from .assistant_budget import AssistantBudget
     from .call_policy import CallContextError
@@ -896,12 +948,12 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         return '\n'.join(parts)
 
     def prompt(source, final, objective=goal, views=False):
-        instruction = ('Answer the original objective using the source text and any earlier reading findings. '
+        instruction = ('Answer the assigned objective using the source text and any earlier reading findings. '
                        'Give source locators for substantive claims. Distinguish material supplied from claims verified.'
                        + (' ' + PDF_LOCATORS if any(str(n).lower().endswith('.pdf') for n in names if isinstance(n, str)) else '')
                        if final else
                        'This is a successive page of the assigned sources. Record updated, compact cumulative findings '
-                       'for the original objective. Preserve earlier findings, exact hypotheses, source locators and '
+                       'for the assigned objective. Preserve earlier findings, exact hypotheses, source locators and '
                        'unresolved checks. Another page follows. Omit process commentary.')
         if final and getattr(agent.workspace, 'review_role', None) == 'researcher':
             instruction = 'Use the attachment to identify missing sources for the author. Follow your research assignment.'
@@ -922,6 +974,10 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         return agent.source_fits(query, tools=tools, minimum=minimum)
 
     previous_size = state.get('page_characters')
+    alone_goal = untooled(goal) if untooled is not None else goal
+    if alone_goal != goal and not fits(prompt(packet(0, min(total, agent.ctx // 4)), False, alone_goal), tools=False,
+                                       minimum=min(2048, agent.ctx // 4)):
+        alone_goal = goal  # it would leave no room for a page: the last call can still open the records
     while True:
         if agent.workspace.cancelled():
             raise KeyboardInterrupt
@@ -931,10 +987,10 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         available = min(agent.ctx, getattr(agent.client, 'remaining_input_tokens', agent.ctx))
         initial_size = max(1, int(min(total, available)))
         end = min(total, start + (previous_size or initial_size))
-        query = prompt(packet(start, end), True)
+        query = prompt(packet(start, end), True, alone_goal)
         while not previous_size and end < total and fits(query, tools=False):
             end = min(total, start + 2 * (end - start))
-            query = prompt(packet(start, end), True)
+            query = prompt(packet(start, end), True, alone_goal)
         final = end == total
         use_tools = False
         if final:
@@ -955,14 +1011,18 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
                               max(128, min(2048, agent.ctx // 4))))
             if minimum < 128:
                 return partial('The remaining generated-token allowance is too small for the next source page.')
-            query = prompt(packet(start, end), final)
+            query = prompt(packet(start, end), final, alone_goal)
             while not fits(query, tools=False, minimum=minimum):
                 if end - start <= 1:
                     if not fits(query, tools=False):
-                        return partial('The next source passage exceeds the remaining input, output or context allowance.')
+                        # A smaller page cannot help when the assignment alone is refused.
+                        alone = agent.fit_refusal(prompt('', final, alone_goal), tools=False, history=history or ())
+                        return partial(('The assignment alone does not fit, before any further source text. ' + alone)
+                                       if alone else 'The next source passage exceeds the remaining input, output or '
+                                       'context allowance.')
                     break
                 end = start + (end - start) // 2
-                query = prompt(packet(start, end), final)
+                query = prompt(packet(start, end), final, alone_goal)
         def acknowledged():
             state['seen'] = max(state['seen'], end)
             checkpoint(state)
