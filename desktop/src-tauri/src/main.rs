@@ -34,7 +34,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{
+    CheckMenuItemBuilder, Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
+};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
@@ -68,6 +70,7 @@ fn wait_for_termination(app: AppHandle<Wry>) {
         let set = termination_set();
         let mut signal: libc::c_int = 0;
         if unsafe { libc::sigwait(&set, &mut signal) } == 0 {
+            updates::skip(&app);
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || quit(&handle));
         }
@@ -101,6 +104,22 @@ struct Launcher {
 }
 
 impl Launcher {
+    /// Whether the open workspace uses a connection that quitting forgets.
+    fn session_only(&self) -> bool {
+        let settings = Settings::load(&self.paths);
+        match settings.provider {
+            Provider::Compatible => self.compatible.lock().unwrap().is_session(),
+            provider => {
+                settings.account(provider).is_none()
+                    && self
+                        .session_accounts
+                        .lock()
+                        .unwrap()
+                        .contains_key(provider.id())
+            }
+        }
+    }
+
     fn key(&self, settings: &Settings, provider: Provider) -> Option<String> {
         if settings.account(provider).is_some() {
             return secret::load_key(&self.paths, settings, provider);
@@ -899,6 +918,19 @@ fn quit_app(app: AppHandle<Wry>) {
 
 fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
+    // The system's Quit ends the app at once. This one pauses the research first and says so.
+    #[cfg(target_os = "macos")]
+    if let Some(first) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        if let Some(system) = first.items()?.last() {
+            first.remove(system)?;
+        }
+        let quit = MenuItemBuilder::with_id("quit", "Quit Square Harness").accelerator("Cmd+Q");
+        first.append(&quit.build(app)?)?;
+    }
+    let check = MenuItemBuilder::with_id("check_updates", "Check for Updates…").build(app)?;
+    let automatic = CheckMenuItemBuilder::with_id("auto_updates", "Check for Updates Daily")
+        .checked(updates::is_automatic(app))
+        .build(app)?;
     let workspace = SubmenuBuilder::new(app, "Workspace")
         .item(&MenuItemBuilder::with_id("change_folder", "Change Folder…").build(app)?)
         .item(&MenuItemBuilder::with_id("reconnect", "Model Provider…").build(app)?)
@@ -909,12 +941,19 @@ fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         .item(&MenuItemBuilder::with_id("lab_status", "Python Lab Status").build(app)?)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&MenuItemBuilder::with_id("show_log", "Show Log").build(app)?)
-        .item(&MenuItemBuilder::with_id("check_updates", "Check for Updates…").build(app)?)
+        .item(&check)
+        .item(&automatic)
         .item(&MenuItemBuilder::with_id("releases", "Releases").build(app)?)
         .item(&MenuItemBuilder::with_id("licences", "Licences").build(app)?)
         .item(&MenuItemBuilder::with_id("desktop_about", "About Square Desktop").build(app)?)
         .build()?;
     menu.append(&workspace)?;
+    app.manage(updates::Items {
+        check,
+        automatic,
+        downloading: AtomicBool::new(false),
+        saved: Mutex::new(()),
+    });
     Ok(menu)
 }
 
@@ -987,7 +1026,9 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
         "show_log" => {
             let _ = show_log(app.clone());
         }
+        "quit" => quit(app),
         "check_updates" => updates::check(app),
+        "auto_updates" => updates::set_automatic(app),
         "releases" => {
             let _ = app.opener().open_url(RELEASES, None::<&str>);
         }
@@ -1097,7 +1138,10 @@ fn main() {
             ))
             .build()?;
             #[cfg(target_os = "linux")]
-            linux_download::install(&window)?;
+            {
+                linux_download::install(&window)?;
+                webview::reload_ended_page(&window)?;
+            }
             window.on_window_event({
                 let handle = handle.clone();
                 move |event| {
@@ -1112,6 +1156,7 @@ fn main() {
                     show_failure(&handle, message);
                 }
             }
+            updates::start(&handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1168,6 +1213,8 @@ fn main() {
                     _ => {}
                 }
                 secret::cleanup_stale_runtime_files(&launcher.paths);
+                // Quit from the Dock ends here directly.
+                updates::install_last(app);
             }
             _ => {}
         });

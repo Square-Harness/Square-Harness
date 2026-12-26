@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import briefs, documents, images, memory, notes, revisions, runtime, tikz, tools
+from . import briefs, conversation_view, documents, images, memory, notes, proof_record, revisions, runtime, tikz, tools
 from .agent import AgentError
 from .assistant_budget import AssistantBudget
 from .backends import TokenBudgetError
@@ -32,19 +32,22 @@ from .numerics.executor import PROTOCOL_BYTES
 from .orchestrator import (CUT_MARK, FINAL_PREDICT, POSTER, PROOF_OUTCOMES, TALK_DRAW, TALK_WRITE,
                            calculation_context, check_calculation_inputs, talk_kind, talk_step, web_report_fields)
 from .proof import ProofRunner
+from .proof_routing import makes_waiting_change
 from .proof_support import complete_proof_evidence
 from .refcheck import CheckRunner, nested_checker
 from .research import _read_state, _job_directory
 from .review import ReviewBase, runner_class as review_runner, runner_for_state
-from .source_tasks import (assignment_workspace, exclude_urls, excluded_url, explore_sources, paper_candidates,
-                           pin_supplied_paper, reader_roles, restrict, stricter, worker_context)
+from .source_tasks import (admit_written, assignment_workspace, exclude_urls, excluded_url, explore_sources, keep_private, paper_candidates,
+                           pin_supplied_paper, prose, reader_roles, restrict, stricter, worker_context)
 from .tools import ENCODING_NAMES, source_suffix
 from .worker_errors import WorkerInputError, refusal_error
 from .web_research import data_sources, run_public_web, turn_date
-from .writeup import WriteupRunner, template_preamble
+from .writeup import REPAIR_CHANGED, WriteupRunner, reworded, template_preamble
 
 # Characters of output shown for each sandbox run that did not finish (timeout, error, memory).
 FAILED_RUN_OUTPUT = 1000
+# Workers with the file tools: they open the long records of the conversation under conversation_view.FOLDER.
+READS_RECORDS = ('explore', 'document', 'revise', 'tikz', notes.MODE) + USER_MODES
 # The tools of the Document and Revise workers, beside the folder index: they read the user's files, nothing else.
 WRITER_TOOLS = ('list_files', 'search_text', 'read_file', 'view_pdf_page', 'report_blocker')
 _DOCUMENT_SAVE_LOCK = threading.Lock()
@@ -475,7 +478,10 @@ def run_worker(host, parent, budget, action, child, save):
     excluded_files = {name for name, role in roles.items() if role == 'excluded'}
     if excluded_files.intersection(action.get('files', ())):
         raise WorkerInputError('This reader cannot open that original.')
-    context = worker_context(child, action, action.get('files', ()))
+    reader = ('read_file', conversation_view.FOLDER + '{}.txt')
+    context, proofs = conversation_view.with_proofs(
+        worker_context(child, action, action.get('files', ()), parent.state),
+        (lambda job: proof_record.saved(root, job)) if kind in READS_RECORDS else None, *reader)
     explicit = child.get('files_explicit') or child.get('isolate_sources')
     numerical_assignment = routed_python_task(parent.state, action)
     if mode == 'python_lab' and child.get('execution_task'):
@@ -491,6 +497,7 @@ def run_worker(host, parent, budget, action, child, save):
     selected_files = host.check_files([f for f in action.get('files', []) if f not in docs and not (delivery and f == target)],
                                       image_refs=image_refs) + docs
     files = [name for name in selected_files if not images.is_image(name)]
+    admit_written(parent.agent.workspace, parent.state)
     workspace = assignment_workspace(parent.agent.workspace, excluded_files)
     parent_library = getattr(workspace, 'literature', None)
     inherited = getattr(parent_library, 'assigned_sources', None)
@@ -551,12 +558,25 @@ def run_worker(host, parent, budget, action, child, save):
             'The ORIGINAL USER REQUEST is authoritative: if the delegated restatement or suggested approach changes its meaning, flag the conflict and work on the original statement. '
             'When they agree, address the delegated task directly. '
             'Return the requested findings and any unresolved obligations.\n\n')
-    reference = (('SCOPED ASSIGNMENT (only the supplied inputs are available):\n'
-                  if child.get('isolate_sources') or numerical_assignment else 'ORIGINAL USER REQUEST (reference):\n')
-            + context['query'] +
-            '\n\nEXACT CONVERSATION (reference; worker outputs are fallible):\n' +
-            json.dumps((context.get('history', []) if context.get('messages_scope') == 'current_turn' else [])
-                       + context['messages'], ensure_ascii=False))
+    archive = dict(proofs)
+
+    def referred(room, start=None):
+        said, folded = conversation_view.fit(
+            {'history': context.get('history', []) if context.get('messages_scope') == 'current_turn' else [],
+             'messages': context['messages'], 'messages_scope': 'current_turn'}, room, *reader, start)
+        archive.update(folded)
+        return (('SCOPED ASSIGNMENT (only the supplied inputs are available):\n'
+                 if numerical_assignment or child.get('isolate_sources') and context['query'] == action['request'] else
+                 'ORIGINAL USER REQUEST (reference):\n')
+                + context['query'] +
+                '\n\nEXACT CONVERSATION (reference; worker outputs are fallible):\n' +
+                json.dumps(conversation_view.dialogue(said), ensure_ascii=False)
+                + ('\n' + conversation_view.POINTERS if folded or proofs else ''))
+    reference = referred(parent.agent.ctx // 4, conversation_view.start_tokens())
+
+    def untooled(objective):
+        """The objective for a call that has no tool to open a pointer: the records may take all but a quarter."""
+        return objective.replace(reference, referred(parent.agent.ctx * 3 // 4), 1)
     goal += reference + '\n\nDELEGATED OBJECTIVE:\n' + action['request']
     assignment_end = len(goal)
     goal += host.project_context(context.get('project_snapshot'))
@@ -727,6 +747,8 @@ def run_worker(host, parent, budget, action, child, save):
     library = getattr(agent.workspace, 'literature', None)
     if library is not None:
         exclude_urls(library, roles)
+        if context.get('isolated'):
+            keep_private(library, context, action['request'])
         restrict(library, scope, local_files)
         if inherited is not None:
             library.assigned_sources.intersection_update(inherited)
@@ -817,10 +839,11 @@ def run_worker(host, parent, budget, action, child, save):
             session.runs = len(child['experiment_ids'])
             goal += ('\nUse these saved results from your interrupted attempt. Repeat a run only if '
                      'its outcome cannot satisfy the objective:\n' + _sandbox_observations(session, child, _packet_room(agent)))
-    if kind in ('explore', 'document', 'revise', 'tikz', notes.MODE) + USER_MODES:
+    if kind in READS_RECORDS:
         # These workers return analysis or a document's text; the controller saves a document, and a revised file
         # (from the Revise worker's working copy). Other file mutation belongs to Write-up,
         # whose durable runner already checkpoints approved tool actions.
+        agent.workspace.add_documents(archive)
         schemas = agent.workspace.schemas
         if numerical_assignment:
             inputs = _web_inputs(agent.workspace, context)
@@ -1043,8 +1066,20 @@ def run_worker(host, parent, budget, action, child, save):
                 minimum = host.args.proof_min_solve_tokens or 128
                 if allocation is not None and allocation < minimum + MIN_PROOF_REVIEW_TOKENS:
                     raise AssistantBudget(f'Proof needs {minimum} solver tokens and {MIN_PROOF_REVIEW_TOKENS} verifier tokens.')
-                clean = briefs.proof_reference(context) if scoped is not None else None
-                if clean is not None and child.get('shared_proof_objective') and context.get('project_snapshot'):
+                # Naming files limits the files. The reviewer stays blind to earlier verdicts whatever was named.
+                told = dict(context, **{k: v for k, v in conversation_view.resolve(parent.state, child['context']).items()
+                                        if k in ('history', 'messages')})
+                clean, work = briefs.proof_reference(told), briefs.proof_leads(told)
+                if child.get('excluded_sources'):
+                    clean, work = prose(clean), prose(work)
+                clean, shared = conversation_view.fit(clean, agent.ctx // 4, 'read_proof_evidence',
+                                                      start=conversation_view.start_tokens(), asked_now=True)
+                leads, earlier, names = briefs.solver_leads(
+                    child.get('brief') or {}, work, agent.workspace.result_chars, root,
+                    local_view if scoped is not None else None)
+                # The reviewer opens the same sources and computations as the solver, never another model's account.
+                shared = {**shared, **{name: earlier.pop(name) for name in names['evidence']}}
+                if scoped is not None and child.get('shared_proof_objective') and context.get('project_snapshot'):
                     questions = briefs.earlier_project_questions(root, local_view,
                         set((child.get('brief') or {}).get('entries', [])), host.chat_id)
                     if questions:
@@ -1052,8 +1087,9 @@ def run_worker(host, parent, budget, action, child, save):
                 passages = (briefs.primary_sources(local_view, [*deps, *briefs.named_entries(local_view, action['request'])])
                             if scoped is not None else [])
                 result = runner.start(native_request, job_id=native, statement=child.get('proof_statement'),
-                    reference_context=context if clean is None else clean, verifier_reference=clean,
-                    solver_leads=child.get('brief'), source_passages=passages, source_files=files, max_rounds=level['tries'],
+                    reference_context=clean, verifier_reference=clean, conversation={'shared': shared, 'solver': earlier},
+                    public_records=names['public'],
+                    solver_leads=leads, source_passages=passages, source_files=files, max_rounds=level['tries'],
                     max_tokens=allocation, max_seconds=max(0.1, seconds), max_predict=solve,
                     verify_tokens=verify, repair_tokens=repair, min_solve_tokens=minimum,
                     verify_temperature=host.args.proof_verify_temperature)
@@ -1085,6 +1121,12 @@ def run_worker(host, parent, budget, action, child, save):
                       'warnings': [reviewed + ': the model verifier found no issue. This does not certify the requested claim.'
                                    if reviewed else result['stop_reason']],
                       'artifact': str(Path(result['proof_path']).relative_to(root))}
+            rows = proof_record.attempts(runner.state)
+            if rows and not proof_record.passed(rows):
+                # One text is delivered. The parent also learns what each attempt left and how to open it.
+                result['attempts'] = proof_record.for_parent(rows)
+                result['record'] = ('read_result with this job_id opens the whole record: the exact task, every attempt '
+                                    'in full with its objections, and the evidence used.')
             if not result['answer'].strip():
                 # No text was written: there is no proof file to point to, and read_result holds what was saved.
                 del result['artifact']
@@ -1316,6 +1358,8 @@ def run_worker(host, parent, budget, action, child, save):
                 if result.get('download') and not runtime.desktop:
                     # The user named this file, now or in an earlier version, so it goes into the folder, as a Document does.
                     try:
+                        if early := makes_waiting_change(agent, child.get('leaves_out'), '', runner.state['document']):
+                            raise ValueError(early)
                         host.check_condition(child)
                         receipt = host.save_writeup(result['job_id'], child.get('save_as'))
                         note = ' Saved in the folder as ' + ' and '.join(receipt['outputs'].values()) + '.' if receipt else ''
@@ -1362,7 +1406,7 @@ def run_worker(host, parent, budget, action, child, save):
                                 raise AgentError('Could not save the literature investigation.') from exc
 
                     answer, coverage = review(agent, files, goal, emit, reading, checkpoint, requested=context['query'],
-                                              research_context=reference + goal[assignment_end:],
+                                              research_context=reference + goal[assignment_end:], untooled=untooled,
                                               coverage_mode=action.get('coverage'), locator=action.get('locator'))
                 elif kind == 'explore' and files and not legacy_packet:
                     def save_reading(state):
@@ -1370,7 +1414,7 @@ def run_worker(host, parent, budget, action, child, save):
                             child['source_reading'] = copy.deepcopy(state)
                             save()
                     answer, coverage = explore_sources(agent, files, goal, emit, child.get('source_reading'), save_reading,
-                                                       requested=context['query'], replay_private=True,
+                                                       requested=context['query'], replay_private=True, untooled=untooled,
                                                        coverage_mode=action.get('coverage'), locator=action.get('locator'))
                 else:
                     answer = agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True)
@@ -1629,7 +1673,7 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                 'No file was written: its condition is not met.')
     agent.workspace.schemas = lambda: []  # repairs only write
     compiled = original_draft = None
-    warnings = []
+    warnings, repaired = [], ''
     try:
         if agent.last_stop_reason and not truncated:
             raise ValueError(agent.last_stop_reason)
@@ -1678,8 +1722,10 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                     return fixed if not agent.last_stop_reason and agent.last_stats.get('done_reason') == 'stop' else None
                 except (AgentError, ValueError):
                     return None
+            drafted = text
             text, compiled = documents.compile_document(text, call, emit, cancel=host.cancel,
                                                         deadline=time.monotonic() + 300)
+            repaired = reworded(drafted, text)
     finally:
         agent.workspace.schemas = schemas
     if host.cancel.is_set():
@@ -1692,6 +1738,9 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
         warnings.append(documents.compile_note(compiled))
     if fmt in revisions.PARSED_FORMATS and original_draft is None and valid is not True:
         warnings.append(error if valid is None else f'The saved {fmt} draft failed its syntax check: {error}')
+    if early := makes_waiting_change(agent, child.get('leaves_out'), '', text):
+        reason = f'{requested or "The document"} was not saved. {early}'
+        return {'status': 'incomplete', 'job_id': None, 'warnings': [reason], 'answer': f'{reason}\n\nUnsaved text:\n{text}'}, reason
     host.check_condition(child)  # It can wait for a reply: never under the lock that every conversation shares.
     with _DOCUMENT_SAVE_LOCK:
         if host.cancel.is_set():
@@ -1707,6 +1756,8 @@ def _write_document(host, agent, action, goal, emit, child, state_lock, save, ro
                   'after_pdf_sha': revisions.sha256(pdf) if pdf is not None else None, 'warnings': warnings}
         if needs:
             record['needs'] = needs
+        if repaired:
+            record['repaired'] = REPAIR_CHANGED + repaired + '.'
         build = None
         if pdf is not None:
             from .gui import texsync
@@ -1791,20 +1842,22 @@ def _publish_document(root, host, child, record, state_lock, save):
     text, fmt = data.decode('utf-8'), record['format']
     lines = text.count('\n')
     saved = outputs['document'] + (' and ' + outputs['pdf'] if 'pdf' in outputs else '')
-    outcome = 'Saved ' + saved + '.' + (' ' + warnings[-1] if warnings else '')
+    repaired = [record['repaired']] if record.get('repaired') else []
+    outcome = ' '.join(['Saved ' + saved + '.', *warnings[-1:], *repaired])
+    said = ' '.join([*warnings, *repaired])
     if talk_step(child.get('action')) == TALK_DRAW:
         placed = (f'available for the {talk_kind(child["action"])}. The write-up reports any missing placements'
                   if 'pdf' in outputs else 'without a usable PDF. The write-up will report the missing drawing')
         answer = (f'The drawing {child["action"]["talk"]["id"]} is saved as {saved} ({lines} lines of TikZ), {placed}. '
-                  'The user sees it on its card. ' + ' '.join(warnings) + ' The reply is about the write-up: do not '
+                  'The user sees it on its card. ' + said + ' The reply is about the write-up: do not '
                   'describe this drawing. What it contains:\n' + tikz.outline(text))
     elif (child.get('action') or {}).get('mode') == 'tikz':
         answer = (f'The figure is saved as {saved} ({lines} lines of TikZ). The user sees it with this result and can '
-                  'open it. ' + ' '.join(warnings) + ' Reply in one or two sentences: what the figure shows and where '
+                  'open it. ' + said + ' Reply in one or two sentences: what the figure shows and where '
                   'it is saved; never repeat its code. What it contains:\n' + tikz.outline(text))
     else:
         answer = (f'The document is saved as {saved} ({lines} lines). The user sees it with this result and can open it. '
-                  + ' '.join(warnings) + ' Reply with a short recap of what it contains, from this outline and the '
+                  + said + ' Reply with a short recap of what it contains, from this outline and the '
                   'findings you already have; never repeat its content, and state no result, value or formula that '
                   'neither gives (the document has them). Its outline:\n' + documents.outline(text, fmt))
     if 'output_folder' in (child.get('action') or {}):
@@ -1876,7 +1929,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                          f'{ENCODING_NAMES.get(encoding, encoding)}), so it cannot be changed here without damaging '
                          'them. Open it in an editor, save it as UTF-8, then ask again.')
     working = text.replace('\r\n', '\n')  # the worker edits \n lines; the saved file gets its own line breaks back
-    checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel, image_refs=agent.image_refs)
+    checker = revisions.Checker(path, fmt, encoding, cancel=host.cancel, image_refs=agent.image_refs,
+                                base=host.base if fmt == 'tex' else None)
     before_build = after_build = None
     pdf_path, before_pdf, before_pdf_sha = path.with_suffix('.pdf'), None, None
     keep_pdf = ''
@@ -1887,9 +1941,9 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
             from .gui import texsync
             before_pdf = pdf_path.read_bytes()
             before_pdf_sha = revisions.sha256(before_pdf)
-            before_build = texsync.verified_build(root, path.relative_to(host.base).as_posix(),
-                                                  before_sha, before_pdf_sha)
-            if not before_build:
+            tex = path.relative_to(host.base).as_posix()
+            before_build = texsync.verified_build(host.base, tex, before_sha, before_pdf_sha)
+            if not before_build and not texsync.built_here(host.base, tex, before_pdf_sha):
                 before_pdf = None
                 keep_pdf = (f'{pdf_path.name} may belong to another document. It was left unchanged. '
                             'Use Compile in the source editor to make a copy or confirm replacement.')
@@ -1947,6 +2001,8 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
 
     def incomplete(reason):
         answer = f'The revision of {target} did not finish. The original file was kept. {reason}'
+        if note.strip():
+            answer += '\n\nThe worker said: ' + note.strip()
         if draft.text != working:
             changes = revisions.unified(working, draft.text, name, limit=agent.workspace.result_chars,
                                         labels=('original', 'unsaved draft'))
@@ -1965,15 +2021,29 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
 
     if reason := unfinished(note):
         return incomplete(reason)
+    said = [note]  # every reply can declare what it did not do or did not have reviewed
     if draft.text == working:
+        if left := revisions.stated(note).get('LEFT OUT'):
+            return incomplete('; '.join(left))
         if draft.changed:
             return incomplete('The changes were undone before the revision finished.')
+        if agent.tools_withdrawn:  # it could no longer edit: nothing shows that the file needs no change
+            return incomplete(f'The worker lost its tools before it changed the file: {agent.tools_withdrawn}.')
         warnings = [initial[1]] if initial and initial[1] else []
         return ({'status': 'complete', 'job_id': None, 'warnings': warnings, 'unchanged': True,
                  'answer': f'No change was made to {target}. The worker said: {note.strip() or "(nothing)"}'
                            + ('\n\n' + warnings[0] if warnings else '')},
                 f'No change made to {target}.')
+    if early := makes_waiting_change(agent, child.get('leaves_out'), working, draft.text):
+        repair = agent.run(early + ' If the file makes that change, take it out and keep the rest.', emit)
+        if draft.text == working or unfinished(repair) or makes_waiting_change(agent, child['leaves_out'], working, draft.text):
+            return incomplete(early)
+        said.append(repair)
+        note = repair
     warnings, ok = [], None
+    if agent.tools_withdrawn:
+        warnings.append(f'The worker lost its tools before it said that it was done: {agent.tools_withdrawn}. '
+                        'Check that every requested change is there.')
     if checks or checker.applies(draft.text):
         ok, message = check(draft.text)
         if fmt in revisions.PARSED_FORMATS and ok is not True:
@@ -1991,6 +2061,7 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
                         return incomplete(f'The repair did not finish. {exc}')
                     if reason := unfinished(repair):
                         return incomplete(reason)
+                    said.append(repair)
                     if draft.text == working:
                         break
                     ok, message = check(draft.text)
@@ -2012,23 +2083,25 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
         tools.generic_source_text(after)
     pdf = checker.pdf if fmt == 'tex' and ok is True else None
     if keep_pdf:
+        if pdf is not None:
+            warnings.extend(checker.warnings)
         pdf = None
         warnings.append(keep_pdf)
-    if pdf is not None and before_pdf is not None:
+    elif pdf is not None:
         from .gui import texsync
-        lost = texsync.newly_unresolved(host.base, root, path, before_pdf, checker.unresolved)
-        if lost:
-            # The PDF beside the source may hold what this build could not resolve (its bibliography, say).
+        problem = texsync.revision_problem(host.base, path, before_pdf_sha, checker)
+        if problem and before_pdf is not None:
             pdf = None
-            warnings.append(f'{pdf_path.name} was not replaced: compiled here, the revised source leaves these citations '
-                            f'or references undefined: {", ".join(lost[:5])}{", ..." if len(lost) > 5 else ""}. The '
-                            'existing PDF may be out of date.')
+            warnings.append(f'{problem} {pdf_path.name} was left unchanged. It does not show this revision.')
+        elif problem:
+            warnings.append(problem)
     added, removed = revisions.counts(working, draft.text)
+    stated = revisions.stated('\n\n'.join(said))
     record = {'id': revisions.new_id(), 'kind': 'revising', 'diff_version': 2, 'chat_id': host.chat_id, 'child_id': child['id'],
               'turn_id': child.get('turn_id'), 'path': target, 'format': fmt, 'created': _now(), 'read': read_at,
               'request': action['request'], 'before_sha': before_sha, 'after_sha': revisions.sha256(after),
               'added': added, 'removed': removed, 'summary': None, 'reverted': None,
-              'unfinished': '', 'not_needed': revisions.not_needed(note),
+              'unfinished': '; '.join(stated.get('LEFT OUT', ())), 'stated': stated,
               'check': ({'py': 'Python syntax check passed.', 'json': 'JSON parsed successfully.',
                          'ipynb': 'JSON parsed successfully.', 'tex': 'LaTeX compilation passed.'}.get(fmt) if ok is True else None),
               'pdf': pdf_path.relative_to(agent.workspace.root).as_posix() if pdf is not None else None,
@@ -2114,16 +2187,17 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
                 if pdf is None or revisions.sha256(pdf) != wanted:
                     raise ValueError('The compiled PDF was not kept before the interruption.')
                 # An interrupted save can predate the association check. Recheck even on resume or merge.
-                if record.get('before_pdf_sha') and not texsync.verified_build(
-                        root, tex, previous, record['before_pdf_sha']):
+                if record.get('before_pdf_sha') and not texsync.built_here(host.base, tex, record['before_pdf_sha']):
                     raise ValueError('The existing PDF may belong to another document.')
                 revisions.replace_file(pdf_path, pdf, record['before_pdf_sha'])
             revisions.restore_build(root, host.chat_id, record, path, side)
+            if merged and not record.get('merged_pdf_current'):
+                warnings.append(f'{pdf_path.name} shows the revision without the concurrent edits.')
         except (OSError, ValueError) as exc:
             pdf_name = None
             warnings.append(f'{pdf_path.name} was left as it is: {exc}')
     if not pdf_name and record.get('format') == 'tex':
-        texsync.source_saved(root, tex, previous, record[side + '_sha'])
+        texsync.source_saved(host.base, tex, previous, record[side + '_sha'])
     return revisions.update(root, host.chat_id, record['id'], kind='revise', published=True, published_at=_now(),
                             pdf=pdf_name, warnings=warnings, published_side=side)
 
@@ -2170,7 +2244,8 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
         notes = [f'{name} was edited while it was being revised: those edits were merged into the revision line by '
                  'line. Check the file where they meet it: a sentence or a formula may read wrongly.']
         merged_pdf = None
-        checker = checker or revisions.Checker(path, record.get('format', ''), encoding, cancel=host.cancel)
+        checker = checker or revisions.Checker(path, record.get('format', ''), encoding, cancel=host.cancel,
+                                                base=host.base if record.get('format') == 'tex' else None)
         if checker.applies(text):
             ok, message = checker(text)
             if record['format'] in revisions.PARSED_FORMATS and ok is not True:
@@ -2181,9 +2256,11 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
                              f'{message.splitlines()[0].rstrip(". ") if message else "see the check"}. They were kept: '
                              'correct them, or revert this change.')
             elif ok is True and pdf is not None:
-                merged_pdf = checker.pdf
-        if pdf is not None and merged_pdf is None:
-            notes.append(f'{path.with_suffix(".pdf").name} shows the revision without those edits.')
+                from .gui import texsync
+                if problem := texsync.revision_problem(host.base, path, record.get('before_pdf_sha'), checker):
+                    notes.append(f'After merging the edits: {problem}')
+                else:
+                    merged_pdf = checker.pdf
         final_pdf = merged_pdf if merged_pdf is not None else pdf
         if merged_pdf is not None:
             from .gui import texsync
@@ -2228,11 +2305,11 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
         except (AgentError, ValueError, OSError):
             summary = ''
         summary = summary or revisions.fallback_summary(old, new)
-    if record.get('unfinished'):
-        summary += '\n\nUnfinished: ' + record['unfinished']
-    if record.get('not_needed'):
-        summary += '\n\n' + revisions.not_needed_text(record['not_needed'])
-    if record.get('check'):
+    # A revision that an earlier version saved holds a list of the changes not needed.
+    if declared := revisions.stated_text(record.get('stated') or {'NOT NEEDED': record.get('not_needed')}):
+        summary += '\n\n' + declared
+    current_pdf = record.get('pdf') and (record.get('published_side') != 'merged' or record.get('merged_pdf_current'))
+    if record.get('check') and (record.get('format') != 'tex' or current_pdf and not warnings):
         summary += '\n\n' + record['check']
     if review := record.get('slide_review'):
         warning = review.get('warnings')
@@ -2250,11 +2327,13 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     reply = (f'**Changes to `{target}`** (+{added} −{removed} lines)'
              f'\n\n{summary}' + ('\n\n' + ' '.join(warnings) if warnings else ''))
     answer = (f'{target} was modified in place ({added} lines added, {removed} removed)'
-              + ('; its PDF was recompiled' if record.get('pdf') else '') + '. The user sees the file and '
+              + ('; its PDF was recompiled' if current_pdf else '') + '. The user sees the file and '
               + 'its changes line by line with this result, and can revert '
               'them until their next message. ' + ' '.join(warnings) + ' In your reply, give the user this account of '
               'the changes as it is; add only what they must check, and claim no change that is not in it.\n\nCHANGES:\n'
               + summary)
+    if said := (child.get('revision') or {}).get('note'):
+        answer += '\n\nTHE WORKER SAID (its own words, not a check of the file):\n' + said
     result = {'status': 'partial' if record.get('unfinished') else 'complete', 'answer': answer, 'job_id': None,
               'warnings': warnings, 'document': target, 'outputs': outputs, 'revision': record['id'], 'reply': reply}
     outcome = f'Modified {target} (+{added} −{removed}).' + (' ' + warnings[-1] if warnings else '')

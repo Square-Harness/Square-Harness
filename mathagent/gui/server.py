@@ -49,7 +49,7 @@ from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
 from ..tools import content_version, file_digest, file_fingerprint, generic_source_name, source_file
 from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
-from . import effort, personalization, projects, runs, store, texsync
+from . import effort, personalization, projects, runs, store, texsync, zips
 from .agent_views import RUN_STATUS
 from .hub import Busy, Hub
 from .watch import Watcher
@@ -1347,15 +1347,50 @@ def memory_export(h, body):
     return Streamed
 
 
-def _pdf_upload(query):
-    """A PDF upload is written to disk as it arrives: a scanned book is large."""
-    return (query.get('name') or [''])[0].lower().endswith('.pdf')
+def _large_upload(query):
+    """A PDF or ZIP upload is written to disk as it arrives: a scanned book is large."""
+    name = (query.get('name') or [''])[0]
+    return name.lower().endswith('.pdf') or zips.is_zip(name)
 
 
-@route('POST', '/api/files/upload', raw=_pdf_upload,
-       body_limit=lambda query: store.LOCAL_PDF_BYTES if _pdf_upload(query) else store.UPLOAD_BYTES)
+def _upload_zip(h, name, body):
+    """Attach the files of a ZIP together, or none of them: they are drafts first, then saved in one publication when
+    no message waits for them."""
+    hub, project_id = h.server.hub, (h.query.get('project_id') or [''])[0]
+    root, drafts, origins, left_out = hub.root, [], {}, []
+    try:
+        for base, data, paths in zips.files(name, body, left_out):
+            try:
+                drafts.append(hub.uploads.stage(root, project_id, base, data))
+                origins[drafts[-1]['upload_id']] = zips.listed(paths)
+            except FileNotFoundError:
+                raise store.NotFound('Unknown project') from None
+            except (ValueError, AgentError) as exc:
+                left_out += [(path, str(exc)) for path in paths]
+        if not drafts:
+            raise ValueError('Nothing in this ZIP can be attached: ' + (zips.summary(left_out) or 'it holds no files') + '.')
+        ids, missing = [draft['upload_id'] for draft in drafts], zips.summary(left_out)
+        hub.uploads.from_zip(store.name_problem(name)[1], origins, missing)
+        if (h.query.get('pending') or [''])[0] != '1':
+            with hub.uploads.publish(root, [draft['path'] for draft in drafts], ids, lambda *_: None):
+                for draft in drafts:
+                    if 'image' in draft:
+                        draft['image'] = images.snapshot(root, [draft['path']])[0]
+            for draft in drafts:
+                del draft['upload_id']
+                hub.bus.publish('files', path=draft['path'])
+    except BaseException:
+        hub.uploads.discard([d['upload_id'] for d in drafts if 'upload_id' in d])
+        raise
+    return {'files': drafts, 'left_out': missing}
+
+
+@route('POST', '/api/files/upload', raw=_large_upload,
+       body_limit=lambda query: store.LOCAL_PDF_BYTES if _large_upload(query) else store.UPLOAD_BYTES)
 def upload(h, body):
     name = (h.query.get('name') or [''])[0]
+    if zips.is_zip(name):
+        return _upload_zip(h, name, body)
     root = h.server.hub.root
     project_id = (h.query.get('project_id') or [''])[0]
     if (h.query.get('pending') or [''])[0] == '1':
@@ -1424,7 +1459,7 @@ def files_view(h, body):
     result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0],
                              offset=_offset(h), column_offset=_offset(h, 'column_offset'),
                              publication=hub.uploads.publication)
-    pair = (texsync.pair_of(hub.base, hub.root, path, digest=result.get('sha256'))
+    pair = (texsync.pair_of(hub.base, path, digest=result.get('sha256'))
             if result.get('kind') in ('text', 'pdf') else None)
     compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
     if compilable and not pair:
@@ -1440,7 +1475,7 @@ def files_sync_forward(h, body):
     """From a line of a LaTeX source to its place in the PDF beside it; the saved source is compiled first (with
     SyncTeX) when needed, unless the viewer holds unsaved changes."""
     hub = h.server.hub
-    result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'),
+    result = texsync.forward(hub.base, body.get('path'), body.get('line'),
                              unsaved=body.get('unsaved') is True, rebuild=body.get('rebuild') is True,
                              confirmed_sha=body.get('pdf_sha'))
     if result['compiled']:
@@ -1453,7 +1488,7 @@ def files_compile(h, body):
     """Compile a saved LaTeX source into the PDF of the same name beside it (created when there is none); a PDF not
     built here is replaced only with `rebuild`."""
     hub = h.server.hub
-    result = texsync.compile_source(hub.base, hub.root, body.get('path'), rebuild=body.get('rebuild') is True,
+    result = texsync.compile_source(hub.base, body.get('path'), rebuild=body.get('rebuild') is True,
                                     confirmed_sha=body.get('pdf_sha'), copy=body.get('copy') is True)
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
@@ -1464,7 +1499,7 @@ def files_compile(h, body):
 def files_sync_inverse(h, body):
     """From a point of a page of a PDF to the line of its LaTeX source there."""
     hub = h.server.hub
-    return texsync.inverse(hub.base, hub.root, body.get('path'), body.get('page'), body.get('x'), body.get('y'),
+    return texsync.inverse(hub.base, body.get('path'), body.get('page'), body.get('x'), body.get('y'),
                            body.get('fraction', 0))
 
 
@@ -1536,7 +1571,7 @@ def files_raw(h, body):
 def files_save(h, body):
     """Save the viewer's edit of a text file; refused if the file changed since the viewer read it."""
     path = body.get('path')
-    result = store.save_text(h.server.hub.base, path, body.get('content'), body.get('sha256'), root=h.server.hub.root)
+    result = store.save_text(h.server.hub.base, path, body.get('content'), body.get('sha256'))
     h.server.hub.bus.publish('files', path=path)
     return result
 

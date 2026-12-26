@@ -215,6 +215,8 @@ the writing skill while leaving room for the jobs that must run first.
 The Assistant can change its approach as findings arrive. If you ask it
 to wait for a result before saving a file, that condition stays with the
 file when the plan changes. You can change or withdraw it in a follow-up.
+A condition on saving a file also delays its writer. If a check needs the
+finished file, Square may ask whether it can save a draft for the check.
 When revising a saved Write-up, Square works on a copy. If you requested
 a PDF and Square cannot verify it against the revised source, it reports
 what is missing.
@@ -255,6 +257,52 @@ about 20 seconds, the message is answered directly instead (the Assistant can st
 start Proof or another workflow itself), and a notice says so; if that turn is
 paused and resumed before its answer, the routing is tried again.
 
+## ZIP files
+
+Drop a ZIP on the message box, or choose it with **Attach files** or a project's
+**Add files**. SH opens it and attaches each file it can read. A file's name keeps
+the folders that the files do not all share: `treated/03.csv` and `control/03.csv`
+become `treated_03.csv` and `control_03.csv`. A class, a style or another file that
+LaTeX finds by its name keeps that name. A character that a file name cannot hold
+becomes `_`. In a message, you can speak of the ZIP, its folders and its files
+by their own names.
+
+TeX sources stay together: an Overleaf download becomes one `.tar.gz` bundle, read
+as described in the next section. A complete TeX document that shares nothing with
+the other sources, such as a referee report beside a paper, is attached on its own.
+Two versions of a paper cut into chapters, or papers that share files, stay in one
+bundle. Name the manuscript to review. If `drafts.zip` contains both `main.tex`
+and `v2/main.tex`, use `drafts.zip::main.tex` for the first or `v2/main.tex` for
+the second. The selected manuscript's folder is the starting point for its chapters
+and bibliography. A single TeX file is attached as it is, and sources that cannot
+form a bundle are attached one by one.
+
+The pictures that the sources print, the PDF of a paper beside its TeX file and the
+other files LaTeX produces (`.aux`, `.log`) are not attached. A picture is left out
+only when a source prints that very file with `\includegraphics`, `\includesvg` or
+`overpic`. Each document has its own graphics paths. If several files could match,
+they stay attached. Other attachments can include a PDF of a cited paper, a student's copy, an unused
+figure, a figure printed by a macro of the paper. To show a figure to a model that reads images, or to work from a
+document that a source prints as a picture, attach it on its own.
+
+**SH reads the paper of a bundle but cannot change it.** Ask for a correction and SH
+gives it in its reply, for you to copy. To have your files changed, unzip the ZIP and
+attach the `.tex` files.
+
+**A bundle is not a template.** To have an article in the class of a journal, unzip
+its ZIP and attach the `.cls`, `.sty` and `.tex` files separately.
+
+A message gives the files left out and the reason, with up to eight names for
+each reason. When the ZIP is attached to a message, the models are told the same,
+except for images set aside because the chosen model cannot read them. Hidden
+files are ignored. If the ZIP is damaged, nothing is attached. For a ZIP added to a
+project, only you see what was left out, when you add it.
+
+A ZIP can bring up to 100 files, a bundle counting apart with at most 512 TeX
+sources and 4 MB of text in all. It can weigh up to 250 MB and expand to as much; hosted
+installations accept at most 32 MiB for one upload. The usual limit of each file
+type applies. A ZIP with a password must be unzipped first.
+
 ## TeX source archives
 
 Attach an arXiv source download with **Attach files**, or pin a `.tar.gz`, `.tgz`,
@@ -270,7 +318,8 @@ and other binary assets are listed as omitted. The metadata files that macOS
 executed or unpacked into your working folder. The archive must contain readable
 TeX, fit within 10 MB, expand to at most 32 MB and stay within the member and
 source-text bounds. Unsafe or oversized bundles are rejected before an upload
-is saved.
+is saved. A bibliography, style or class file over 2 MB is left out and named in
+the report; a TeX file over 2 MB refuses the archive, since it may be the paper.
 
 Nothing is compiled. The manuscript skills (Proof Check, Review, Typo,
 Explain) assemble the paper as text: the file with `\documentclass` is the main
@@ -278,10 +327,12 @@ document, and each `\input`, `\include`, `\subfile` or `\import` of a file in th
 archive is replaced by that file's text, so the whole paper is reviewed with its
 numbering. Each location in the report names the archive file and its line
 (`sections/results.tex, line 20`). An inclusion that names no readable TeX file of
-the archive, such as a missing file or a `.pgf` figure, is listed as outside the
-review; macros are not expanded. Text after an `\endinput` alone on its line in an
-included file is still reviewed, and the report names its lines, because they may
-not be in the PDF. `\includeonly` is ignored, so every chapter is reviewed.
+the archive is listed as outside the review, with the reason: the file is absent, or
+it is there but of a type that is not read, such as a `.pgf` figure. Macros are not
+expanded. Text after an `\endinput` alone on its line in an included file is still
+reviewed, and the report names its lines and those of the files included there,
+because they may not be in the PDF. `\includeonly` is ignored, so every chapter is
+reviewed.
 Ask about a named file or result when a bundle contains several documents.
 
 For literature lookup, ordinary arXiv links open the HTML or PDF. If the HTML
@@ -410,7 +461,9 @@ only for as long as you may want it back: it is erased when you send your next
 message in that conversation (the one after, for a line added after the reply, and
 for a message you sent while the Assistant was still writing that reply),
 when you delete the conversation, and when the application starts or opens another
-folder; the line then stops offering Undo. While work goes on in the background, any
+folder; the line then stops offering Undo. The notes about you are shared by every
+interface under the same `--gui-root`: at a start, their text is erased only if no
+other one is open, whose Undo may still need it. While work goes on in the background, any
 message you send counts, so the window can be short. A note deleted on the Memory
 page is erased at once, and an edit there keeps no earlier version. Deleting
 a project erases the notes the Assistant kept for it. The memory then keeps nothing
@@ -484,7 +537,12 @@ uses, a key with a provider's prefix, a signed token, a private key, a password 
 an address) is refused, whoever writes it, with the kind of key and never its text;
 a formula or a sentence that merely contains the word "token" or "secret" is not. The list says who wrote each note when it was
 not the Assistant in a conversation: **written by you**, **noted after a reply** or
-**imported**.
+**imported**. A note of yours that the Assistant has changed since says **modified by
+the Assistant**, until you edit it again. Closing the Memory page, or the note, with an
+edit you have not saved asks first. When a note or your instructions change in another
+window while you type, both versions are shown and you choose which to keep.
+If Square can no longer read the note or its project is deleted, you can still
+copy your draft. Saving stays disabled until the note has a writable destination.
 
 **Earlier conversations.** The Assistant can read your earlier conversations: those
 of the current project, those held outside any project and, when you name another
@@ -656,6 +714,8 @@ answers cannot change what the harness is allowed to do:
 
 <!-- server -->
 - If the Assistant proposes an edit missing from the plan, it asks you to confirm.
+  If you ask for a new file and already have one of that name, yours stays as it is.
+  The new file gets a number, and what the same request does next concerns the new one.
   When the plan misses a new file, Square can save it directly if you named it
   and a separate check confirms the request. An unrequested new file needs your approval,
   except for a Write-up, a summary or a figure that the Assistant prepares for your request;
@@ -733,9 +793,10 @@ Use a new folder for the preview. Before opening an existing workspace,
 back it up, including `.mathagent/`. Saving a conversation can update its
 format. Older releases cannot open the updated copy.
 
-**Downloads.** Look for your platform in the attachments to a
-[release](https://github.com/Square-Harness/Square-Harness/releases).
-Some releases contain only the server and command-line package.
+**Downloads.** Once the first stable version is available, the
+[download page](https://squareharness.org/download.html) will list the current
+version, checksums and terminal commands. Look for published prereleases on
+[GitHub](https://github.com/Square-Harness/Square-Harness/releases?q=desktop).
 
 | Computer | File |
 | --- | --- |
@@ -749,15 +810,21 @@ Mac download requires an Apple chip.
 The app needs macOS 14 or later, or a Linux as recent as Ubuntu 22.04. Each file has
 a `.sha256` checksum next to it.
 
-**On a Mac.** The app is not signed with a paid Apple certificate, so macOS
-asks you to confirm it once.
+**On a Mac.** Open the `.dmg` and drag **Square Harness** onto **Applications**.
+Open it from Applications: a copy opened from the disk image or from Downloads
+cannot update itself. macOS asks once whether to open an app from the internet.
 
-1. Open the `.dmg` and drag **Square Harness** onto **Applications**. Open it
-   from Applications, not from the disk image or Downloads: macOS may not
-   remember your approval for a copy run from there.
-2. macOS says *"Apple could not verify 'Square Harness' is free of malware…"*.
+Install a prerelease with the commands on its GitHub page. macOS can block one
+that a browser downloaded. Quit the app first. The commands need write access to
+Applications and room for both copies. They check the new copy before replacing
+the old one.
+
+A test build from GitHub Actions is not signed with an Apple
+certificate either, so macOS blocks it the first time:
+
+1. macOS says *"Apple could not verify 'Square Harness' is free of malware…"*.
    Click **Done**.
-3. Open **System Settings → Privacy & Security**. Near the bottom, next to
+2. Open **System Settings → Privacy & Security**. Near the bottom, next to
    *"Square Harness" was blocked*, click **Open Anyway**, then confirm with
    your password.
 
@@ -834,8 +901,8 @@ during compilation. The initial download is about 55–70 MB and needs
 about 250–350 MB on disk. Check **Workspace → LaTeX Status** for progress.
 Choose **Use system LaTeX** to turn downloads off. If an earlier preview
 installed TinyTeX, Square keeps those files and asks before using them again.
-On Linux, the `.deb` installs Perl. For the AppImage, install it with
-`sudo apt install perl` if missing.
+On Linux, the `.deb` installs Perl. For the AppImage, install Perl with your
+system's package manager if it is missing.
 
 **Feedback.** Desktop saves the report locally. Including a conversation
 trace is optional and starts off. Inspect the archive before sharing it.
@@ -1145,14 +1212,22 @@ have no desktop command tools. Python Lab retains its own sandbox and limits.
   why not if it can't.
 - **Show Log** shows the app's log file, to attach to a bug report. The app
   hides the interface's access token in it.
-- **Check for Updates…** looks for a new version. On a Mac and with the
-  AppImage, the app downloads it, checks its signature against the
-  maintainers' key built into the app, and installs it when you restart:
-  research tasks pause as when you quit, and shell commands stop. Your work
-  folder, settings, key and LaTeX are kept. An update whose download
+- **Check for Updates…** looks for a new version. The app also looks on its own
+  once a day and tells you at startup, once for each version. **Check for
+  Updates Daily** turns this off. On a Mac and with the AppImage, **Download**
+  fetches the new version while you work and checks its signature against the
+  maintainers' key built into the app. It is installed when you quit, unless you
+  choose to restart earlier. If the computer stops before that, the app offers
+  it again at the next start, or from this menu if you turned the daily check
+  off. Before a restart, the app names what it would interrupt, such as unsaved
+  changes, a message you have not sent or a running command. Work pauses as when
+  you quit: **Resume** continues it, and in a linked folder a new message does.
+  Your work folder, settings, key and LaTeX are kept. An update whose download
   fails or whose signature does not match changes nothing. With the `.deb`,
-  install the new `.deb` the same way as the first one. A build without the
-  update key (test builds from GitHub Actions) offers the Releases page instead.
+  install the new `.deb` the same way as the first one. A copy opened from a
+  disk image or in a folder it cannot write to says how to move it. A build
+  without the update key (test builds from GitHub Actions) offers the Releases
+  page instead.
 - **Releases** opens the Releases page.
 
 On Linux, **Download** opens a **Save As** dialog. Choose a destination or cancel.
@@ -1490,8 +1565,9 @@ refused with a short message and the buttons redraw to the current state.
   PDF opens the source at the point you last clicked or jumped to (or a third of
   the way down the view once you scroll). ⌘+click (Ctrl+click) a line of the
   source opens the PDF there, and ⌘+click (Ctrl+click) the PDF opens the source
-  at that line, in an `\input` file of the same folder when the text comes from
-  one. The place you land on flashes. The buttons appear only for such a pair.
+  at that line, in the `\input` file or the `.bbl` beside the source when the text comes from
+  one. A part LaTeX writes itself, such as the table of contents, opens the source at an estimated line. A link in a
+  PDF (a table of contents entry, a reference, a citation) goes to its place, and a web address opens in a new tab. The place you land on flashes. The buttons appear only for such a pair.
   A LaTeX source that starts a document can be compiled from the viewer, with or
   without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
   on a Mac) saves
@@ -1500,7 +1576,17 @@ refused with a short message and the buttons redraw to the current state.
   the editor stays open. Saving again with the shortcut during a build saves
   your edits and queues one build of the latest saved version. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
-  that file opens), and the line is marked in red in the margin. A PDF already
+  that file opens), and the line is marked in red in the margin.
+  LaTeX reads every file of the source's folder, whatever its kind, and `../` files up to the folder the interface
+  was started on. Hidden files and symbolic links are left out, there too: a document that reads one does not compile. TeX Live before 2026 refuses `../` paths.
+  A changed file that LaTeX read outside that folder, such as a style in your own TeX folder, makes **Compile** build again.
+  A `biber.conf` beside the source is ignored, because it can send Biber's output over one of your files; the one in
+  your home folder is read.
+  In a folder with more than 300 files or 50 MB, a `./` path written in a `../` file may not be found: write it without `./`.
+  A reference or citation that is not defined yet, or an error in the bibliography file, does not stop the PDF: it is
+  replaced, and a line above it says what is missing. If you save a change while it compiles, you get the PDF of the
+  version before, with a note to compile again. **Open this PDF** in the note shows it as it is. A PDF that the viewer
+  built is replaced without asking, even if you edited the source in another program. Any other PDF already
   beside the source may belong to another document. If the editor cannot verify
   the association, **Open existing PDF** lets you inspect that file separately.
   **Compile a copy** creates a numbered source and PDF together on success.
@@ -1510,7 +1596,10 @@ refused with a short message and the buttons redraw to the current state.
   **View the PDF** uses SyncTeX to match a source line to its page. It
   rebuilds a verified PDF after you save edits in the app or change a local
   input. If the build fails, you stay in the editor and the PDF is preserved.
-  Changing the source outside the app can require confirmation again.
+  **Revise** can replace a PDF built here. If a revision or a partial undo
+  loses a reference or the bibliography fails, the earlier PDF stays in place.
+  If only the combined version fails after another edit, you may see the PDF
+  of the revision without that edit. A note tells you which version you have.
   **View the PDF** and **Download PDF** on a document in an earlier
   message also check the latest saved version. If a different PDF took
   its place, the buttons open the source so you can check it. If the file
@@ -1546,6 +1635,9 @@ refused with a short message and the buttons redraw to the current state.
   if none is present. Changing a declaration to `utf8` also converts the saved
   bytes; characters unavailable in the requested encoding are refused before
   the file changes. Saved template copies use UTF-8, including UTF-16 originals.
+  When the Assistant replaces one passage, it needs enough surrounding text
+  to identify it uniquely. Two passages can look alike to the Assistant when
+  one has a space and the other a page break.
 - **Learn my writing style**, under your instructions in **Memory**, teaches write-ups how you
   write (see [Writing styles](#writing-styles)).
 - **Job pages** show live output, every attempt and review, sources, budgets and
@@ -1954,7 +2046,10 @@ it, and what you change in it.
    message sent while a reply is being written is answered right after it.
 2. **Results come back by themselves.** When a job ends, the Assistant reads its
    result and reports it in a new message, or starts the next piece of work.
-   Each result goes back to the message it answers.
+   Each result goes back to the message it answers. If the planned review
+   could not start, the delivery notice can also show that a separate review
+   finished on the same versions of the files given to the report writer.
+   Open the review card to see what it checked.
 3. **Pause, Resume and Stop**, on the right of the text box, act on everything
    in the conversation, the reply being written included; Pause turns into
    Resume when only paused work is left. A reply paused before it wrote anything
@@ -1964,15 +2059,23 @@ it, and what you change in it.
    answers it. When the model provider
    pauses a job (busy, rate limit), a line or the Assistant says so, and
    **Resume** continues it. A job whose progress cannot be saved (a full
-   disk) pauses the same way before its next model call. Once a conversation
-   reaches 16 MiB, the interface refuses new messages, card starts and reviews
-   before calling the model. This counts the full conversation after restoring
+   disk) pauses the same way before its next model call. If a worker cannot
+   read its saved inputs or progress, restore access to the files and press
+   **Resume** to continue from its last saved step. If a worker's result file
+   was cut short before the conversation received it, the resumed worker can
+   save its result again. Stopping an older worker
+   keeps its saved timeline and usage on its card.
+   Once a conversation reaches 32 MiB, the interface refuses new messages,
+   card starts and reviews before calling the model. This counts the full conversation after restoring
    repeated text, so the file on disk may be smaller. A Linux server running
    low on memory can refuse a request earlier. You can try again after other
    work finishes. Your draft stays in the box so you can copy it into a new
    chat. Work already in progress can still be saved up to 64 MiB, counting
    the full conversation. If a reply would exceed that limit, it may not appear
-   in the conversation even after you click **Resume**.
+   in the conversation even after you click **Resume**. The work of running
+   workers is saved apart and does not count, so many of them can run in a long
+   conversation. If a finished result cannot be added to the conversation at
+   once (a full disk), it is kept and added at the next save.
    After a restart, work that was running comes
    back paused and nothing starts until **Resume**; work begun on another
    model endpoint waits, with a line (or, for a job, its card) saying why, until
@@ -2174,7 +2277,10 @@ labelled ideas from earlier work, including results obtained earlier in the
 same message and earlier proof attempts with their objections. The independent
 reviewer receives none of these, nor an answer that reported an earlier proof
 or review: it sees the candidate and verifies it against the shared task and
-sources. A proof whose sources cannot fit the model's context with its review
+sources. To check a definition, it can open the text files, web pages and
+calculations that the Assistant opened earlier in the conversation. A worker's
+answer reaches it only if it was shown to you as the reply. A proof whose
+sources cannot fit the model's context with its review
 is refused before it starts. The Proof page's **Sources** tab shows **Original request**
 and, when the delegation differs from it, **Prepared task**.
 
@@ -2186,7 +2292,9 @@ can discuss related results separately.
 
 A request to prove that names no statement ("Prove the lemma.", with nothing in
 the message, its files or the conversation to say which) gets a question asking
-for the statement instead of a Proof job. When you explicitly ask to attempt
+for the statement instead of a Proof job. A term that the Assistant does not
+know is not a reason to ask when web access is allowed: the Proof can search the
+literature for it. When you explicitly ask to attempt
 a famous open problem despite its status, the Assistant can start Proof
 directly. Otherwise it can explain what is known, and **Start the proof**
 lets you run it anyway. The offer is a proposed Proof: the button starts it with
@@ -2405,7 +2513,18 @@ Both roles can search scholarly databases directly, open a paper and inspect the
 relevant passage. A request to use only the attached manuscript also applies
 to evidence gathered during that proof.
 
-Every version is kept, and the first answer is never lost. The default is five solver attempts. You can change the attempt and time limits. “Response reviewed” means the verifier found
+Every version is kept, and the first answer is never lost. If no attempt passes
+its review, the Assistant receives all of them: the exact task, each attempt with
+its own objections, the evidence used and any text left unfinished when the
+proof stopped. It can read them again later, also after a restart, and so can a
+new proof or a worker that explores the same question. An independent reviewer
+is not given it. An objection is a reviewer's reading, not a
+refutation, and an unfinished text is an idea to check. If a file changed since
+the proof read it, the record says so. A proof can look up papers. It does not put eight
+consecutive words of its sources or of the conversation in a public search. A
+paper whose long title it knows only from there is looked up by its identifier or
+with other words. The default is five solver attempts. You can change the
+attempt and time limits. “Response reviewed” means the verifier found
 no blocking mathematical issue in the selected response; any nonblocking notes
 remain visible in its review and report. The response can prove the statement or
 refute it with a counterexample; this status does not assert the statement is
@@ -2424,7 +2543,9 @@ output. An unfinished generation follows a separate continuation path, which
 does reuse saved reasoning notes, or a labelled ending excerpt when necessary.
 
 Square Harness checks a passing review in code before calling the response a
-model-reviewed proof or refutation. The verifier assesses the requested statement.
+model-reviewed proof or refutation. The verifier assesses the statement of this Proof. When Square Harness
+splits a large request, that statement can be one lemma or one half of your theorem: its verdict then covers that part
+only. A part that quietly weakens your claim is rejected.
 Mentioning an open question about a different case does not override that assessment.
 A claim that relies on executing code must be backed by the recorded experiment.
 The verifier still has to check what the calculation establishes. Sampling a
@@ -2675,7 +2796,8 @@ requests to arXiv.
 
 A hosted response can repeat a passage while the connection stays active.
 Square Harness stops sustained repetition in the answer or reasoning,
-including repeated labels, symbols and uninterrupted whitespace. Proof
+including repeated labels, symbols and uninterrupted whitespace. The plan of
+a request is made once more. Proof
 retains the candidate and completed checks and retries the affected step.
 A second repetition leaves the job available to resume.
 
@@ -2714,6 +2836,19 @@ of a line. Keep-alives and empty tool fragments do not extend those limits.
 
 The review kinds work on a proof you paste, or on a manuscript you attach
 (TeX gives the best results: formulas extracted from a PDF can be garbled).
+
+You can also ask that somebody else check an argument of the conversation, in
+any subject: "have my reasoning about the heating costs challenged". A Quick
+review then reads your exact words, not the Assistant's replies, so it does not
+know what the Assistant thinks of the argument. If something it needs is
+missing, the report says so. Name the message if the conversation holds several
+arguments.
+
+The reviewer of a file is independent in the same way. It gets the file, your
+messages, and the sources and computations of the conversation. It does not get
+the Assistant's replies, an earlier verdict or what the writer said of its own
+changes. If it must know a convention that only the Assistant wrote, ask for that
+in your request.
 
 If a TeX archive contains several papers, name the document to read, for
 example `supplement.tex`. The reader follows its inputs within the archive.
@@ -2912,7 +3047,9 @@ the checker reads a copy of the LaTeX source delivered by Write-up. You can
 also ask it to check the original paper instead. A report on a download
 has no boxes to tick for edits, since the download has no file in your
 folder to change. If the document fails to compile, or a draft is waiting
-for your decision about a mathematical review, the check stays blocked.
+for your decision about a mathematical review, a check planned after it does
+not start by itself. The Assistant can still read the draft, correct it, finish
+it and have it checked, or tell you what is missing.
 
 Write-up and its summary form can justify a requested specialization from the supplied
 hypotheses. Their mathematical fidelity check examines the derivation and
@@ -3493,7 +3630,11 @@ Changes a file of your folder when you ask for a change to it: fix a bug,
 rename a variable, complete or shorten a section, make a proof more detailed,
 reorganise notes, translate a passage or the whole file. Revise keeps the
 document: its plan stays, and the change takes its style from the text around
-it. When you ask for another document (a 15-minute talk turned into a
+it. It can put in a repair that a review or you proposed, once it has checked it
+against the hypotheses of the file, and it never changes a statement to make a
+repair fit. The reply names the arguments that no reviewer has passed. If one of
+several changes cannot be made and the others stand without it, they are saved
+and the reply names the missing one. When you ask for another document (a 15-minute talk turned into a
 50-minute one for specialists, a talk reorganised around its applications, a
 draft rebuilt as one coherent paper, a draft turned into a short announcement),
 a write-up writes a new file from the existing one, which stays as it is; for
@@ -3619,7 +3760,7 @@ the file, even if the original already had errors. Python is compiled without
 execution. JSON is parsed and nonstandard numbers such as `NaN` are refused.
 These checks cannot establish whether the program works or the data is correct.
 
-A standalone LaTeX document is compiled with its local inputs. If the
+A standalone LaTeX document is compiled with the files of its folder, as **Compile** does. If the
 original compiled and the revision still fails after repair, the original is
 kept. If the original already failed, the revision can be saved with a warning.
 A successful LaTeX revision saves the compiled PDF beside its source when
@@ -3971,6 +4112,7 @@ Everything is saved in your folder under `.mathagent/`:
 | `investigations/` | Investigation statements, task records and final reports, removed with their owning conversation |
 | `answers/` | Delegated chat-worker answers, removed with their owning conversation |
 | `index/experiments/` | Experiment records retained when older sandbox artifacts are pruned |
+| `runs/` | What running workers were given, their progress and their results until the conversation has them |
 | `experiments/` | Sandbox runs |
 | `literature/` | Cache of downloaded sources |
 | `memory/` | The Assistant's notes for each project. The notes about you, your standing instructions and the memory switches are in the `.mathagent/memory/` folder of `--gui-root` |
@@ -3982,7 +4124,10 @@ work.
 
 Back up the workspace before updating. Conversations in the old format
 remain readable. On the next save, the app may store repeated text once.
-Earlier releases cannot open files saved in this new format.
+Earlier releases cannot open files saved in this new format. Work in progress is
+kept in `runs/`, next to `chats/`: back up both. Version 1.5.0 refuses to open a
+conversation saved with unfinished work by a later version. Finish or stop that
+work before you go back to 1.5.0.
 
 What leaves your computer:
 

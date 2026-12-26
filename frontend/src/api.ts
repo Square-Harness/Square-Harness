@@ -75,6 +75,8 @@ export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
 export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string
   /** Who wrote its current text; '' for a note older than the field. */
   by: '' | 'user' | 'assistant' | 'review' | 'import'
+  /** A note of the user that the Assistant has changed since. */
+  edited: boolean
   /** Why the note's file cannot be read (edited by hand, damaged): it can only be deleted here. */
   problem?: string }
 /** A preference file that cannot be read: its path from `.mathagent`, and what that means, said to the user. */
@@ -120,6 +122,8 @@ export type FeedbackConfig = { enabled: boolean; desktop?: boolean; delivery_con
 export type FeedbackPreview = { files: { name: string; size: number }[]; size: number; omissions?: { name: string; reason: string }[]; scope?: string; redacted?: boolean }
 export type FeedbackResult = { id: string; status: 'delivered' | 'saved'; delivery_error?: string; archive_url: string }
 export type FileUpload = { path: string; upload_id?: string; size?: number; image?: ImageRef; note?: string }
+/** What one dropped file brought: itself, or the files of a ZIP and, in words, those it left out. */
+export type Uploaded = { files: FileUpload[]; left_out: string }
 export type ImageRef = { sha256: string; mime: string; name: string; width: number; height: number; bytes: number }
 
 export type ThinkingLevel = 'low' | 'high' | 'max'
@@ -986,7 +990,8 @@ export type FileCompile = { pdf: string; tex?: string; ok: boolean; compiled: bo
  * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
 export type ForwardSync = { pdf: string; pdf_sha?: string; ok: boolean; compiled: boolean; needs_rebuild: boolean; note: string; page?: number; x?: number; y?: number
   h?: number; v?: number; W?: number; H?: number; fraction?: number }
-export type InverseSync = { tex: string; line: number; approximate: boolean }
+/** `generated`: the suffix of the file LaTeX wrote itself that this part of the PDF comes from (a table of contents). */
+export type InverseSync = { tex: string; line: number; approximate: boolean; generated?: string }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
@@ -1264,7 +1269,7 @@ export const api = {
   /** `pending`: dropped on a message box, so the file stays only once that message is sent. `name`: the name the
    * user typed after the server refused the file's own (NameDialog); a stray UTF-16 half, which cannot be sent,
    * goes as U+FFFD, which the server refuses with its reason. */
-  upload: async (file: File, project_id?: string | null, pending = false, name = file.name) => {
+  upload: async (file: File, project_id?: string | null, pending = false, name = file.name): Promise<Uploaded> => {
     const sendable = name.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
     const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(sendable) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
@@ -1273,7 +1278,7 @@ export const api = {
     if (!response.ok) {
       throw new ApiError(response.status, data.error || response.statusText, data && typeof data === 'object' ? data : null)
     }
-    return data as FileUpload
+    return Array.isArray(data.files) ? data as Uploaded : { files: [data as FileUpload], left_out: '' }
   },
   /** Release private draft bytes. An accepted send has already consumed its upload IDs. */
   discardUploads: (upload_ids: string[]) => {

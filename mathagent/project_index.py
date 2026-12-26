@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import threading
 
+from . import proof_record
 from .ledger import ProofStore, _directory, _ID, _read
 from .numerics.artifacts import EXPERIMENT_ID, FAILED_RUNS, record_file
 from .research import _job_directory, _read_state
@@ -364,7 +365,9 @@ def read_text(root, view, entry_id):
     _directory(base)
     folder, job, ev = entry['folder'], entry['job_id'], entry['evidence']
     try:
-        if folder == 'proofs' and ev.get('artifact'):
+        if folder == 'proofs' and ev.get('attempts'):
+            text = proof_record.render(root, ProofStore.load(root, job), entry['task']['text'], ev['attempts'], ev['records'])
+        elif folder == 'proofs' and ev.get('artifact'):
             text = ProofStore.load(root, job).read_artifact(ev['artifact'])
             if digest(text) != ev['sha256']:
                 raise ValueError('Candidate changed')

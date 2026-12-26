@@ -450,9 +450,30 @@ def _trace(root, chat_id):
     for state in states:
         state.pop('personal_context', None)
     files = {'conversation.json': _json(chat)}
+    working = []
+    for rid, record in runs.items():
+        if not isinstance(record, dict):
+            continue
+        for part, field, name in (('work', 'checkpoint', 'work'), ('end', 'value', 'result')):
+            name = f'runs/{rid}/{name}.json'
+            try:
+                saved = store.run_part(root, chat_id, dict(record, id=rid), part, strict=True)
+            except (OSError, ValueError):
+                omissions.append({'name': name, 'reason': 'Saved work could not be read'})
+                continue
+            if not isinstance(saved, dict):
+                continue
+            if part == 'work':
+                working.append(saved)
+            if field not in record:
+                data = _json(saved)
+                remaining -= len(data)
+                if remaining < 0:
+                    raise ValueError('Full trace exceeds the 32 MiB export limit; send without the trace or choose a '
+                                     'smaller conversation')
+                files[name] = data
     entries += [child for state in states for child in state.get('children', []) if isinstance(state.get('children'), list)]
-    # A child whose run is still open keeps its worker fields in the run's checkpoint.
-    entries += [record['checkpoint'] for record in records if isinstance(record.get('checkpoint'), dict)]
+    entries += working  # A child whose run is still open keeps its worker fields in the run's own file.
     # The jobs the conversation's runs own (a job started from a card, or again from its page).
     entries += [{'job_id': (record.get('job') or {}).get('id'), 'mode': record.get('skill')}
                 for record in records if isinstance(record.get('job'), dict)]

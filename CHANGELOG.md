@@ -2,6 +2,266 @@
 
 ## Unreleased
 
+- The Assistant can see which new files it can save directly and which
+  need a writer. If two tasks wait for each other, the planner sees the
+  cycle. If it persists, the Assistant sees why those tasks cannot start.
+  If the Assistant replies before starting a writing plan or asking for
+  missing information, it gets one reminder that the plan is still idle.
+
+- Attach a ZIP: SH opens it and attaches each file it can read, with its folder
+  in its name. An Overleaf download stays one TeX bundle, without its figures.
+  A message says what was left out, and why. SH reads the paper of a bundle but
+  cannot change it, nor use its class for a new document: for either, unzip it
+  and attach the files separately.
+- For a bundle with several TeX projects, Review resolves chapters and
+  bibliography paths from the selected manuscript. Each paper's graphics
+  paths apply to that paper alone. Ambiguous pictures stay attached.
+- When an older file of the folder has the same name as the one you attach, Typo
+  Check and Proof Check are told which one you attached. They read it more often
+  than before, but not always: check which file the answer names.
+- A malformed `\documentclass` in a TeX file can no longer stall a review.
+- A project's page draws its title, notes and lists on their own layers:
+  they were seen blank in Safari.
+- The tab icon has the default theme's colours in browsers that ignore the
+  themed icon, such as Safari.
+
+- **Compile** in the file viewer builds what LaTeX builds in your folder. It reads every file beside the source
+  (`.py`, `.dat`, `.pgf`, `.txt`, more than 300 files, more than 50 MB, any depth) and `../` files inside your
+  workspace, a Latin-1 document with its Latin-1 chapters, and a document beside a file named `document.tex`. A
+  revision checks its LaTeX the same way. A large image folder named with `./` works, and a change to a file read by
+  an absolute path or in your own TeX folder is no longer missed.
+- **Revise** and a partial undo keep the earlier PDF if a new build loses references or reports a bibliography
+  error. A note tells you which version the PDF shows.
+- **Compile** can still give you a PDF with missing references or a bibliography error. It lists the problems. A document that turns SyncTeX off gets its PDF. A save
+  during a compile no longer discards the build: you get the PDF of the version before, and a line opens it and says to
+  compile again. A PDF that Compile made is replaced without asking, even if you edited the source in another program.
+  Stopping Square Harness stops its compiles.
+- The links of a PDF work in the viewer: table of contents, references, citations and web addresses. A click in the
+  bibliography opens the `.bbl` beside the source. Opening another folder no longer makes the viewer forget which
+  PDFs it built.
+
+- The Memory page no longer loses what you type (bug-reports#38). Closing the
+  page or a note with an unsaved edit asks first. If the note, or your
+  instructions, change or disappear in another window meanwhile, your text
+  stays and you choose which version to keep. You can still copy your draft
+  if its file becomes unreadable or someone deletes the project.
+- A file dropped on **Import memory** is read there. It used to be attached to
+  the message behind the dialog, or saved in the workspace. While any dialog is
+  open, a dropped file no longer goes to the page behind it.
+- A note you wrote and the Assistant changed says "modified by the Assistant"
+  instead of "written by you".
+- Starting a second interface under the same `--gui-root` no longer erases the
+  text that Undo needs in the first one.
+
+- When you select Proof, Literature, Explain, TikZ or Investigate yourself, a
+  request that says nothing about sources is much less often misread as asking
+  for no web access. The model now reasons before it decides this. It still
+  follows the limits you set.
+
+- A Proof that you select starts more often when your statement uses a term that
+  the model does not know, because the Proof can look it up. Before, the
+  Assistant could ask you for the definition and say that the literature had
+  none, without a search. Without web access it still asks you.
+
+- Long conversations can run many workers at once. Each worker's progress and
+  result are saved in their own files instead of inside the conversation. A
+  result that cannot be added to the conversation at once is kept and added at
+  the next save. A conversation that had grown too large because of its workers'
+  copies is reduced when you use it again. Version 1.5.0 cannot open a
+  conversation that has unfinished work saved by this version.
+
+- A worker pauses if its saved inputs or progress become unavailable. Resume
+  tries again when the files are back. Stopping a worker from an earlier
+  message keeps its timeline and usage on one card. If the worker reports its
+  result twice, the conversation keeps the first saved result. After a
+  truncated result file, Resume can save a fresh result. Stop all still
+  works if an obsolete worker file is busy.
+
+- Repeating a message in a new turn no longer interrupts a worker reading
+  the conversation. When a planned review was blocked but a separate review
+  finished on the same files as the report writer received, the delivery
+  notice now distinguishes the two.
+
+- Stop holds when a worker finishes at the same moment. Before, its result could
+  start a new reply.
+
+- A worker receives the same view of the conversation whether or not its task
+  names files. In a long conversation it gets the longest earlier results as
+  pointers and can open their exact text, instead of sending all of them again
+  at each step. Your own messages are always given whole. An independent
+  reviewer no longer sees earlier verdicts when a proof names its files.
+
+- A proof that did not pass its review hands over all its attempts, each with
+  its own objections, the evidence used and any unfinished text. The Assistant,
+  a later proof and exploring workers can read them, also after a restart. The
+  record says if a file changed since. Independent reviewers are not given it,
+  nor a page of it that the Assistant opened.
+
+- When Square Harness splits a large request, each proof is judged on the part it
+  was given. Before, a correct check of a few lemmas could be rejected several
+  times because it did not prove your whole theorem, and the rest of the work
+  waited for it. A part that quietly changes your claim is still rejected. The
+  Assistant can also read what a proof has written so far, with its objections,
+  while it is still at work. A step that needs an unfinished result can start
+  with that result stated as an assumption. It counts only once the result is
+  established.
+
+- A request goes on after its paper is written. Before, the first finished
+  write-up could end the reply although you had also asked for an independent
+  review or a second file. A write-up that you ask for alone still ends there.
+
+- On a Mac, a finished paper is no longer lost when LaTeX ends at the moment the
+  app cleans up after it ("Operation not permitted").
+
+- A review of a manuscript starts when you also attach the question that it
+  answers or an earlier report. Before, it could stop and ask which file to
+  review, and the work planned after it was cancelled.
+
+- A proof that relies on a page, a file or a worker's answer from earlier in the
+  conversation finds it. Its reviewer can open the same page or file and check it
+  there. A worker's answer reaches it only if it was shown to you as the reply.
+
+- When a paper comes from the copy saved in the workspace, the model is told so,
+  and that the source was not contacted. It no longer reports that copy as a
+  fresh reading.
+
+- The Assistant can open a saved result of the conversation before it asks you
+  for a statement or a definition.
+
+- A request limited to a file that it names but does not attach no longer ends
+  without an answer when it asks for a proof.
+
+- A proof no longer sends to a public search a sentence that an earlier worker
+  of the conversation quoted from a private file, even if the proof does not
+  name that file. A long title quoted in a worker's answer, or in an earlier
+  result that the proof has to open, is refused too: the proof then uses an
+  identifier or other terms.
+
+- A question that this conversation already answers is no longer sent back to
+  you. The Assistant opens the earlier result first, and still asks when the
+  choice is yours. It also no longer plans to fetch again a page it has read.
+
+- You can have an argument of the conversation checked by somebody else, in any
+  subject. The reviewer reads your exact words and not the Assistant's replies.
+  The reviewer of a paper reads the paper, your messages, the sources and the
+  computations, but no longer the Assistant's replies, an earlier verdict or the
+  writer's account of its changes. A Quick review that is given a finished proof
+  reads that proof, also when your request names a file without one.
+
+- A revision can put in a repair that a review proposed, after checking each
+  step against the hypotheses of the file. It tells you which arguments no
+  reviewer has passed. If one requested change cannot be made and the others
+  stand without it, they are saved and you are told which one is missing.
+
+- A file that a cancelled plan or a cancelled writer was going to write is free
+  again. Before, it could stay locked until the end of the conversation. A file
+  that you did not name, such as a bibliography, no longer blocks the work on the
+  one you named.
+
+- A file waits for other work only if your own words make it depend on it. A plan
+  that states your condition twice no longer leaves the file unwritten.
+
+- One request can change a file more than once. "Revise it, have it reviewed, then
+  correct what the review finds" now runs to the end. "Write the definition now,
+  and add the theorem only if its proof passes" writes the first part at once and
+  holds only the second. Two changes can also wait for two different verdicts:
+  "the theorem if it holds, the counterexample if not". Before, the two changes
+  could block each other and nothing was written. If a change under a condition is
+  not made, the answer says so. The review also runs if the revision left one item
+  out.
+
+- A file that waits for a proof can use it when the proof ends after your next
+  message. Before, a message sent while the proofs were running, such as a new
+  name for the file, could make the conversation prove everything again. If
+  proofs that a file needs end without a verdict, one new proof can settle
+  several of its conditions.
+
+- When the first plan of a long request is refused and corrected, its work is no
+  longer lost. Before, the tasks that check your files could lose the right to
+  open them, and a paper could wait for ever for proofs that the corrected plan
+  had renamed. A survey that you keep away from your files still cannot open
+  them.
+
+- An investigation whose plan proves a precise side result first now starts.
+  Before, the same plan could be refused until no attempt was left. A paper that
+  an earlier request did not manage to write can be written by the next one, also
+  when the plan calls it an edit.
+
+- The Assistant can depart from its first plan. A plan only proposes: what you
+  wrote, the files in the folder, the verdicts of the reviews and the writers at
+  work decide. So a paper is written even if the plan called it a change to a
+  file that does not exist, and a file that exists is edited, not replaced. A
+  limit on the web that the plan puts on one task no longer closes it for the
+  others. If the planned proof could not start and the Assistant had the claim
+  proved another way, the file is written and the answer names that proof. A
+  request for files is no longer handed to an investigation, which writes none.
+  A plan that is refused comes back to the Assistant as notes, with its
+  files and limits, instead of being lost.
+
+- If you allow a change only under a condition, the text is read before it is
+  saved, both what it adds and what it removes. A text that already makes the
+  change while its condition is not met is not saved, and the Assistant is shown
+  the passage. The unsaved text is kept in the result of its worker.
+
+- "Write the paper, have it reviewed, correct it, then report what is missing" can
+  be asked in one message. Before, such a plan could be refused, and then every
+  attempt to write the paper.
+
+- When a request is limited to the files that you gave, the paper that it writes
+  from them can now be read, reviewed and corrected. Before, the review was
+  refused because the new paper was not one of your files.
+
+- If you ask for a new file under a name that you already use, your file stays as
+  it is. The new one gets a number, and the corrections, reviews and conditions of
+  the same request go to it. Your older file changes only if you ask for that or
+  approve it. This also works when you limit the request to the files you attach.
+
+- If a file you asked for could not be written, the answer says so. This holds
+  for a document that has no name yet too, and for a file that the plan did not list.
+
+- A Write-up that does not compile, or is not finished, is no longer a dead end.
+  The Assistant can read it, have it reviewed, correct it and finish it. An
+  automatic repair may now restore a broken `\begin` or `\end`. It still may not
+  remove, add or rename a theorem or a displayed formula. If an automatic
+  repair also changes words, numbers, a symbol or a reference, you are told
+  which, for a Write-up and for a Document. A Write-up no longer
+  stops with an error when its introduction and its first section start from the
+  same passage of your notes.
+
+- A survey of the literature can run beside a review of your unpublished text.
+  It reads the files that it is given and your message, so it knows what must
+  stay out of its searches. A search that repeats a passage of a text you pasted
+  is refused, also in a language written without spaces. It does not see what the
+  review found.
+
+- A survey of your own files without web access is no longer called partial for
+  lack of a published source.
+
+- One malformed answer of the model no longer pauses a literature review, a
+  revision or another worker. The same step is asked once more. A worker that
+  fails no longer stops the Assistant from trying another way.
+
+- After you edit a LaTeX file in another program, the next revision updates its
+  PDF, if that PDF was built here. Before, the old PDF stayed beside the new
+  source.
+
+- If the model repeats itself while it plans your request, it plans once more.
+  Before, the answer stopped there and nothing was done.
+
+- A worker that repeats itself is told so before it loses its tools, and a file
+  it leaves unchanged after that is reported as not done. A literature check
+  that finds nothing concludes instead of searching for a very long time. A
+  site that asks for more than a minute between two pages no longer holds it.
+
+- A literature search can use the title of a published paper that your files
+  cite, once the paper was looked up, if the title has five words or more. Before, it was refused as if the title were
+  your own text. When arXiv refuses requests, the searches that are waiting stop
+  sooner and use other sources.
+
+- A proof keeps its search and reading tools while there is room for evidence
+  beside its answer. A tool requested when none is available no longer uses up
+  an attempt.
+
 - Square Desktop can now connect to an OpenAI-compatible Chat Completions
   endpoint. Check the destination, select or enter a model and test it
   with synthetic requests before sharing any conversation with it.
@@ -72,25 +332,48 @@
   32,000 tokens, and says when the context is too small for several actions in one
   answer. **Back** cancels it.
 - Settings written by a newer version are kept if you go back to this one.
+- The desktop app looks for a new version once a day and asks before it downloads
+  or restarts. It says what a restart would interrupt. Turn the daily check off in
+  the **Workspace** menu. **When I Quit** installs the update without
+  reopening the app.
+- The first stable desktop release will be available from <https://squareharness.org/download.html>.
+  On Mac, the terminal installer keeps the existing app in place until the
+  replacement has been copied and checked.
+- On Linux, a desktop window whose page ends unexpectedly loads it again by
+  itself, as on a Mac. The work in progress goes on.
 - Expand a desktop check to see its exit status and the files Square
   tracked. Pause leaves launched commands running. Choose **Review
   changes…** on an applied edit for a fresh read-only review.
   An empty or invalid review requires a fresh confirmation to try again.
+- TeX sources (bug-reports#27): a form feed or a Unicode line separator in a
+  file no longer shifts the line numbers in reports, searches and links, so
+  they match your editor. This applies to archives and to plain files. Copies
+  already saved in the library keep the lines that existing citations use, and
+  a paused reading goes on with the lines it began with.
+- A targeted text replacement now requires a passage that is unique as the
+  Assistant sees it, even when a form feed looks like a space.
 - TeX source archives (bug-reports#27): a file whose accented name was stored
-  by a Mac is found by its `\input` and reviewed. A form feed or a Unicode
-  line separator in an archived file no longer shifts the line numbers in
-  reports, and one in a file name no longer cuts the last line of every file.
+  by a Mac is found by its `\input` and reviewed. A line separator in a file
+  name no longer cuts the last line of every file.
   The 512-member limit counts files and folders only, so an archive of about
   300 files made by Python or `tar --format=posix` is accepted. A file that
   is neither a tar archive nor readable TeX, such as one compressed twice, is
-  described as such instead of naming a `main.tex` that does not exist, and an
-  included `.pgf` or `.tikz` file is no longer said to be missing from the
-  archive.
-  A source file over 2 MB is named in the message that refuses the archive.
+  described as such instead of naming a `main.tex` that does not exist.
+  A bibliography, style or class file over 2 MB no longer refuses the archive:
+  the paper is reviewed and the report names the file that was not read. A TeX
+  file over 2 MB still refuses it, and the message names that file.
+  An included `.pgf` or `.tikz` file is no longer said to be missing, by the
+  report or by the reviewer, and an empty included file no longer marks the
+  review as incomplete.
   Stop, and the ten-second limit, now take effect while a very long file is
   being assembled. Text after an `\endinput` in an included file is still
   reviewed, but the report now names its lines, since they may not be in the
-  PDF; an example document placed there no longer replaces the chapter.
+  PDF; an example document placed there no longer replaces the chapter, nor
+  does one written in a `filecontents` block.
+  When a line holds several inclusions, one that cannot be found no longer
+  hides the files that follow it, and the report counts the ones it does not
+  name. A second review of a manuscript saved from now on says again what was
+  not read.
 
 ## 1.5.0 — 2026-12-23
 
