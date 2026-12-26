@@ -36,7 +36,7 @@ from .call_policy import allocate_call, CallContextError, prefer_different_upstr
 from .proof import count_input
 from .worker_errors import WorkerInputError
 from .jsonutil import loads as json_loads
-from .tools import decode_text
+from .tools import decode_text, editor_lines
 from .reporting import usage_footer
 from .repetition import generated_cycle
 from .model_limits import is_ds4, output_limit, substantive_output, HOSTED_DS4, ProviderChanged, check_time_change
@@ -888,8 +888,11 @@ class ReviewBase(ResearchRunner):
         sources = self.state['sources']
         for archive in dict.fromkeys(s['source_archive'] for s in sources if s.get('source_archive')):
             group = [s for s in sources if s.get('source_archive') == archive]
-            if any(s.get('line_map') is not None for s in group):
-                continue  # assembled before this job was paused
+            assembled = next((s for s in group if s.get('line_map') is not None), None)
+            if assembled is not None:  # before this job was paused, by open_manuscript or by the review it refers to
+                self._disclose_assembly(assembled)
+                continue
+            unread = next((s['archive_unread'] for s in group if 'archive_unread' in s), {})
             members = {s['path'].rpartition('::')[2]: s['content'] for s in group}
             main, others = main_document(members)
             if main is None:
@@ -902,7 +905,7 @@ class ReviewBase(ResearchRunner):
             if len(requested) == 1:
                 main = requested[0]
             try:
-                assembled = assemble_tex(members, main, cancelled=self.agent.workspace.cancelled)
+                assembled = assemble_tex(members, main, unread=unread, cancelled=self.agent.workspace.cancelled)
             except SourceArchiveError as exc:
                 self._warn(f'{archive}: the TeX files could not be assembled ({exc}); only {main} is reviewed as the manuscript.')
                 continue
@@ -917,27 +920,45 @@ class ReviewBase(ResearchRunner):
                                        code='ambiguous_source', scope='input', details={'sources': choices})
             by_member = {s['path'].rpartition('::')[2]: s for s in group}
             text = assembled['text']
+            for s in group:
+                s.pop('archive_unread', None)  # kept by the assembled source
             entry = dict(by_member[main], content=text, sha256=hashlib.sha256(text.encode()).hexdigest(),
-                         line_map=assembled['line_map'],
+                         line_map=assembled['line_map'], after_endinput=assembled['after_endinput'],
+                         missing_inputs=assembled['missing'], archive_unread=unread,
                          assembled_from=[{'path': m, 'member_sha256': by_member[m].get('member_sha256'),
                                           'sha256': by_member[m]['sha256']} for m in assembled['members']])
             inlined = {id(by_member[m]) for m in assembled['members']}
             sources[:] = [entry if s is by_member[main] else s for s in sources if s is by_member[main] or id(s) not in inlined]
             self._lines_cache.pop(entry['id'], None)
-            stale = [w for w in self.state['warnings'] if w.startswith(archive + ': ') and 'not expanded' in w]
-            self.state['warnings'] = [w for w in self.state['warnings'] if w not in stale]
             files = ', '.join(assembled['members'])
             self._warn(f'{archive}: the manuscript {main} was assembled from {len(assembled["members"])} archive file(s) '
                        f'({files}) by inlining \\input/\\include as text; nothing was compiled or executed, and macro '
                        'definitions were not expanded. Locations name the archive file and its line.')
-            if assembled['after_endinput']:
-                self.state['after_endinput'] = True
-                self._warn(f'{archive}: reviewed, but may not be in the PDF, because it follows an \\endinput: '
-                           + '; '.join(f'{m}, {_lines_text(a, b)}' for m, a, b in assembled['after_endinput']) + '.')
-            if assembled['missing']:
-                self.state['source_incomplete'] = True
-                self._warn(f'{archive}: these inclusions could not be resolved, so their content is outside this review: '
-                           + '; '.join(assembled['missing'][:8]) + ('; …' if len(assembled['missing']) > 8 else '') + '.')
+            self._disclose_assembly(entry)
+
+    def _disclose_assembly(self, source):
+        """Warn of what an assembled archive leaves uncertain. A second review of the saved source says it again."""
+        archive, missing = source['source_archive'], source.get('missing_inputs')
+        self.state['warnings'] = [w for w in self.state['warnings'] if not (  # said of the separate files
+            w.startswith(archive + ': ') and 'not expanded' in w and ' was assembled from ' not in w)]
+        if missing:
+            self.state['source_incomplete'] = True
+            self._warn(f'{archive}: these inclusions could not be resolved, so their content is outside this review: '
+                       + '; '.join(missing[:8]) + (f'; and {len(missing) - 8} more' if len(missing) > 8 else '') + '.')
+        places = dict.fromkeys(self._member_place(source['id'], a, b) for a, b in source.get('after_endinput') or ())
+        if places:
+            self._warn(f'{archive}: reviewed, but may not be in the PDF, because it follows an \\endinput: '
+                       + '; '.join(places) + '.')
+
+    def _unread(self):
+        """What the pinned sources lack, with the reason. Without it, the reviewer calls a file of the archive absent."""
+        from .arxiv_source import TOO_LARGE
+        sources = self.state['sources']
+        several = len({s['source_archive'] for s in sources if s.get('source_archive')}) > 1
+        rows = [(s, f'{name}: {reason}') for s in sources
+                for name, reason in (s.get('archive_unread') or {}).items() if reason == TOO_LARGE]
+        rows += [(s, row) for s in sources for row in s.get('missing_inputs') or ()]
+        return [f'{s["source_archive"]}: {row}' if several else row for s, row in rows]
 
     def _member_place(self, source_id, a, b):
         """'sections/results.tex, lines 12–15' for lines of an assembled archive; None otherwise."""
@@ -973,7 +994,7 @@ class ReviewBase(ResearchRunner):
             self.agent.workspace._readable(path)
             if not path.is_file() or path.stat().st_size > limit:
                 return None
-            return decode_text(path.read_bytes(), name)[0]
+            return editor_lines(decode_text(path.read_bytes(), name)[0])
         except (ValueError, OSError, UnicodeError):
             return None
 
@@ -2245,9 +2266,9 @@ class PaperReviewRunner(ReviewBase):
                                    'Select the version to use.', code='needs_source') from exc
         # An assembled TeX source includes inlined members. Compare the underlying archive bytes
         # instead of comparing its expanded text against the unexpanded main member.
-        digest = 'archive_sha256' if source.get('source_archive') else 'sha256'
-        if not source.get(digest) or not any(item['path'] == source['path'] and item.get(digest) == source[digest]
-                                             for item in snapshots):
+        same = ((lambda item: item.get('archive_sha256') == source.get('archive_sha256')) if source.get('source_archive')
+                else lambda item: editor_lines(item['content']) == editor_lines(source['content']))
+        if not any(item['path'] == source['path'] and same(item) for item in snapshots):
             raise WorkerInputError('The manuscript has changed since the saved review. Select the version to use.',
                                    code='changed_source')
 

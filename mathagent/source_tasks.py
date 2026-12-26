@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 from .conversation_sources import instruction_prose, review_paper_urls, without_web_links
 from .router import FIXED_EFFORT
-from .tools import PDF_LOCATORS, PageStarts, pdf_page_label
+from .tools import PDF_LOCATORS, PageStarts, editor_lines, pdf_page_label
 from .worker_errors import WorkerInputError
 
 
@@ -579,9 +579,6 @@ def named_explore_sources(workspace, query, known_files, assigned=()):
     return list(dict.fromkeys(allowed)), excluded
 
 
-_LINE_SEPARATORS = str.maketrans({char: '\n' for char in '\r\v\f\x1c\x1d\x1e\x85\u2028\u2029'})
-
-
 def _source_text(workspace, filename):
     path = workspace.path(filename, pdf=True)
     workspace._readable(path)
@@ -596,15 +593,15 @@ def _source_text(workspace, filename):
                    workspace.literature.import_local(str(path.relative_to(workspace.root))))
         metadata, lines = workspace.literature._document(summary['document_id'])
         return '\n'.join(lines), PageStarts(metadata.get('pdf_page_starts', ()), metadata.get('ocr_pages'))
-    # Match '\n'.join(text.splitlines()) without materializing a Python object for each short line.
-    text = workspace.text(path).replace('\r\n', '\n').translate(_LINE_SEPARATORS)
+    # Match '\n'.join(editor_lines(text).splitlines()) without materializing a Python object for each short line.
+    text = editor_lines(workspace.text(path)).replace('\r\n', '\n').replace('\r', '\n')
     return text.removesuffix('\n'), ()
 
 
 class _ExploreDocument:
     """Locators are one-based Unicode columns in the extracted text, including single-line files."""
 
-    def __init__(self, workspace, name, *, evidence=None):
+    def __init__(self, workspace, name, *, evidence=None, begun=None):
         self.name, self.error = name, ''
         self.pages = ()
         self.textless = False  # a PDF without a text layer (a scan): its pages can still be looked at
@@ -613,6 +610,11 @@ class _ExploreDocument:
         try:
             if evidence is None:
                 self.text, self.pages = _source_text(workspace, name)
+                if begun and not self.pages and begun != hashlib.sha256(self.text.encode()).hexdigest():
+                    # Before editor_lines, a paused reading numbered the same file differently. Keep its lines.
+                    earlier = '\n'.join(workspace.text(workspace.path(name, pdf=True)).splitlines())
+                    if begun == hashlib.sha256(earlier.encode()).hexdigest():
+                        self.text = earlier
             else:
                 self.text = evidence
             if not self.text.strip():
@@ -738,6 +740,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         return saved['final'], saved['coverage']
     names = list(dict.fromkeys(files))
     known = {}
+    begun = {item.get('path'): item.get('sha256') for item in (saved or {}).get('documents', ())}
     checks = object()  # a private in-memory document, never a path that could shadow a user file
     @lru_cache(maxsize=2)
     def document(name):
@@ -746,7 +749,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         if name is checks:
             return _ExploreDocument(agent.workspace, 'Completed reference checks (untrusted tool output)',
                                     evidence=reference_checks)
-        doc = _ExploreDocument(agent.workspace, name)
+        doc = _ExploreDocument(agent.workspace, name, begun=begun.get(name))
         if name in known and doc.identity != known[name]:
             raise WorkerInputError('A selected source changed during this reading. Restore the original files to resume.',
                                    code='changed_source')

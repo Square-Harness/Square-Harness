@@ -270,7 +270,8 @@ and other binary assets are listed as omitted. The metadata files that macOS
 executed or unpacked into your working folder. The archive must contain readable
 TeX, fit within 10 MB, expand to at most 32 MB and stay within the member and
 source-text bounds. Unsafe or oversized bundles are rejected before an upload
-is saved.
+is saved. A bibliography, style or class file over 2 MB is left out and named in
+the report; a TeX file over 2 MB refuses the archive, since it may be the paper.
 
 Nothing is compiled. The manuscript skills (Proof Check, Review, Typo,
 Explain) assemble the paper as text: the file with `\documentclass` is the main
@@ -278,10 +279,12 @@ document, and each `\input`, `\include`, `\subfile` or `\import` of a file in th
 archive is replaced by that file's text, so the whole paper is reviewed with its
 numbering. Each location in the report names the archive file and its line
 (`sections/results.tex, line 20`). An inclusion that names no readable TeX file of
-the archive, such as a missing file or a `.pgf` figure, is listed as outside the
-review; macros are not expanded. Text after an `\endinput` alone on its line in an
-included file is still reviewed, and the report names its lines, because they may
-not be in the PDF. `\includeonly` is ignored, so every chapter is reviewed.
+the archive is listed as outside the review, with the reason: the file is absent, or
+it is there but of a type that is not read, such as a `.pgf` figure. Macros are not
+expanded. Text after an `\endinput` alone on its line in an included file is still
+reviewed, and the report names its lines and those of the files included there,
+because they may not be in the PDF. `\includeonly` is ignored, so every chapter is
+reviewed.
 Ask about a named file or result when a bundle contains several documents.
 
 For literature lookup, ordinary arXiv links open the HTML or PDF. If the HTML
@@ -1561,6 +1564,9 @@ refused with a short message and the buttons redraw to the current state.
   if none is present. Changing a declaration to `utf8` also converts the saved
   bytes; characters unavailable in the requested encoding are refused before
   the file changes. Saved template copies use UTF-8, including UTF-16 originals.
+  When the Assistant replaces one passage, it needs enough surrounding text
+  to identify it uniquely. Two passages can look alike to the Assistant when
+  one has a space and the other a page break.
 - **Learn my writing style**, under your instructions in **Memory**, teaches write-ups how you
   write (see [Writing styles](#writing-styles)).
 - **Job pages** show live output, every attempt and review, sources, budgets and

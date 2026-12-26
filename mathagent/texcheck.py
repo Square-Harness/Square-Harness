@@ -42,6 +42,7 @@ _HAND_NUMBER = re.compile(r'\b(?:by|in|from|see|eq\.|(?:equation|formula|identit
 CODE_BLOCK = re.compile(r'\\begin\{(verbatim\*?|Verbatim\*?|lstlisting\*?|minted\*?)\}.*?\\end\{\1\}', re.S)
 LISTING_INLINE = re.compile(r'\\lstinline\b\*?[ \t]*(?:\[[^\]\r\n]*\][ \t]*)?'
                             r'(?:\{([^}\r\n]*)\}|([^\s{])([^\r\n]*?)\2)')
+_LITERAL_START = re.compile(r'\\begin\{(?:[vV]erbatim\*?|lstlisting\*?|minted\*?|tikzpicture|tikzcd)\}')
 _INLINE_CODE = re.compile(r'\\verb(?![A-Za-z])\*?([^\s])(?:(?!\1)[^\r\n])*\1')
 _DIAGRAM = re.compile(r'\\begin\{(tikzpicture|tikzcd)\}.*?\\end\{\1\}', re.S)
 _TEX_SPECIAL = re.compile(r'\\(?:begin\{|verb(?![A-Za-z])|lstinline(?![A-Za-z])|[^A-Za-z])|%[^\r\n]*')
@@ -132,19 +133,24 @@ def _numbers(text):
 def literal_spans(text, *, diagrams=False):
     """TeX comments and literals in source order. A comment can contain a literal delimiter and vice versa.
     Consume control symbols in pairs, so \\% is printed and \\\\% starts a comment."""
-    pos = 0
+    pos, unclosed = 0, set()
     while match := _TEX_SPECIAL.search(text, pos):
         pos = match.end()
         if match[0].startswith('%'):
             yield match
         elif len(match[0]) > 2:
             at = match.start()
+            block = _LITERAL_START.match(text, at)
+            if block and block[0] in unclosed:
+                continue  # Its end was already sought in the whole rest of the text.
             literal = CODE_BLOCK.match(text, at) or _INLINE_CODE.match(text, at) or LISTING_INLINE.match(text, at)
             if not literal and diagrams:
                 literal = _DIAGRAM.match(text, at)
             if literal:
                 yield literal
                 pos = literal.end()
+            elif block:
+                unclosed.add(block[0])
 
 
 def mask_tex(text, replace, comments=True, *, diagrams=False):
