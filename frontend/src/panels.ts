@@ -42,8 +42,8 @@ export function usePanelHidden(panel: Panel): boolean {
   return useSyncExternalStore(subscribe, () => hidden[panel])
 }
 
-/** `files`: the width of the linked folder's files (filesWidth). */
-type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab; expanded?: boolean; files?: number }
+/** `files`: the width of the linked folder's files (filesWidth). `alone`: with nothing open beside them (aloneWidth). */
+type WorkPreference = { open?: boolean; width?: number; tab?: WorkTab; expanded?: boolean; files?: number; alone?: number }
 
 export function workPreferences(): WorkPreference {
   try {
@@ -53,6 +53,7 @@ export function workPreferences(): WorkPreference {
       expanded: value?.expanded === true || undefined,
       width: typeof value?.width === 'number' && Number.isFinite(value.width) ? value.width : undefined,
       files: typeof value?.files === 'number' && Number.isFinite(value.files) ? value.files : undefined,
+      alone: typeof value?.alone === 'number' && Number.isFinite(value.alone) ? value.alone : undefined,
       // The earlier Agents and Results tabs are now Contents.
       tab: ['agents', 'outputs', 'contents'].includes(value?.tab) ? 'contents' : ['record', 'plan'].includes(value?.tab) ? value.tab : undefined,
     }
@@ -99,6 +100,8 @@ export const CHANGES_WIDTH = 328
 /** Narrower, the names could no longer be read. */
 export const FILES_MIN = 120
 export const filesWidth = () => Math.max(FILES_MIN, workPreferences().files ?? FILES_WIDTH)
+/** The notebook's width while it only shows them: a list of names, which leaves the conversations their place. */
+export const aloneWidth = () => workPreferences().alone ?? CHANGES_WIDTH
 /** Show them: the linked folder's name was clicked in the desktop card (ChatView to WorkPanel), or, with the detail
  * 'linked', a folder has just been linked there: what is in front then stays in front. */
 export const SHOW_FILES = 'square-show-files'

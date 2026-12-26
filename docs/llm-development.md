@@ -5457,6 +5457,8 @@ never read in the workspace nor attached. It opens nothing: reads keep their own
 `Command.prepare_dialogue` tells the model when a visible quote comes from a folder that is no
 longer the one linked, and `Conversation.goals` keeps such quotes with the user's requests of
 private turns. `chat_share` leaves their text out.
+A passage of a reply that used the folder follows the same rule: the user hands it over, so the message
+takes it, and `goals` keeps it.
 In `FileViewer`, the bubble of a linked file is a keyed sibling of what draws the file, so it
 stays open when changes to review appear, and finds its passage again in the new editor.
 

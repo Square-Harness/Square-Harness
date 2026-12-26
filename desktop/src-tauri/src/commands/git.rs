@@ -1505,8 +1505,31 @@ impl<'a> Work<'a> {
         })
     }
 
+    /// Say, as Git does, that a merge of these commits is under way: the next commit then has them as parents too.
+    fn merging(&self, merged: &[String], message: &str) -> Result<(), Refusal> {
+        if merged.is_empty() {
+            return Ok(());
+        }
+        let heads: String = merged.iter().map(|oid| format!("{oid}\n")).collect();
+        // `no-ff`: the commit undone was a merge even where Git could have moved the branch forward.
+        let files = [("MERGE_MSG", message), ("MERGE_MODE", "no-ff"), ("MERGE_HEAD", heads.as_str())];
+        for (name, text) in files {
+            if let Err(error) = fs::write(self.place.git.join(name), text) {
+                self.unmerging();
+                return Err(refusal("failed", format!("Git's own folder could not be written ({error}). Nothing was changed.")));
+            }
+        }
+        Ok(())
+    }
+
+    fn unmerging(&self) {
+        for name in ["MERGE_HEAD", "MERGE_MODE", "MERGE_MSG"] {
+            let _ = fs::remove_file(self.place.git.join(name));
+        }
+    }
+
     /// Move the branch back to the commit before. Nothing else moves: the index still holds all of the commit, and Git's
-    /// own journal (`git reflog`) and ORIG_HEAD still name it.
+    /// own journal (`git reflog`) and ORIG_HEAD still name it. The merge that a commit ended is under way again.
     fn uncommit(&self, index: &str, told: bool, answer: &mut Answer) -> Result<(), Refusal> {
         self.still()?;
         if self.digest(&self.index(None)?.0)? != index {
@@ -1515,15 +1538,23 @@ impl<'a> Work<'a> {
         let last = self.last_commit()?;
         let oid = last["oid"].as_str().unwrap_or_default().to_owned();
         self.told(&oid, told)?;
-        let parent = self.parents(&oid)?.into_iter().next();
+        let mut parents = self.parents(&oid)?.into_iter();
+        let (parent, merged) = (parents.next(), parents.collect::<Vec<_>>());
         let _ = self.run(self.command(&[], &["update-ref", "ORIG_HEAD", &oid]), None, None);
         let done = match &parent {
             Some(parent) => {
                 if self.read(&["cat-file", "-e", parent])?.code != 0 {
                     return Err(refusal("failed", "This repository was copied without its older commits, so the one before is not here."));
                 }
+                // First: HEAD never moves back while the merge is forgotten.
+                self.merging(&merged, last["message"].as_str().unwrap_or_default())?;
                 // Only if HEAD is still that commit.
-                self.run(self.command(&[], &["update-ref", "-m", "reset: moving to HEAD~", "HEAD", parent, &oid]), None, None)?
+                let args = ["update-ref", "-m", "reset: moving to HEAD~", "HEAD", parent.as_str(), &oid];
+                let done = self.run(self.command(&[], &args), None, None);
+                if !merged.is_empty() && self.head()?.as_deref() == Some(&oid) {
+                    self.unmerging();
+                }
+                done?
             }
             None if self.branch()?.is_none() => {
                 return Err(refusal("failed", "This is the first commit, and you are not on a branch. Create a branch here first."));

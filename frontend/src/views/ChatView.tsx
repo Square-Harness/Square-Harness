@@ -24,7 +24,7 @@ import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAtta
 import { callName, callPayload, NOTES_EXCLUDED, typedCall, validCall, type ModeCall } from '../modeCalls'
 import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
-import { filesShown, filesWidth, madeToLink, SHOW_FILES, workPreferences } from '../panels'
+import { aloneWidth, filesShown, filesWidth, madeToLink, SHOW_FILES, workPreferences } from '../panels'
 import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
 import { Inline, Markdown, MathMacrosProvider, SourceLink, sourceLink, StreamingMarkdown } from '../components/Markdown'
@@ -1080,7 +1080,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={fileTabKey(route)} target={viewing} />
       // The notebook's place is kept while the conversation is read, so that nothing changes width when it arrives.
       : id && route.panel && window.matchMedia(NOTEBOOK_BESIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
-        style={{ width: clampPanel(clampPanel(workPreferences().width ?? 500) + (filesShown(id) ? filesWidth() : 0)) }} /> : null}
+        style={{ width: hasFolder() && route.panel.tab === 'files' ? clampPanel(aloneWidth()) : clampPanel(clampPanel(workPreferences().width ?? 500) + (filesShown(id) ? filesWidth() : 0)) }} /> : null}
     </div>
     </LaterRevisions.Provider>
     </MathMacrosProvider>
@@ -1560,6 +1560,9 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
     if (item.tool_name === 'update_plan' && presentation(item.code_event)?.kind === 'update_plan')
       progress.set(item.chain, item)
   }
+  // Under the last reply to a message, the desktop card says what it changed in the linked folder (command_card.js).
+  const ends = new Map<string | undefined, number>()
+  if (desktop) for (const { item, index } of steps) if (isReply(item) && item.content && !item.discarded) ends.set(item.chain, index)
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
   // Keep the command slots mounted when folded. Native jobs can still be
@@ -1694,6 +1697,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
             onYes={(label) => onAnswer(label, designKind === 'poster' ? 'write_poster' : 'write_slides')} />}
           {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
             <ProofOffer onStart={() => onOffer(item.run!)} />}
+          {item.chain && ends.get(item.chain) === index && createElement('square-command-trace', { chat: chatId, turn: item.chain, end: '' })}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
           </div>}

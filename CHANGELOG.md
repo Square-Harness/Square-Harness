@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- In Square Desktop, **Reply** works on an answer that used the linked folder. It was refused with
+  “This answer uses private folder evidence”.
+- In Square Desktop, what the Assistant changed is shown under the text of its reply, and opens in the
+  editor with **Keep** and **Undo**. In **Changes**, **Review** does the same for each of these files.
+- In Square Desktop, the list of the linked folder's files opens narrow and leaves the conversations in view.
+- In Square Desktop, undoing the commit of a merge goes back to the merge, so that committing again finishes it.
 - **Compile** works from a chapter: it builds the main document, and asks which one when there
   are several. LaTeX errors name the right file and line, with the cause in plain words, and a
   PDF older than its source says so.

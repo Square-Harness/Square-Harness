@@ -1260,9 +1260,26 @@
     row.setAttribute('aria-expanded', 'false')
     return row
   }
+  // Where the changes of a reply are read: at its first file left to review, or at its first file once all is decided. What
+  // is still to be approved, recovered or was undone has no such place.
+  function editorPath(s, group) {
+    if (!group.items.every(item => ['applied', 'partial', 'changed'].includes(item.status))) return null
+    const gone = new Set(group.items.flatMap(item => (item.moves || []).map(pair => pair[0])))
+    const paths = group.items.flatMap(item => item.paths).filter(path => !gone.has(path))
+    const left = s.review?.files.filter(row => row.turns.includes(group.key)) || []
+    return left[0]?.path ?? paths[0] ?? null
+  }
   function turnRow(s, group) {
-    if (group.items.length === 1) return changeRow(s, group.items[0], null, true)
+    const single = group.items.length === 1 ? group.items[0] : null, path = editorPath(s, group)
+    if (path === null && single) return changeRow(s, single, null, true)
     const info = summary(group.items)
+    if (path !== null) {
+      const row = button(s, null, 'change-row', () => { if (!inEditor(s, path)) changesPanel(s, single, row, single ? null : group.key) })
+      row.append(node('span', single ? states[single.status] : info.scope, 'state'),
+        node('span', single ? single.description || single.paths.join(', ') : info.labels, 'subject'), delta(single || info.totals))
+      row.title = 'Review in the editor · ' + info.paths.join(', ')
+      return row
+    }
     const row = button(s, null, 'change-row', () => {
       if (s.opener === row) closePicker(s)
       else changesPanel(s, null, row, group.key)
@@ -1699,12 +1716,13 @@
     const root = commands.map(command => saved.get(command.id)).filter(Boolean).at(-1)
     return root && (slots.get(root.host.closest('square-command-group')) || root)
   }
-  function showChanges(s, changes, turns, orphan, saved) {
+  function showChanges(s, changes, turns, orphan, saved, ends) {
     const grouped = new Set(), groups = changeGroups(s)
     s.updateChanges?.(groups)
     for (const group of groups.values()) {
       if (!group.items.length && !group.commands.length) continue
-      const target = group.items.map(i => changes.get(i.id)).find(Boolean) || turns.get(group.key)
+      // Under the text of the reply; before it is written, where the change was made.
+      const target = ends.get(group.key) || group.items.map(i => changes.get(i.id)).find(Boolean) || turns.get(group.key)
         || commandSlot(saved, group.commands) || orphan
       if (!target) continue
       for (const item of group.items) grouped.add(item.id)
@@ -1767,7 +1785,7 @@
   function render(s) {
     if (!active(s) || !s.data) return
     const saved = new Map(), turns = new Map(), changes = new Map(), unfinished = new Map()
-    const traces = new Map(), groups = []
+    const traces = new Map(), groups = [], ends = new Map()
     const callKey = (turn, call) => JSON.stringify([turn, call])
     let orphan
     for (const [host, root] of slots) {
@@ -1782,6 +1800,10 @@
       }
       if (host.localName === 'square-command-mode') {
         showMode(s, root)
+        continue
+      }
+      if (host.hasAttribute('end')) {
+        ends.set(host.getAttribute('turn'), root)
         continue
       }
       const job = host.getAttribute('job')
@@ -1800,7 +1822,7 @@
         else orphan = root
       }
     }
-    const grouped = showChanges(s, changes, turns, orphan, saved)
+    const grouped = showChanges(s, changes, turns, orphan, saved, ends)
     for (const item of s.changes) {
       if (item.status === 'proposed' && item.waiting && !s.decisions.has(item.id)) changesPanel(s, item)
     }

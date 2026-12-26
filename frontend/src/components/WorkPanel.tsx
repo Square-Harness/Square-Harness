@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom'
 import { Square } from './Square'
 import { agentLabels, skillName } from '../agents'
 import type { Chat } from '../api'
-import { CHANGES_WIDTH, FILES_MIN, filesShown, filesWidth, madeToLink, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_FILES, useNotebookExpanded, workPreferences } from '../panels'
+import { aloneWidth, CHANGES_WIDTH, FILES_MIN, filesShown, filesWidth, madeToLink, MAX_NOTEBOOK_TABS, notebookPages, pageSection, rememberFilesShown, rememberNotebookPages, rememberWorkPanel, setNotebookExpanded, setPageSection, SHOW_FILES, useNotebookExpanded, workPreferences } from '../panels'
 import { closeFile, fileTabKey, href, leaveFile, linkedKey, openFileTab, openNotebookPage, openViewer, openWorkPanel, pageKey, parse, parsePage, setViewerKept, TABS_GONE, TABS_MOVED, useRoute, WORK_TABS, type NotebookPage, type TabsMoved, type ViewerTarget, type WorkTab } from '../router'
 import { KeptTab, setFrontTab } from '../keptTabs'
 import { Beside, type Pair, type SideBySide } from './SideBySide'
@@ -488,8 +488,10 @@ export function WorkPanel({ chat }: { chat: Chat }) {
   const [notebookWidth, setNotebookWidth] = usePanelWidth(() => workPreferences().width ?? DEFAULT_WIDTH)
   // One width for every tab, a file's too: changing tab never moves the conversation beside it.
   const [dragging, setDragging] = useState(false)
-  const beside = tree && column ? filesAt : 0
-  const chosenWidth = useFittedNotebook(beside ? clampPanel(notebookWidth + beside) : notebookWidth)
+  // With nothing open, the files take the notebook alone, narrower: the conversation list keeps its place.
+  const [graph, setGraph] = useState(false), onlyFiles = filesForm === 'full' && !graph, [aloneAt, setAloneAt] = usePanelWidth(aloneWidth)
+  const beside = tree && column && filesForm !== 'full' ? filesAt : 0
+  const chosenWidth = useFittedNotebook(onlyFiles ? aloneAt : beside ? clampPanel(notebookWidth + beside) : notebookWidth)
   const pane = useRef<HTMLElement>(null)
   const files = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -669,8 +671,8 @@ export function WorkPanel({ chat }: { chat: Chat }) {
     {wide && expanded && <div className="work-panel-space" style={{ width }} aria-hidden="true" />}
     <aside className={'work-panel' + (steady.current ? ' work-panel-steady' : '') + (dragging ? ' file-panel-dragging' : '') + (expanded ? ' work-panel-expanded' : '')} ref={pane} tabIndex={-1} role={wide ? 'complementary' : 'dialog'} aria-modal={!wide || undefined}
       aria-labelledby="work-panel-title" style={{ '--work-panel-width': width + 'px' } as CSSProperties}>
-      {wide && !expanded && <PanelGrip label="Notebook width" width={folds || beside || width !== chosenWidth ? width : notebookWidth} onWidth={(value) => { if (resized(value)) { if (folds) chooseNarrow(); takeWidth(); setNotebookWidth(clampPanel(value - beside)) } }}
-        onCommit={(value) => { if (resized(value)) rememberWorkPanel({ width: clampPanel(value - beside) }) }} onDragging={setDragging} />}
+      {wide && !expanded && <PanelGrip label="Notebook width" width={folds || beside || width !== chosenWidth ? width : notebookWidth} onWidth={(value) => { if (resized(value)) { if (folds) chooseNarrow(); takeWidth(); if (onlyFiles) setAloneAt(clampPanel(value)); else setNotebookWidth(clampPanel(value - beside)) } }}
+        onCommit={(value) => { if (resized(value)) rememberWorkPanel(onlyFiles ? { alone: clampPanel(value) } : { width: clampPanel(value - beside) }) }} onDragging={setDragging} />}
       {/* One bar: the notebook's tabs on its title row, then its two buttons. The name stays for assistive technology. */}
       <header className="work-panel-head work-panel-bar">
         <h2 id="work-panel-title" className="sr-only">Notebook</h2>
@@ -706,7 +708,7 @@ export function WorkPanel({ chat }: { chat: Chat }) {
         <button type="button" className="icon-btn" aria-label="Close the notebook" title="Close the notebook" onClick={closeNotebook}><CloseIcon size={18} /></button>
       </header>
       {explorable ? <div ref={row} className={'work-panel-row work-files-' + (filesForm ?? 'none')} style={{ '--files-width': filesNow + 'px' } as CSSProperties}>
-        {(filesForm || filesAsked) && <FolderPanel chat={chat.id} form={filesForm} asked={filesAsked} at={menu} front={fileKey ? route.viewer : undefined} onClose={closeMenu} onChanges={widen} />}
+        {(filesForm || filesAsked) && <FolderPanel chat={chat.id} form={filesForm} asked={filesAsked} at={menu} front={fileKey ? route.viewer : undefined} onClose={closeMenu} onChanges={widen} onGraph={setGraph} />}
         {filesForm === 'column' && <div className="explorer-edge"><PanelGrip label="Width of the files" width={filesNow} right={{ min: FILES_MIN, max: filesMax }}
           onWidth={(value) => resizeFiles(value)} onCommit={(value) => resizeFiles(value, true)} onDragging={setDragging}
           onFold={(value) => { resizeFiles(value, true); showTree(false) }} /></div>}

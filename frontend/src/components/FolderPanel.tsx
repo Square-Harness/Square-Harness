@@ -15,7 +15,7 @@ import { closeGoneTabs, linkedKey, moveTabs, openViewer, openWorkPanel, parse, t
 import { keysShown, useShortcuts } from '../shortcuts'
 import { plural } from '../format'
 import { useTick } from '../store'
-import { useReview, type ReviewRow } from '../toReview'
+import { showInEditor, useReview, type ReviewRow } from '../toReview'
 import { ItemMenu, LinkButton, NameField, type FolderAct } from './FolderActions'
 import { ChevronIcon, CloseIcon, FileIcon, FolderIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons'
 import { GitGraph } from './GitGraph'
@@ -161,7 +161,7 @@ function Match({ hit }: { hit: FolderMatch }) {
 
 type Root = { folder: string; name: string }
 const NONE: ReviewRow[] = []
-export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges }: {
+export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges, onGraph }: {
   chat: string; form: 'column' | 'full' | 'menu' | null; asked: FilesAsked | null
   /** Where the menu opens. */
   at: { left: number; top: number } | null
@@ -171,6 +171,8 @@ export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges }
   onClose: (focus: boolean) => void
   /** Changes is shown, which needs more room than names. */
   onChanges?: () => void
+  /** The graph of the commits takes the whole notebook, or no longer does. */
+  onGraph?: (large: boolean) => void
 }) {
   const box = useRef<HTMLElement>(null), list = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null)
   const [picked, setTab] = useState<'names' | 'text' | 'changes'>('names')
@@ -389,6 +391,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges }
   const tree: ReactNode[] = []
   const rows: string[] = []
   const act = useCallback((id: string) => press.current(id), [])
+  const reviewOne = useCallback((path: string) => { showInEditor(chat, path) }, [chat])
   const press = useRef<(id: string) => void>(() => {})
   press.current = (id) => {
     const folder = byName ? found.found?.folder : linkedNow
@@ -682,8 +685,8 @@ export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges }
         onClick={() => { setTab('changes'); onChanges?.() }}>Changes{changed > 0 && <span className="git-count">{changed}</span>}</button>}
       <button type="button" aria-pressed={tab === 'text'} className="explorer-loupe" aria-label="Search in all files" title={'Search in all files' + hint(shortcuts.searchFiles)} onClick={() => choose('text')}><SearchIcon size={16} /></button>
     </div>
-    {tab === 'changes' && linkedNow && <GitPanel key={linkedNow} folder={linkedNow} shown={shown} review={review} marked={marked}
-      graph={form !== 'menu' && <GitGraph folder={linkedNow} shown={shown} />} onLeave={form === 'menu' ? leave : undefined} />}
+    {tab === 'changes' && linkedNow && <GitPanel key={linkedNow} folder={linkedNow} shown={shown} review={review} marked={marked} onReview={reviewOne}
+      graph={form !== 'menu' && <GitGraph folder={linkedNow} shown={shown} onLarge={onGraph} />} onLeave={form === 'menu' ? leave : undefined} />}
     <div className="explorer-find" role="search" hidden={tab === 'changes'}>
       {/* First here, last on screen: Tab goes from the field to the list. */}
       {tab === 'names' && !byName && !error && linkedNow && !moving && <button type="button" className="explorer-plus" aria-label="New file or folder" title={'New file or folder in ' + (place || root!.name)} aria-haspopup="menu" aria-expanded={!!menu?.plus}

@@ -73,7 +73,8 @@
 .git-letter { flex: none; width: 18px; font-style: normal; font-weight: 700; text-align: right; color: var(--ochre); }
 .git-letter-A, .git-letter-U { color: var(--green-text); }
 .git-letter-D, .git-letter-C { color: var(--red); }
-.git-row-mark { flex: none; width: 7px; height: 7px; margin: 0 2px 0 5px; border-radius: 2px; background: var(--ink); }
+.git-row-review { flex: none; height: 22px; margin: 0 4px; padding: 0 7px; border: 0; border-radius: var(--r-control); background: var(--ink-soft); color: var(--ink); font: var(--small); font-weight: 600; cursor: pointer; }
+.git-row-review:hover { text-decoration: underline; }
 /* Out of the way until the mouse or the keyboard is on the line; still reached with Tab. */
 .git-lines .git-tools { position: absolute; right: 32px; display: flex; opacity: 0; pointer-events: none; }
 .git-lines :is(.git-row, .git-group):is(:hover, :focus-within) .git-tools { position: static; opacity: 1; pointer-events: auto; }

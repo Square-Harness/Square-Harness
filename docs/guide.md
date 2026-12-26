@@ -936,7 +936,7 @@ a folder. Later, open the notebook and click
 the folder button at the left of its tabs. The list takes the whole panel
 when no file is open and a column beside the file otherwise; click the
 button again, or press **⌘B** (Ctrl+B), to fold it, and drag its edge to change its
-width. When it is folded or the window is narrow, click
+width. Alone, the list is narrow, so that your conversations stay in view; it keeps the width you give it. When it is folded or the window is narrow, click
 the file's name to open the same list as a menu. **M** marks a file
 modified since the last commit, **N** a new one and **!** a conflict; files ignored
 by Git are grey. So are dependencies and build output, such as `build` or
@@ -951,7 +951,8 @@ files, files that are not text, files too large or closed to Square.
 changed since the last commit. **Turn on Git** lets Square write with Git in this
 folder; before that, the list is only for reading. Square asks again when the
 repository's hooks or settings change, not when a script that they call does. Staged files are what the next commit
-holds; the same file can be in both lists, with a different diff in each. Click
+holds; the same file can be in both lists, with a different diff in each. **Review**, on a file that the
+Assistant changed, opens it with **Keep** and **Undo** for each change. Click
 a file to compare it, inline or side by side. Point at it, or reach it with the
 arrow keys, to open it, discard its changes, stage it (**+**) or unstage it
 (**−**). Type a message, then click **Commit** or press **⌘Enter** (Ctrl+Enter).
@@ -975,7 +976,8 @@ open in another folder (a worktree).
 
 The arrow beside **Commit** holds **Amend last commit**, which replaces its message and adds
 what is staged, and **Undo last commit**, which takes it off the branch and leaves all it held
-staged. Square warns you when a server already has that commit.
+staged. For a merge, you are back just before its commit: commit again to finish it, or abandon it. Square
+warns you when a server already has that commit.
 
 When a merge stops on a conflict, open the file marked **!**. Above each conflict, **Keep
 mine**, **Keep theirs** or **Keep both** edits the text, and ⌘Z brings it back. Save, then
@@ -1109,8 +1111,7 @@ checks by request. Edits that you or another app made outside Square are not
 listed. A command may also have an activity note for files
 Square observed before and after it ran. Other processes could have
 changed them and Square cannot see every file a command touched.
-Open a change under the Assistant’s reply to compare the
-proposal with the files on disk. Select the parts you want to keep.
+Open a proposed change to compare it with the files on disk. Select the parts you want to keep.
 Related changes may need to stay together. Export a patch, discard the
 proposal or choose **Apply selected**. When the Assistant is waiting,
 **Apply and continue** returns the result to it immediately. **Skip**
@@ -1128,7 +1129,8 @@ with unsaved changes in Square, open the chat so Square can check its editor.
 Save any affected files first. Square cannot see unsaved edits in another app.
 
 Square saves local copies of the affected files for undo. To reverse
-an edit, open **Applied by Square** and review **Undo…**. If a file
+an edit, click **Applied by Square** under the reply: its first change opens in the editor, with
+**Undo** and **Keep**. Once nothing is left to review, **Edits** lists the edits, each with **Undo…**. If a file
 has changed, check the proposed reversal. Some files may need manual
 recovery. Check each outcome before trying again. Undo leaves the Git
 index alone.
@@ -1163,7 +1165,7 @@ changed in this turn. Other dependencies and unsaved buffers can differ.
 Run a fresh check after a correction. **Not run** on an edit means no check was recorded
 for that turn. A zero exit code alone cannot tell you which tests ran.
 
-Choose **Review changes…** on an applied edit to preview the original
+Once its changes are kept, open an applied edit in **Edits** and choose **Review changes…** to preview the original
 request, applied patch and check evidence for that change. Choose **Use
 in next message**, type a review question and send it. The same model
 gets a fresh context without tools or raw logs. Review each applied
@@ -1181,7 +1183,8 @@ citation to check the lines the Assistant saw while access remains valid.
 Git results can be partial. Square never fetches missing revisions during
 inspection. The reply stays visible in the chat. Later messages about the
 project know your requests and the replies, and read the files again when they
-need them. Specialists and web searches see none of it, and sharing and feedback
+need them. Specialists and web searches see none of it, except a passage that you quote with **Reply**, which goes
+with your message to the model you chose. Sharing and feedback
 exports are restricted.
 
 **Desktop commands.** In an ordinary desktop chat on macOS or Linux, ask

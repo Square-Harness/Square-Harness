@@ -40,13 +40,13 @@ export function followGitDiff(reply: GitReply | null) {
   if (folder === reply.folder && reply.done.includes(path) && !on(side) && on(other)) openGitDiff(other, folder, path)
 }
 
-type Control = 'open' | 'file' | 'discard' | 'side' | 'move'
+type Control = 'open' | 'review' | 'file' | 'discard' | 'side' | 'move'
 type Group = 'conflicts' | GitSide | 'outside'
 const GROUPS: [Group, string][] = [['conflicts', 'Merge Changes'], ['staged', 'Staged Changes'], ['outside', 'Outside this folder'], ['changes', 'Changes']]
 type Line = { key: string; group: Group; name: string; rows: GitRow[]; row?: GitRow }
 /** What a click on a line asks. `request` is what the bridge took from the button. Discarding, and staging a file where
  * the marks of a conflict are left, are asked about first. */
-type Do = { marked: (row: GitRow) => void; open: (group: Group, row: GitRow) => void; file: (row: GitRow) => void; discard: (rows: GitRow[]) => void; side: (row: GitRow) => void; act: (request: GitRequest) => void }
+type Do = { review?: (path: string) => void; marked: (row: GitRow) => void; open: (group: Group, row: GitRow) => void; file: (row: GitRow) => void; discard: (rows: GitRow[]) => void; side: (row: GitRow) => void; act: (request: GitRequest) => void }
 
 const Tool = ({ control, label, on, request, onClick, tab, busy, children }: {
   control: Control; label: string; on?: string; request?: GitRequest; onClick: () => void; tab: number; busy?: boolean; children: ReactNode
@@ -65,7 +65,8 @@ const RowLine = memo(function RowLine({ line: { key, group, row }, top, folder, 
   return <div className={'git-row' + (on ? ' git-row-on' : '') + (status === 'D' ? ' git-row-gone' : '')} data-git-line={key} style={{ top }}>
     <button type="button" className="git-row-open" data-control="open" title={title} tabIndex={tab} aria-current={on || undefined} aria-description={reason ?? undefined}
       onClick={() => does.open(group, row!)}><span>{name}</span><small>{was && status === 'R' ? '← ' + nameOf(was) : folderOf(path)}</small><span className="sr-only">, {WORDS[status]}</span></button>
-    {marked && <span className="git-row-mark" role="img" aria-label="Edited by the assistant, still to review" title="Edited by the assistant, still to review" />}
+    {marked && does.review && <button type="button" className="git-row-review" data-control="review" tabIndex={tab} title="Changed by the Assistant: keep or undo each change" aria-label={'Review what the Assistant changed: ' + path}
+      onClick={() => does.review!(path)}>Review</button>}
     <span className="git-tools">
       {readable && <Tool control="file" label="Open File" on={path} tab={tab} onClick={() => does.file(row!)}><ExternalIcon size={15} /></Tool>}
       {write && row!.can_discard && !back && <Tool control="discard" label="Discard Changes" on={path} tab={tab} busy={busy} onClick={() => does.discard([row!])}><UndoIcon size={16} /></Tool>}
@@ -199,7 +200,7 @@ function Lines({ lines, folder, write, busy, frozen, front, marked, does, onEmpt
           const item = lines[place]
           return <RowLine key={item.key} line={item} top={(place - start) * LINE} folder={folder} write={write}
             on={item.key === front} reached={place === stop} busy={frozen || busy.has(busyKey(item.group === 'changes' || item.group === 'conflicts' ? 'changes' : 'staged', item.row!.path))}
-            marked={item.group === 'changes' && !!marked?.has(item.row!.path)} does={does} />
+            marked={!!marked?.has(item.row!.path)} does={does} />
         })}
       </section>)}
     </div>
@@ -300,9 +301,9 @@ function Discarded({ found: { discards, unreadable }, folder, busy, act, show }:
 type Dialog = { kind: 'branch' } | { kind: 'amend' | 'uncommit'; last: GitLast } | { kind: 'abandon' } | { kind: 'side'; path: string } | { kind: 'push'; server: GitServer } | { kind: 'text'; path: string; text: string }
 
 /** `review`: the files the Assistant changed, still to read. `graph`: the history, under the list. `marked`: the paths
- * still to read. `menu`: the panel closes once a file is chosen. */
-export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
-  folder: string; shown: boolean; review?: ReactNode; graph?: ReactNode; marked?: ReadonlySet<string>; onLeave?: () => void
+ * still to read, and `onReview` shows one with what keeps or undoes its changes. `menu`: the panel closes once a file is chosen. */
+export function GitPanel({ folder, shown, review, graph, marked, onReview, onLeave }: {
+  folder: string; shown: boolean; review?: ReactNode; graph?: ReactNode; marked?: ReadonlySet<string>; onReview?: (path: string) => void; onLeave?: () => void
 }) {
   const { repository, shown: now } = useGit(folder, false)  // FolderPanel, which holds the tab, watches it
   useFollow(folder, shown ? repository : null, now?.status ?? null)
@@ -327,6 +328,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
     if (root.current?.isConnected && document.activeElement === document.body && request.verb !== 'git_stage' && request.verb !== 'git_unstage') field.current?.focus()
   }, [repository])
   const does = useMemo<Do>(() => ({
+    review: onReview && ((path) => { onReview(path); onLeave?.() }),
     act: (request) => void act(request),
     discard: (rows) => setAsking(rows),
     side: ({ path }) => setDialog({ kind: 'side', path }),
@@ -338,7 +340,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
       else openGitDiff(group === 'staged' ? 'staged' : 'changes', folder, row.path)
       onLeave?.()
     },
-  }), [folder, act, onLeave])
+  }), [folder, act, onReview, onLeave])
   // A question about files that are gone has no answer to give.
   useEffect(() => { setAsking((asked) => Array.isArray(asked) && status ? asked.flatMap((old) => status.changes.find((row) => row.path === old.path) ?? []) : asked) }, [status])
   useEffect(() => { if (message.trim()) setEmpty(false) }, [message])
@@ -432,7 +434,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onLeave }: {
   const amended = repository.amending?.text ?? ''
   const warned = last && <>
     {held && <p className="git-warned"><b>This commit is already on {last.pushed.join(', ')}.</b> Others may have it. Your branch and the server’s will then differ, and Git will refuse a plain push.</p>}
-    {last.parents > 1 && dialog?.kind === 'uncommit' && <p className="git-warned">It is a merge: what it brought stays staged, but no longer as a merge.</p>}</>
+    {last.parents > 1 && dialog?.kind === 'uncommit' && <p className="git-warned">It is a merge: you go back to just before its commit. Commit again to finish it, or abandon the merge.</p>}</>
   const touched = [...new Set([...conflicts, ...staged, ...outside].map(({ path }) => path))].sort()
   const sided = dialog?.kind === 'side' ? conflicts.find((row) => row.path === dialog.path) : undefined
   const takes = (side: 'ours' | 'theirs', row: GitRow): GitRequest => ({ verb: 'git_take', folder, side, items: itemsOf([row]) })

@@ -162,8 +162,9 @@ class Conversation:
                 continue
             if record['status'] != 'complete':
                 cut.add(len(self.goals))
-            # A passage quoted from this folder is part of what the user wrote.
-            self.goals.append(quotes.request(item['content'], [q for q in item.get('quotes') or () if 'folder' in q]))
+            # A passage quoted from this folder, or from a reply, is part of what the user wrote.
+            self.goals.append(quotes.request(item['content'], [q for q in item.get('quotes') or ()
+                                                               if 'folder' in q or 'reply' in q]))
             self.turns.add(turn)
             if tag:
                 matching[turn] = len(self.goals) - 1

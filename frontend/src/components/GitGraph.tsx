@@ -318,7 +318,9 @@ export function GitCommitPanel({ id }: { id: string }) {
 
 /** Folded by the reader, it stays so. */
 let folded = false
-export function GitGraph({ folder, shown }: {
+export function GitGraph({ folder, shown, onLarge }: {
+  /** It takes the whole notebook, or no longer does: the notebook then gives it more room than a list of names. */
+  onLarge?: (large: boolean) => void
   folder: string
   /** Whether the panel is on screen. */
   shown: boolean
@@ -338,6 +340,12 @@ export function GitGraph({ folder, shown }: {
   }, [folder])
   useEffect(() => { if (!shown) setLarge(false) }, [shown])
   useEffect(() => { if (!large) { setCommit(''); setFile('') } }, [large])
+  const covers = large && open && shown
+  useEffect(() => {
+    if (!covers) return
+    onLarge?.(true)
+    return () => onLarge?.(false)
+  }, [covers, onLarge])
   useEffect(() => {  // a tab or a file opened meanwhile would stay hidden behind it
     if (!large) return
     const leave = () => setLarge(false)

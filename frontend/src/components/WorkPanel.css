@@ -92,7 +92,7 @@
   .work-panel-body > .work-panel-kept { opacity: 1; content-visibility: visible; visibility: hidden; }
 }
 .work-panel-scroll { min-width: 0; min-height: 0; flex: 1; padding: 20px 24px 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; background: var(--paper); }
-.work-panel-grip { position: absolute; z-index: 2; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
+.work-panel-grip { position: absolute; z-index: 4; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
 .work-panel-grip:is(:hover,:focus-visible)::after { content: ''; display: block; height: 100%; width: 2px; margin: auto; background: var(--ink); }
 .work-panel-scrim { position: fixed; inset: 0; z-index: 42; background: rgba(15, 20, 36, .35); }
 @media(min-width:1200px) {
