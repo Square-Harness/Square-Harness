@@ -269,13 +269,17 @@ TeX sources stay together: an Overleaf download becomes one `.tar.gz` bundle, re
 as described in the next section. A complete TeX document that shares nothing with
 the other sources, such as a referee report beside a paper, is attached on its own.
 Two versions of a paper cut into chapters, or papers that share files, stay in one
-bundle: name the one to work on. A single TeX file is attached as it is, and sources
-that cannot form a bundle are attached one by one.
+bundle. Name the manuscript to review. If `drafts.zip` contains both `main.tex`
+and `v2/main.tex`, use `drafts.zip::main.tex` for the first or `v2/main.tex` for
+the second. The selected manuscript's folder is the starting point for its chapters
+and bibliography. A single TeX file is attached as it is, and sources that cannot
+form a bundle are attached one by one.
 
 The pictures that the sources print, the PDF of a paper beside its TeX file and the
 other files LaTeX produces (`.aux`, `.log`) are not attached. A picture is left out
 only when a source prints that very file with `\includegraphics`, `\includesvg` or
-`overpic`. Any other is attached: a PDF of a cited paper, a student's copy, an unused
+`overpic`. Each document has its own graphics paths. If several files could match,
+they stay attached. Other attachments can include a PDF of a cited paper, a student's copy, an unused
 figure, a figure printed by a macro of the paper. To show a figure to a model that reads images, or to work from a
 document that a source prints as a picture, attach it on its own.
 

@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 import errno
 import gzip
 import io
+from itertools import chain, islice
 import os
 import posixpath
 import re
@@ -18,8 +19,9 @@ import unicodedata
 import zipfile
 import zlib
 
-from ..arxiv_source import (_DOCUMENTCLASS, _INCLUDE, MAX_MEMBERS, MAX_PATH_BYTES, MAX_SOURCE_FILE_BYTES, MAX_UNCOMPRESSED_BYTES,
-                            SOURCE_SUFFIXES, TEX_SUFFIXES, SourceArchiveError, extract_source)
+from ..arxiv_source import (_DOCUMENTCLASS, _INCLUDE, _include_paths, _member_name, MAX_INCLUDE_DEPTH, MAX_MEMBERS,
+                            MAX_PATH_BYTES, MAX_SOURCE_FILE_BYTES, MAX_UNCOMPRESSED_BYTES, SOURCE_SUFFIXES, TEX_SUFFIXES,
+                            SourceArchiveError, extract_source)
 from ..tools import LOCAL_PDF_BYTES, numbered_names
 from .store import NAME_BYTES, UPLOAD_BYTES, name_problem, uploadable
 
@@ -106,26 +108,58 @@ def _names(text):
 
 
 def _figures(texts, pictures):
-    """The pictures that a TeX source prints itself with \\includegraphics, \\includesvg or overpic, each found where TeX
-    looks for it: from the folder of the source or one above, there or in a folder of \\graphicspath. Any other picture is
-    attached, even one that a macro prints: a figure too many costs little, a document left out makes the answer wrong."""
+    """Only omit a picture that a document names unambiguously. Follow literal includes from each
+    main file separately: even two papers in the same folder can have different graphics paths."""
+    if not pictures:
+        return set()
     places = {}
     for path in pictures:
         for key in (path, path.with_suffix('')):  # TeX adds the extension
-            places.setdefault(str(key), []).append(path)
-    folders = ['', *dict.fromkeys(folder.strip() for text in texts.values() for m in _FOLDERS.finditer(text)
-                                  for folder in _ARGUMENT.findall(m[1]))]
-    found, lookups = set(), 0
-    for path, text in texts.items():
-        parents = path.parents[:] if len(str(path)) <= MAX_PATH_BYTES else ()
-        for name in dict.fromkeys(_FIGURE.findall(text)):
-            name = unicodedata.normalize('NFC', name.strip().strip('"'))
-            for base, folder in ((base, folder) for base in parents for folder in folders):  # product() would copy both
+            places.setdefault(str(key), set()).add(path)
+    members = {str(path): text for path, text in texts.items() if len(str(path)) <= MAX_PATH_BYTES}
+    sources = [name for name in members if PurePosixPath(name).suffix.lower() in TEX_SUFFIXES]
+    mains = [name for name in sources if (kind := _DOCUMENTCLASS.search(members[name]))
+             and kind[2].strip() not in ('subfiles', 'standalone')]
+    records, found, lookups = {}, set(), 0
+    for main in sorted(mains or sources):
+        root = posixpath.dirname(main)
+        pending, seen = [(main, root, 0)], set()
+        folders, figures = {root}, set()
+        while pending:
+            path, base, depth = pending.pop()
+            if (path, base) in seen or depth > MAX_INCLUDE_DEPTH:
+                continue
+            seen.add((path, base))
+            # A large shared preamble is scanned only once, not once per paper or import path.
+            if path not in records:
+                text = members[path]
+                records[path] = ({f.strip() for m in _FOLDERS.finditer(text) for f in _ARGUMENT.findall(m[1])},
+                                 {m[1].strip().strip('"') for m in _FIGURE.finditer(text)},
+                                 list(islice(_INCLUDE.finditer(text), MAX_LOOKUPS + 1)))
+            dirs, names, links = records[path]
+            lookups += len(dirs) + len(names) + len(links)
+            if lookups > MAX_LOOKUPS:
+                return found
+            folders.update(posixpath.join(parent, folder) for parent in (root, base) for folder in dirs)
+            figures.update((base, name) for name in names)
+            for m in links:
+                name, searches, target_base = _include_paths(m, root, base, posixpath.dirname(path))
+                child = next((p for folder in searches if (p := _member_name(folder, name, members))), None)
+                if child:
+                    pending.append((child, target_base, depth + 1))
+        identified = set()
+        for base, name in figures:
+            matches = set()
+            for folder in chain((base,), folders):
                 if (lookups := lookups + 1) > MAX_LOOKUPS:
                     return found
-                if here := places.get(posixpath.normpath(posixpath.join(base, folder, name))):
-                    found.update(here)
+                key = unicodedata.normalize('NFC', posixpath.normpath(posixpath.join(folder, name)))
+                matches.update(places.get(key, ()))
+                if len(matches) > 1:
                     break
+            if len(matches) == 1:
+                identified.update(matches)
+        found.update(identified)
     return found
 
 

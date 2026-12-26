@@ -1096,8 +1096,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
   the files of a ZIP are drafts first and are published together or not at all.
   Whatever is not attached is in `left_out` with its reason.
   A picture stays out only when a source prints that exact file (`_figures`) with
-  `\includegraphics`, `\includesvg` or `overpic`, resolved from the source's folder,
-  those above, and `\graphicspath`. Never match a file's name against the text, and
+  `\includegraphics`, `\includesvg` or `overpic`. Follow literal includes from each
+  main document separately. Its working folder, active imports and `\graphicspath`
+  can identify a picture only when exactly one file matches. Never reuse another
+  paper's graphics paths. Never match a file's name against the text, and
   do not read the paper's own macros: both dropped students' copies. What cannot be
   resolved, or exceeds `MAX_LOOKUPS`, is attached.
   The bundle's gzip header holds the name of the ZIP (`tools.zip_origin`), so the file
@@ -1129,6 +1131,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
   `\input`/`\include`/`\subfile`/`\import` naming another member are replaced
   by that member's text, resolved lexically among the pinned members only (never
   on disk), with depth, count, cycle and 4 MB bounds and a ten-second ceiling.
+  When several roots share a filename, use a qualified path such as
+  `drafts.zip::main.tex` or ask which one. Resolve `\import` from that main
+  document's folder and `\subimport` from the active import folder. The same
+  rules apply when finding figures. Only the paper's own bibliography files
+  and separately pinned references supply citation keys to the review.
   The assembled source keeps the main member's logical name, records
   `assembled_from` (member and text hashes) and a `line_map` of runs
   `[assembled_line, member, member_line, count]`; report locations name the

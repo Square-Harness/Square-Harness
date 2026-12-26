@@ -14,6 +14,7 @@ import io
 import json
 import math
 from pathlib import PurePosixPath
+import posixpath
 import re
 import tarfile
 import time
@@ -316,6 +317,7 @@ def extract_source(body, *, deadline=None, cancelled=lambda: False):
 
 
 _INCLUDE = re.compile(r'\\(input|include|subfile|import|subimport|subinputfrom|subincludefrom|inputfrom|includefrom)'
+                      r'(?:(?<=import)\*|(?<=from)\*)?'
                       r'(?![A-Za-z@])(?:\s*\{([^{}]*)\}(?:\s*\{([^{}]*)\})?|(?<=input)\s+([^\s{}\\%]+))')
 _TWO_ARGUMENTS = ('import', 'subimport', 'inputfrom', 'includefrom', 'subinputfrom', 'subincludefrom')
 # No bracket inside a bracket and no two runs of spaces side by side: a hostile file would be scanned again and again.
@@ -347,6 +349,27 @@ def main_document(members):
     candidates.sort(key=lambda p: (PurePosixPath(p).stem in included, PurePosixPath(p).stem.lower() not in usual,
                                    p.count('/'), -len(members[p])))
     return candidates[0], candidates[1:]
+
+
+def _include_paths(match, root, base, directory):
+    """A literal include's name, search folders and import base for its children.
+
+    The selected main file sets the working folder. An import starts there, a subimport extends
+    the current import path, and an ordinary input does not change it.
+    """
+    command = match[1]
+    if command in _TWO_ARGUMENTS:
+        folder, name = (match[2] or '').strip().strip('"'), match[3] or ''
+        if folder.startswith('/') or '\\' in folder or ':' in folder:
+            return name, [], base
+        parent = base if command.startswith('sub') else root
+        target = posixpath.join(parent, folder.rstrip('/'))
+        return name, [target], target
+    name = match[2] if match[2] is not None else match[4] or ''
+    if command == 'subfile':
+        # The subfiles package uses subimport, so its body can load a sibling by name.
+        return name, [base], posixpath.join(base, posixpath.dirname(name.strip().strip('"')))
+    return name, [base, directory], base
 
 
 def _member_name(directory, name, members):
@@ -402,8 +425,7 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
             if begin is not None:
                 start = begin + 1
                 end = next((i for i in range(start, len(lines)) if '\\end{document}' in active[i]), len(lines))
-        directory = str(PurePosixPath(member).parent)
-        directory = '' if directory == '.' else directory
+        directory = posixpath.dirname(member)
         for index in range(start, end):
             line(lines[index], active[index], member, index + 1, stack + [member], base, directory)
 
@@ -416,15 +438,7 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
         two = command in _TWO_ARGUMENTS
         # A one-argument include ends at its own brace, never at a following group.
         end = match.end() if two or match.group(2) is None else match.end(2) + 1
-        if two:
-            folder, name = (match.group(2) or ''), (match.group(3) or '')
-            relative = command.startswith('sub')
-            target_base = ((directory + '/' if relative and directory else '') + folder.strip()).strip('/')
-            searches = [target_base]
-        else:
-            name = match.group(2) if match.group(2) is not None else match.group(4) or ''
-            target_base = base
-            searches = [base, directory] if command != 'subfile' else [directory, base]
+        name, searches, target_base = _include_paths(match, root, base, directory)
         target = next((t for t in (_member_name(d, name, members) for d in dict.fromkeys(searches)) if t), None)
         if target is None or target in stack or len(stack) > MAX_INCLUDE_DEPTH or size[1] >= MAX_INCLUSIONS:
             reason = ('not in the archive' if target is None else 'a circular inclusion' if target in stack
@@ -440,12 +454,12 @@ def assemble_tex(members, main, *, deadline=None, cancelled=lambda: False):
             emit(before, member, number)
         if target not in used:
             used.append(target)
-        expand(target, stack, target_base if two else base)
+        expand(target, stack, target_base)
         if _strip_comment(after).strip():
             line(after, clean[end:], member, number, stack, base, directory)
 
-    base = str(PurePosixPath(main).parent)
-    expand(main, [], '' if base == '.' else base)
+    root = posixpath.dirname(main)
+    expand(main, [], root)
     # A macro may be defined in one member and used in another. Its inputs
     # cannot be resolved by static inlining. Never treat its declaration as a call.
     definitions = []

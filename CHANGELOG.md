@@ -7,6 +7,9 @@
   A message says what was left out, and why. SH reads the paper of a bundle but
   cannot change it, nor use its class for a new document: for either, unzip it
   and attach the files separately.
+- For a bundle with several TeX projects, Review resolves chapters and
+  bibliography paths from the selected manuscript. Each paper's graphics
+  paths apply to that paper alone. Ambiguous pictures stay attached.
 - When an older file of the folder has the same name as the one you attach, Typo
   Check and Proof Check are told which one you attached. They read it more often
   than before, but not always: check which file the answer names.
