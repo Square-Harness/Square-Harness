@@ -1839,9 +1839,11 @@ interface and verify the version in the wheel, CLI, status API and start page.
     `merged_pdf_sha`. A conflicting PDF stays in place, and the saved
     source revision reports that warning.
     The scratch compile receives the job-name files beside the source
-    (`revisions.job_files`: `.bbl`, `.ind`, `.gls`, `.bib`). A build that leaves keys
-    undefined which the existing PDF resolves never replaces that PDF, in a
-    revision; the viewer's own Compile (`texsync._build`) always replaces it and says what is missing.
+    (`revisions.job_files`: `.bbl`, `.ind`, `.gls`, `.bib`). Before replacing a PDF in Revise,
+    a merge or a partial undo, `texsync.revision_problem` checks for new unresolved keys and bibliography
+    warnings. A broken entry can still have a citation number. Keep the previous PDF on failure. If a merge
+    uses the unmerged revision's PDF, keep the compiled source digest separate from the saved source digest
+    and tell the user which version is visible. The viewer's explicit Compile can publish a PDF with warnings.
     When the source or an input changes during the build, the PDF of the version read is still published: its record
     keeps the digests that were compiled (so the next compile rebuilds) and the current source as `saved_sha`.
     With `folder`, `compile_latex` reads the source's folder in place (`texfiles.expose`): TeX runs in a scratch

@@ -2829,9 +2829,11 @@ class Hub:
                 expected = revisions.sha256(pdf_path.read_bytes()) if pdf_path.is_file() else None
                 if expected not in {record.get('partial_pdf_sha'), record.get('merged_pdf_sha'), record['after_pdf_sha']} - {None}:
                     return 'The PDF was not recompiled: it is no longer the one these changes wrote.'
+                from . import texsync
+                if problem := texsync.revision_problem(self.base, path, expected, checker):
+                    return f'{problem} {pdf_path.name} still shows an earlier version from before this revert.'
                 revisions.replace_file(pdf_path, checker.pdf, expected)
                 revisions.update(self.root, chat_id, record['id'], partial_pdf_sha=revisions.sha256(checker.pdf))
-                from . import texsync
                 texsync.remember(self.base, path, path.read_bytes(), checker.pdf, checker.synctex_result)
         except (OSError, ValueError) as exc:
             return f'The PDF was not recompiled: {exc}'

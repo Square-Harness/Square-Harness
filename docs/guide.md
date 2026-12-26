@@ -1594,9 +1594,10 @@ refused with a short message and the buttons redraw to the current state.
   **View the PDF** uses SyncTeX to match a source line to its page. It
   rebuilds a verified PDF after you save edits in the app or change a local
   input. If the build fails, you stay in the editor and the PDF is preserved.
-  Changing the source outside the app can require confirmation again. A revision
-  does not ask: it replaces the PDF if that PDF was built here, and keeps the old
-  one with the earlier version.
+  **Revise** can replace a PDF built here. If a revision or a partial undo
+  loses a reference or the bibliography fails, the earlier PDF stays in place.
+  If only the combined version fails after another edit, you may see the PDF
+  of the revision without that edit. A note tells you which version you have.
   **View the PDF** and **Download PDF** on a document in an earlier
   message also check the latest saved version. If a different PDF took
   its place, the buttons open the source so you can check it. If the file

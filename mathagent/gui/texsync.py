@@ -228,17 +228,16 @@ def _lost(keys, meta, pdf_sha):
     return [key for key in keys if key not in known]
 
 
-def newly_unresolved(base, source, pdf_bytes, keys):
-    """_lost for the PDF now beside `source` (its bytes) and the keys a new build of that source leaves undefined."""
-    if not keys:
-        return []
-    try:
+def revision_problem(base, source, pdf_sha, checker):
+    """Why a revision, merge or block revert should keep an earlier PDF. A bibliography error can truncate
+    an entry even when its citation still has a number. Explicit Compile can publish a PDF with warnings."""
+    lost = checker.unresolved
+    if lost and pdf_sha:
         tex = Path(source).relative_to(base).as_posix()
-    except ValueError:
-        return list(keys)
-    with _lock(tex):
-        meta = _record(base, tex)[0]
-    return _lost(keys, meta, _sha(pdf_bytes))
+        with _lock(tex):
+            lost = _lost(lost, _record(base, tex)[0], pdf_sha)
+    reasons = [f'Undefined citations or references: {", ".join(lost)}.'] if lost else []
+    return ' '.join([*reasons, *checker.warnings])
 
 
 def _query(data, requests):

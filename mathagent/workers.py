@@ -2082,20 +2082,19 @@ def _revise_document(host, agent, action, goal, emit, child, state_lock, save, r
     if tools.generic_source_name(path):
         tools.generic_source_text(after)
     pdf = checker.pdf if fmt == 'tex' and ok is True else None
-    if pdf is not None:
-        warnings.extend(checker.warnings)
     if keep_pdf:
+        if pdf is not None:
+            warnings.extend(checker.warnings)
         pdf = None
         warnings.append(keep_pdf)
-    if pdf is not None and before_pdf is not None:
+    elif pdf is not None:
         from .gui import texsync
-        lost = texsync.newly_unresolved(host.base, path, before_pdf, checker.unresolved)
-        if lost:
-            # The PDF beside the source may hold what this build could not resolve (its bibliography, say).
+        problem = texsync.revision_problem(host.base, path, before_pdf_sha, checker)
+        if problem and before_pdf is not None:
             pdf = None
-            warnings.append(f'{pdf_path.name} was not replaced: compiled here, the revised source leaves these citations '
-                            f'or references undefined: {", ".join(lost[:5])}{", ..." if len(lost) > 5 else ""}. The '
-                            'existing PDF may be out of date.')
+            warnings.append(f'{problem} {pdf_path.name} was left unchanged. It does not show this revision.')
+        elif problem:
+            warnings.append(problem)
     added, removed = revisions.counts(working, draft.text)
     stated = revisions.stated('\n\n'.join(said))
     record = {'id': revisions.new_id(), 'kind': 'revising', 'diff_version': 2, 'chat_id': host.chat_id, 'child_id': child['id'],
@@ -2192,6 +2191,8 @@ def _publish_revision(root, host, record, path, after, pdf, warnings, *, resume=
                     raise ValueError('The existing PDF may belong to another document.')
                 revisions.replace_file(pdf_path, pdf, record['before_pdf_sha'])
             revisions.restore_build(root, host.chat_id, record, path, side)
+            if merged and not record.get('merged_pdf_current'):
+                warnings.append(f'{pdf_path.name} shows the revision without the concurrent edits.')
         except (OSError, ValueError) as exc:
             pdf_name = None
             warnings.append(f'{pdf_path.name} was left as it is: {exc}')
@@ -2255,9 +2256,11 @@ def _save_revision(root, host, record, path, original, after, pdf, warnings, che
                              f'{message.splitlines()[0].rstrip(". ") if message else "see the check"}. They were kept: '
                              'correct them, or revert this change.')
             elif ok is True and pdf is not None:
-                merged_pdf = checker.pdf
-        if pdf is not None and merged_pdf is None:
-            notes.append(f'{path.with_suffix(".pdf").name} shows the revision without those edits.')
+                from .gui import texsync
+                if problem := texsync.revision_problem(host.base, path, record.get('before_pdf_sha'), checker):
+                    notes.append(f'After merging the edits: {problem}')
+                else:
+                    merged_pdf = checker.pdf
         final_pdf = merged_pdf if merged_pdf is not None else pdf
         if merged_pdf is not None:
             from .gui import texsync
@@ -2305,7 +2308,8 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     # A revision that an earlier version saved holds a list of the changes not needed.
     if declared := revisions.stated_text(record.get('stated') or {'NOT NEEDED': record.get('not_needed')}):
         summary += '\n\n' + declared
-    if record.get('check'):
+    current_pdf = record.get('pdf') and (record.get('published_side') != 'merged' or record.get('merged_pdf_current'))
+    if record.get('check') and (record.get('format') != 'tex' or current_pdf and not warnings):
         summary += '\n\n' + record['check']
     if review := record.get('slide_review'):
         warning = review.get('warnings')
@@ -2323,7 +2327,7 @@ def _finish_revision(host, agent, action, emit, child, state_lock, save, record,
     reply = (f'**Changes to `{target}`** (+{added} −{removed} lines)'
              f'\n\n{summary}' + ('\n\n' + ' '.join(warnings) if warnings else ''))
     answer = (f'{target} was modified in place ({added} lines added, {removed} removed)'
-              + ('; its PDF was recompiled' if record.get('pdf') else '') + '. The user sees the file and '
+              + ('; its PDF was recompiled' if current_pdf else '') + '. The user sees the file and '
               + 'its changes line by line with this result, and can revert '
               'them until their next message. ' + ' '.join(warnings) + ' In your reply, give the user this account of '
               'the changes as it is; add only what they must check, and claim no change that is not in it.\n\nCHANGES:\n'

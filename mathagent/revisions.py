@@ -1475,6 +1475,11 @@ def save_build(root, chat_id, rev_id, side, build, *, merged_pdf=None):
 def restore_build(root, chat_id, record, path, side):
     """A legacy before.pdf alone is not evidence that the source produced it."""
     from .gui import texsync
+    # A merge may publish the PDF checked before the concurrent edits. Keep the actual build's digest
+    # and map, just as when the user saved the merged text in the editor after that build.
+    earlier = side == 'merged' and not record.get('merged_pdf_current')
+    if earlier:
+        side = 'after'
     try:
         folder = _folder(root, chat_id, record['id'])
         meta = json.loads(_read(folder / (side + '.build.json')))
@@ -1482,6 +1487,8 @@ def restore_build(root, chat_id, record, path, side):
                 or meta.get('pdf_sha') != record.get(side + '_pdf_sha')
                 or record.get(side + '_sha') not in (meta.get('tex_sha'), meta.get('saved_sha'))):
             return
+        if earlier and record.get('merged_pdf_sha') == meta.get('pdf_sha'):
+            meta['saved_sha'] = record.get('merged_sha')
         texsync.restore(path, meta, texfiles.PinnedFile(folder / (side + '.synctex.gz')))
     except (OSError, ValueError):
         pass  # The files are durable. A missing or unreadable map does not authorize replacement.
