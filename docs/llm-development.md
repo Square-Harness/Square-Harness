@@ -882,7 +882,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
   reached workers and feedback bundles under another tool's name. A deletion
   leaves the revision `deleted:<hash of the removed version>`, so an Undo cannot
   restore a version deleted later; Delete and Move on the Memory page send the
-  revision the editor loaded. The `.previous-<name>` copy is what an Undo
+  revision the editor loaded. The editor keeps a changed draft mounted even
+  if the note becomes unreadable or its project disappears. It listens for both
+  memory and project changes. While blocked it offers a copyable draft and
+  prevents saves. The `.previous-<name>` copy is what an Undo
   restores, and it is the removed text itself: it must not outlive the Undo it
   serves. The Memory page erases at once (`remove(keep=False)` for Delete and Move;
   `memory_save` erases the version an edit replaced, for which no Undo exists).

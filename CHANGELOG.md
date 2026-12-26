@@ -36,7 +36,8 @@
 - The Memory page no longer loses what you type (bug-reports#38). Closing the
   page or a note with an unsaved edit asks first. If the note, or your
   instructions, change or disappear in another window meanwhile, your text
-  stays and you choose which version to keep; the page can always be closed.
+  stays and you choose which version to keep. You can still copy your draft
+  if its file becomes unreadable or someone deletes the project.
 - A file dropped on **Import memory** is read there. It used to be attached to
   the message behind the dialog, or saved in the workspace. While any dialog is
   open, a dropped file no longer goes to the page behind it.

@@ -539,6 +539,8 @@ not the Assistant in a conversation: **written by you**, **noted after a reply**
 the Assistant**, until you edit it again. Closing the Memory page, or the note, with an
 edit you have not saved asks first. When a note or your instructions change in another
 window while you type, both versions are shown and you choose which to keep.
+If Square can no longer read the note or its project is deleted, you can still
+copy your draft. Saving stays disabled until the note has a writable destination.
 
 **Earlier conversations.** The Assistant can read your earlier conversations: those
 of the current project, those held outside any project and, when you name another

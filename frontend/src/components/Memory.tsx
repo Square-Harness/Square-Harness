@@ -29,14 +29,15 @@ const sameNote = (a: MemoryRef | null, b: MemoryRef) => !!a && a.scope === b.sco
 
 /** One note, open for reading and editing. Saving sends the version the text was typed over, so that a note changed
  * meanwhile is not replaced unseen. The draft belongs to the page, not to the row: the row goes away when the note is
- * deleted elsewhere, or its group closed. `saved`: the version the list shows, '' once the note is gone, null once
- * its project is. `onStale`: the list may be out of date (a change made by another interface sends no event here).
+ * deleted elsewhere, or its group closed. `saved`: the version the list shows, '' if unavailable. `blocked`: why the
+ * draft cannot be saved. `onStale`: a change made by another interface sends no event here.
  * `begin`: a request starts for this opening of the note; its answer closes that opening only. */
-function NoteEditor({ target, saved, draft, onDraft, onDone, onStale, begin, beforeMove }: {
-  target: MemoryRef; saved: string | null; draft: NoteDraft | null; onDraft: (draft: NoteDraft | null) => void
+function NoteEditor({ target, saved, blocked, draft, onDraft, onDone, onStale, begin, beforeMove }: {
+  target: MemoryRef; saved: string; blocked?: string; draft: NoteDraft | null; onDraft: (draft: NoteDraft | null) => void
   onDone: () => void; onStale: () => void; begin: () => Request; beforeMove: () => Promise<boolean>
 }) {
-  const { data, error, reload } = useLoad(() => api.memoryRead(target), [target.scope, target.project, target.name], saved || '')
+  const { data, error, reload } = useLoad(() => saved ? api.memoryRead(target) : Promise.resolve(null),
+    [target.scope, target.project, target.name, !!saved], saved)
   const [failure, setFailure] = useState('')
   const [busy, setBusy] = useState(false)
   const dirty = !!draft && noteDiffers(draft.typed, draft.base)
@@ -57,16 +58,16 @@ function NoteEditor({ target, saved, draft, onDraft, onDone, onStale, begin, bef
     const from = mine || (data && { base: noteText(data), revision: data.revision })
     if (from) onDraft({ base: from.base, revision: from.revision, typed: { ...noteText(value), ...change } })
   }
-  const gone = !saved
-  const changed = !gone && !busy && !!mine && !!data && data.revision !== mine.revision
+  const changed = !!saved && !busy && !!mine && !!data && data.revision !== mine.revision
+  const canSave = dirty && !busy && !changed && !blocked && (!saved || !!data)
   return (
     <form className="memory-editor" onSubmit={(event: FormEvent) => {
       event.preventDefault()
-      if (mine) act(() => api.memorySave({ ...target, ...mine.typed, revision: gone ? '' : mine.revision }))
+      if (canSave && mine) act(() => api.memorySave({ ...target, ...mine.typed, revision: saved ? mine.revision : '' }))
     }}>
-      {gone && <p className="warning-note" role="alert">{saved === null
-        ? 'The project of this note was deleted. What you typed is kept here for you to copy, Cancel drops it.'
-        : 'This note was deleted elsewhere. What you typed is kept here: Save puts the note back with it, Cancel drops it.'}</p>}
+      {!saved && <p className="warning-note" role="alert">{blocked
+        ? `${blocked} You can copy your draft here. Cancel discards it.`
+        : 'This note was deleted. Save restores it with your draft. Cancel discards the draft.'}</p>}
       {changed && data && <div className="warning-note" role="alert">
         <p>This note was changed elsewhere. What you typed is kept below. The saved version now reads:</p>
         <p><strong>{data.description}</strong> · {TYPES.find((type) => type.id === data.type)?.name}</p>
@@ -95,14 +96,14 @@ function NoteEditor({ target, saved, draft, onDraft, onDone, onStale, begin, bef
       </label>
       {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
       <div className="memory-editor-actions">
-        {!gone && <><button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { if (window.confirm('Delete this note? Its text is erased and cannot be put back.')) act(() => api.memoryDelete({ ...target, revision: data?.revision || '' })) }}><TrashIcon size={14} /> Delete</button>
+        {saved && <><button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { if (window.confirm('Delete this note? Its text is erased and cannot be put back.')) act(() => api.memoryDelete({ ...target, revision: data?.revision || '' })) }}><TrashIcon size={14} /> Delete</button>
         <button type="button" className="btn btn-quiet" disabled={busy || dirty}
           onClick={() => act(() => beforeMove().then((ok) => ok ? api.memoryPromote({ ...target, revision: data?.revision || '' }) : Promise.reject(new Error('Your instructions could not be saved, so the note was not moved.'))))}
           title={target.scope === 'user' ? 'Add this text to your instructions at the top of this page, which the Assistant always follows, and remove the note'
             : 'Add this text to the project notes, which the Assistant always reads in this project, and remove the note'}>
           {target.scope === 'user' ? 'Move to my instructions' : 'Move to project notes'}</button></>}
         <button type="button" className="btn" disabled={busy} onClick={onDone}>Cancel</button>
-        <button type="submit" className="btn btn-primary" disabled={busy || !dirty || changed || saved === null}>Save</button>
+        <button type="submit" className="btn btn-primary" disabled={!canSave}>Save</button>
       </div>
     </form>
   )
@@ -117,16 +118,18 @@ function Notes({ notes, scope, project, open, onOpen, onClose, draft, onDraft, o
   return <ul className="memory-notes">
     {notes.map((note) => {
       const target = { scope, project, name: note.name + '.md' }
-      if (note.problem) return <li key={note.name}><UnreadableNote target={target} problem={note.problem} /></li>
       const shown = sameNote(open, target)
       const facts = [TYPES.find((type) => type.id === note.type)?.name, note.modified.slice(0, 10), note.edited ? 'modified by the Assistant' : AUTHORS[note.by],
         note.sources && note.by !== 'import' ? 'sources read' : ''].filter(Boolean)
       return <li key={note.name}>
-        <button type="button" className="memory-note" aria-expanded={shown} onClick={() => shown ? onClose() : onOpen(target)}>
-          <span className="memory-note-text">{note.description || note.name}</span>
-          <span className="field-hint">{facts.join(' · ')}</span>
-        </button>
-        {shown && <NoteEditor target={target} saved={note.revision} draft={draft} onDraft={onDraft} onDone={onDone} onStale={onStale} begin={begin} beforeMove={beforeMove} />}
+        {note.problem ? <UnreadableNote target={target} problem={note.problem} /> :
+          <button type="button" className="memory-note" aria-expanded={shown} onClick={() => shown ? onClose() : onOpen(target)}>
+            <span className="memory-note-text">{note.description || note.name}</span>
+            <span className="field-hint">{facts.join(' · ')}</span>
+          </button>}
+        {shown && (!note.problem || (draft && noteDiffers(draft.typed, draft.base))) &&
+          <NoteEditor target={target} saved={note.revision} blocked={note.problem && 'The file cannot be read.'}
+            draft={draft} onDraft={onDraft} onDone={onDone} onStale={onStale} begin={begin} beforeMove={beforeMove} />}
       </li>
     })}
   </ul>
@@ -153,7 +156,7 @@ function UnreadableNote({ target, problem }: { target: MemoryRef; problem: strin
 /** What of the user's preferences cannot be read (the server's Hub.preference_problems). Asked again at each change
  * made here, and when the user comes back to the page: a file saved by hand in another editor is seen then. */
 function useProblems(): PreferenceProblem[] {
-  const tick = useTick('memory') + useTick('personalization')
+  const tick = useTick('memory') + useTick('personalization') + useTick('projects')
   const { data, reload } = useLoad(api.memoryProblems, [], tick)
   useEffect(() => {
     const back = () => { if (document.visibilityState === 'visible') reload() }
@@ -428,7 +431,7 @@ function ImportMemory({ projects, onClose }: { projects: { id: string; name: str
 /** What the Assistant carries from one conversation to the next: the user's own instructions and macros, then
  * everything it has noted, by scope, with the switches that stop it. */
 export function MemorySettings({ onClose, initial = null }: { onClose: () => void; initial?: MemoryRef | null }) {
-  const tick = useTick('memory')
+  const tick = useTick('memory') + useTick('projects')
   const { data, error, reload } = useLoad(api.memory, [], tick)
   const [open, setOpen] = useState<MemoryRef | null>(initial)
   const [failure, setFailure] = useState('')
@@ -566,7 +569,8 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
             <p className="field-hint">The Assistant writes these short notes about you and your projects, to use in later conversations. You can read, change and delete each one. A note is a reminder, never a proof of anything. To make one binding, open it and move it to your instructions or to its project's notes.</p>
           </header>
           {!data && !error && <Loading />}
-          {lost && open && <div className="memory-group-body"><NoteEditor target={open} saved={open.scope === 'user' || data?.projects.some((project) => project.id === open.project) ? '' : null}
+          {lost && open && <div className="memory-group-body"><NoteEditor target={open} saved=""
+            blocked={open.scope === 'project' && !data?.projects.some((project) => project.id === open.project) ? 'The project of this note was deleted.' : undefined}
             draft={draft} onDraft={setDraft} onDone={() => show(null)} onStale={reload} begin={begin} beforeMove={own.persist} /></div>}
           {data && current && <>
             <Toggle label="Let the Assistant keep and use notes" checked={current.enabled} onChange={(enabled) => set(enabled, current.projects_off)}
