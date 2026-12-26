@@ -1973,7 +1973,9 @@ it, and what you change in it.
    **Resume** continues it. A job whose progress cannot be saved (a full
    disk) pauses the same way before its next model call. If a worker cannot
    read its saved inputs or progress, restore access to the files and press
-   **Resume** to continue from its last saved step. Stopping an older worker
+   **Resume** to continue from its last saved step. If a worker's result file
+   was cut short before the conversation received it, the resumed worker can
+   save its result again. Stopping an older worker
    keeps its saved timeline and usage on its card.
    Once a conversation reaches 32 MiB, the interface refuses new messages,
    card starts and reviews before calling the model. This counts the full conversation after restoring

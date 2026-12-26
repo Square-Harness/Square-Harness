@@ -1073,6 +1073,20 @@ def _kept(path):
     return True
 
 
+def _keep_outcome(path):
+    """Keep the first saved outcome. A damaged JSON object can be replaced by a fresh result
+    on Resume. Leave unfamiliar formats alone and let a failed read raise."""
+    if not _kept(path):
+        return False
+    try:
+        json.loads(_read(path))
+    except json.JSONDecodeError as exc:
+        # Both writers start the JSON object with its event. It can stop even within this header.
+        start, header = exc.doc.lstrip(), '{"event":'
+        return not (header.startswith(start) or start.startswith(header))
+    return True
+
+
 def _write_run(root, chat_id, run_id, part, value, *, only_existing=False):
     folder = _run_folder(root, chat_id, create=not only_existing)
     if folder is None:
@@ -1084,7 +1098,7 @@ def _write_run(root, chat_id, run_id, part, value, *, only_existing=False):
     with _run_lock(path):
         if only_existing and not _kept(path):
             return False
-        if part == 'end' and _kept(path):
+        if part == 'end' and _keep_outcome(path):
             return False  # Even before the chat recorded it, the first outcome is final.
         _atomic_write(path, data)
     return True
@@ -1466,6 +1480,11 @@ def _save_chat(root, chat, touch=True):
     if touch:
         chat['updated_at'] = _now()
     _write_chat(base / (chat['id'] + '.json'), chat)
+    _try_sweep_runs(root, chat)
+
+
+def _try_sweep_runs(root, chat):
+    """Once the conversation is saved, a busy leftover file must not block Stop or a later result."""
     try:
         _sweep_runs(root, chat)
     except (OSError, ValueError) as exc:  # The conversation is saved. The next save removes them.
@@ -3507,7 +3526,7 @@ def settle_runs(root, chat_id, *, live=None, expected_version=None):
     if chat.get('state_version') != before:
         _save_chat(root, chat)
     else:
-        _sweep_runs(root, chat)  # A late duplicate may have arrived after its first result was consumed.
+        _try_sweep_runs(root, chat)  # A late duplicate may have arrived after its first result was consumed.
     return chat
 
 
