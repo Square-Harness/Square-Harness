@@ -2892,8 +2892,8 @@ documented together when releasing these features.
 | Desktop launcher | `desktop/src-tauri/`, `desktop/pages/`, `desktop/runtime/square_desktop.py` | On macOS and Linux, Rust reads the installed `mathagent/desktop_launch.json`, starts the private child, redacts the log and stops orphaned harnesses. External links open in the browser. The main chat gets one restricted IPC command for [inline approvals](#desktop-launch-and-direct-mistral-access). The server launcher has its own configuration. |
 | Desktop accounts | `mathagent/desktop_launch.py`, `desktop/src-tauri/src/openrouter.rs` | OpenRouter uses PKCE S256 and state on a random loopback port or a pasted key. The helper exchanges JSON on stdin and stdout and respects `SSL_CERT_FILE`. Keep keys in Keychain, Secret Service or a private file. The child receives a per-launch mode-0600 key file via `OPENROUTER_API_KEY_FILE` or `MISTRAL_API_KEY_FILE`. |
 | Desktop LaTeX | `desktop/src-tauri/src/tex.rs` | Verify the platform-specific TinyTeX archive digest and paths, install packages, recover interrupted swaps and compile in place before writing `.square-ready`. Managed TeX sets `SQUARE_TEX_AUTOINSTALL=1` and prepends its binary folder to PATH. The Linux package depends on Perl. Network installer checks are ignored by default. |
-| Desktop releases | `.github/workflows/desktop.yml`, `desktop/src-tauri/src/updates.rs` | Build Apple silicon disk images and Linux x64 Debian packages and AppImages. Intel Mac test builds are manual. Run `cargo test --workspace --locked` and the installed app’s offline `--self-test`. The latter runs before window startup with command access disabled. [Check inline approvals in the installed app](../desktop/release/HUMAN-TESTS.md#both-platforms-before-shipping). |
-| Desktop updates | `desktop/xtask/`, `tauri-plugin-updater` | For AppImage and Mac builds, configure `SQH_UPDATER_PUBKEY`, `SQH_UPDATER_ENDPOINT` and `TAURI_SIGNING_PRIVATE_KEY` at packaging. `cargo xtask feed <version> <base-url> [notes]` verifies signatures before writing `dist/latest-desktop.json`. Install after the harness stops. Builds without the key offer Releases. Update Debian installs through the package. |
+| Desktop releases | `.github/workflows/desktop.yml`, `desktop-release.yml`, `desktop/release/` | `desktop.yml` builds Apple silicon disk images and Linux x64 Debian packages and AppImages for tests. Intel Mac test builds are manual. `desktop-release.yml` prepares a signed draft and never publishes. Run `cargo test --workspace --locked` and `desktop/release/self-test.sh`, the installed app’s offline self-test. It runs before window startup with command access disabled. [Check inline approvals in the installed app](../desktop/release/HUMAN-TESTS.md#both-platforms-before-shipping). |
+| Desktop updates | `desktop/src-tauri/src/updates.rs`, `desktop/xtask/src/feed.rs`, `tauri-plugin-updater` | `SQH_UPDATER_PUBKEY` puts the public key and the feed of the version's channel into the app. `cargo xtask feed` checks every package before it writes `feed.json`. `promote` checks the public files and writes the feed and download page of the website. Ask before a download or a restart, and install after the harness stops. Ask the page what is unsaved with a `beforeunload` event, so an editor needs the guard that protects it in a browser. |
 
 The launcher claims a start before preparing the child and accepts a new
 start only after the previous run settles. It handles readiness and exit on
@@ -5955,16 +5955,34 @@ changes to shared code. Select `intel_only` for an Intel Mac test build
 instead of the Apple silicon and Linux pair.
 
 Test builds cache the pinned packaging tools and Cargo downloads.
-Published releases rebuild both standard packages and install the tools
-from scratch. All builds check the hashes of cached Python archives and
-wheels. Never cache app binaries, bundled resources or release artifacts.
-Manual builds and releases run the sandbox checks within the same workflow.
+Releases rebuild everything and install the tools from scratch. All builds
+check the hashes of cached Python archives and wheels. Never cache app
+binaries, bundled resources or release artifacts. Manual builds run the sandbox
+checks within the same workflow. A release needs a commit on which CI passed.
 
-Only enable release uploads for qualified targets via the repository variable
-`SQH_DESKTOP_TARGETS`, a JSON array drawn from
-`["macOS-Apple-silicon", "Linux-x86_64"]`. Leaving it unset disables
-release uploads. The release job also requires build and sandbox checks.
-Never reuse an earlier release tag for a changed package.
+**Desktop releases.** Follow `desktop/release/RUNBOOK.md`. Compiling runs the
+build scripts of every dependency, so a job that compiles has no secret and
+cannot write to the repository. `package` runs the packaging command, Tauri's own
+build of its packager and the AppImage tools, all checked against a fixed hash or the
+sum that the job which built them gives, beside Apple's certificate. A final version
+for Mac needs that certificate, a prerelease does not. `sign` gives the update key to one tool
+alone. `feed` checks every signature, and `draft` uploads the tested files. Every
+platform must be complete, or there is no draft. Never replace a file of a
+published version.
+
+For a stable release, `cargo xtask check-site <site>` checks the same sections of
+`download.html` that `promote` will replace. Run it on a fresh website checkout
+again before publishing the draft. A prerelease writes only the preview feed.
+Keep the terminal commands shared between the website and GitHub prereleases.
+On Mac, verify the staged copy on the destination volume before exchanging it
+with the installed app. Check a failed copy as well as a successful exchange.
+
+The feed is a static file on the website, apart from GitHub's latest release, so
+a release of the server package alone changes nothing for installed apps. Its address
+and the public key are built into every app: changing either needs a transition
+release. The feed is not signed, so the app opens no address from it: it sends people
+to the release on GitHub. `SQH_UPDATER_ENDPOINT` and `SQH_UPDATER_INSECURE_TEST` make test builds
+for a feed on this computer, and `cargo xtask` refuses them with a release tag.
 
 ### Hosted provider profiles (DeepInfra, OpenRouter, Mistral)
 

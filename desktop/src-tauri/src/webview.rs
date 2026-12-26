@@ -98,7 +98,13 @@ pub fn build<'a>(
                 #[cfg(target_os = "linux")]
                 let builder = builder.with_related_view(features.opener().webview.clone());
                 match builder.build() {
-                    Ok(window) => NewWindowResponse::Create { window },
+                    Ok(window) => {
+                        #[cfg(target_os = "linux")]
+                        if let Err(error) = reload_ended_page(&window) {
+                            eprintln!("Could not watch the page in {label}: {error}");
+                        }
+                        NewWindowResponse::Create { window }
+                    }
                     Err(error) => {
                         eprintln!("Could not open a window for {url}: {error}");
                         NewWindowResponse::Deny
@@ -148,4 +154,27 @@ pub fn build<'a>(
 pub fn main_window(app: &AppHandle<Wry>) -> Option<WebviewWindow<Wry>> {
     use tauri::Manager;
     app.get_webview_window("main")
+}
+
+/// When the page's process ends, for example for lack of memory, WebKitGTK keeps the last picture
+/// in the window and ignores every click. Load the page again, as Tauri does on a Mac. Wait a second
+/// first, so that a page that ends each time cannot keep the computer busy.
+#[cfg(target_os = "linux")]
+pub fn reload_ended_page(window: &WebviewWindow<Wry>) -> tauri::Result<()> {
+    use gtk::glib::{self, clone::Downgrade};
+    use webkit2gtk::WebViewExt;
+    window.with_webview(|webview| {
+        webview
+            .inner()
+            .connect_web_process_terminated(|view, reason| {
+                eprintln!("The page ended ({reason:?}). Loading it again.");
+                let view = view.downgrade();
+                glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+                    // The launcher may be loading another page by now.
+                    if let Some(view) = view.upgrade().filter(|view| !view.is_loading()) {
+                        view.reload();
+                    }
+                });
+            });
+    })
 }

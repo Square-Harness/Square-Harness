@@ -72,6 +72,15 @@
   32,000 tokens, and says when the context is too small for several actions in one
   answer. **Back** cancels it.
 - Settings written by a newer version are kept if you go back to this one.
+- The desktop app looks for a new version once a day and asks before it downloads
+  or restarts. It says what a restart would interrupt. Turn the daily check off in
+  the **Workspace** menu. **When I Quit** installs the update without
+  reopening the app.
+- The first stable desktop release will be available from <https://squareharness.org/download.html>.
+  On Mac, the terminal installer keeps the existing app in place until the
+  replacement has been copied and checked.
+- On Linux, a desktop window whose page ends unexpectedly loads it again by
+  itself, as on a Mac. The work in progress goes on.
 - Expand a desktop check to see its exit status and the files Square
   tracked. Pause leaves launched commands running. Choose **Review
   changes…** on an applied edit for a fresh read-only review.
