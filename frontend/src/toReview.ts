@@ -97,7 +97,9 @@ export const firstShown = () => { first = '' }
 /** The row To review is asked to show (Review.tsx). */
 let wanted = ''
 export const REVIEW_ASKED = 'square-review-asked'
-export const takeAsked = () => { const id = wanted; wanted = ''; return id }
+/** Kept until that row is shown: To review behind another tab still has the list from before. */
+export const rowAsked = () => state.list?.files.some(({ id }) => id === wanted) ? wanted : (wanted = '')
+export const rowShown = () => { wanted = '' }
 /** From a line of the conversation (command_card.js): show these files, those left to review first. Several left to review
  * open To review, on the first of them; one opens itself, at its first change. */
 export function showFilesInEditor(chat: string, paths: string[]): boolean {
@@ -109,16 +111,15 @@ export function showFilesInEditor(chat: string, paths: string[]): boolean {
   window.dispatchEvent(new Event(REVIEW_ASKED))
   return true
 }
-/** Show a file in the editor, at the first change left to review in it; without
- * `path`, the first file left to review. False when there is nothing to show: the card then opens itself. */
-export function showInEditor(chat: string, path: string | null): boolean {
+/** Show a file in the editor, at the first change left to review in it. False when it cannot be shown. */
+export function showInEditor(chat: string, path: string): boolean {
   const list = state.chat === chat ? state.list : null, folder = list?.folder ?? linkedRevision(chat)
-  if (parse(window.location.hash).id !== chat || !folder || path === null && !list?.files.length) return false
-  const row = list?.files.find((item) => path === null ? inFile(item) : item.path === path || item.was === path)
-  if (path === null ? !row : row && !inFile(row)) { wanted = row?.id ?? ''; openWorkPanel('review'); window.dispatchEvent(new Event(REVIEW_ASKED)); return true }
-  const key = linkedKey(folder, row?.path ?? path!)
+  if (parse(window.location.hash).id !== chat || !folder) return false
+  const row = list?.files.find((item) => item.path === path || item.was === path)
+  if (row && !inFile(row)) { wanted = row.id; openWorkPanel('review'); window.dispatchEvent(new Event(REVIEW_ASKED)); return true }
+  const key = linkedKey(folder, row?.path ?? path)
   first = row && !hasDraft(key) ? key : ''
-  openViewer({ kind: 'folder', folder, path: row?.path ?? path! })
+  openViewer({ kind: 'folder', folder, path: row?.path ?? path })
   window.dispatchEvent(new Event(FIRST_CHANGE))
   return true
 }
@@ -132,7 +133,7 @@ export const redoOf = (folder: string, operations: string[]) =>
 /** Do what the button just clicked carries. Call it at once, in the event. */
 export function reviewAct(): Promise<Answer & { done: ReviewOutcome[] }> {
   const act = hasFolder() && (globalThis as { squareReviewAct?: () => Promise<Answer & { done: ReviewOutcome[] }> }).squareReviewAct
-  // The card under the reply shows the same files (command_card.js).
+  // The lines of the conversation show the same files (command_card.js).
   return act ? act().finally(() => window.dispatchEvent(new Event('square-command-changed'))) : Promise.reject(new Error('Linked folders are available in the desktop app only.'))
 }
 

@@ -600,7 +600,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   useEffect(() => { setLinkError('') }, [unseen && unseen.path])
   const [held, setHeld] = useState<Held | null>(null)
   const heldNow = useRef<Held | null>(null)
-  const hold = (next: Held | null) => { heldNow.current = next; setHeld(next) }
+  const hold = (next: Held | null) => {
+    // The choice is in the message box: the notebook gives way when it covers it.
+    if (next?.settle && !heldNow.current && id) showConversation(id)
+    heldNow.current = next; setHeld(next)
+  }
   /** Nothing is sent. */
   const release = () => {
     const now = heldNow.current

@@ -15,7 +15,7 @@ import type { Acts, Block, Compared, DiffHandle } from '../editor/DiffEditor'
 import { loadDiffEditor, texPathOf } from '../editor/FileEditor'
 import { useInFront } from '../keptTabs'
 import { readLinkedFile } from '../linkedFile'
-import { comparedOf, firstAsked, firstShown, FIRST_CHANGE, inFile, readReview, redoOf, refreshReview, REVIEW_ASKED, requestOf, reviewAct, showInEditor, takeAsked, useReview, type ReviewFile, type ReviewRow } from '../toReview'
+import { comparedOf, firstAsked, firstShown, FIRST_CHANGE, inFile, readReview, redoOf, refreshReview, REVIEW_ASKED, requestOf, reviewAct, rowAsked, rowShown, showInEditor, useReview, type ReviewFile, type ReviewRow } from '../toReview'
 import { closeFile, linkedKey, moveTabs, openViewer, type ViewerTarget } from '../router'
 import { FileViewer, openable, ViewerHead, ViewerPanel, type ShownFile } from '../views/FileView'
 import { ChangesNav, chosenLayout, DiffView, LAYOUT, NONE, OverviewRuler, useBlocks, useSplit, type Layout } from './Changes'
@@ -110,8 +110,8 @@ export function ReviewPanel({ chat }: { chat: string }) {
   useEffect(() => {
     const show = () => {
       if (!files) return
-      const id = takeAsked(), row = files.find((item) => item.id === id)
-      if (row) pick({ folder, row })
+      const id = rowAsked(), row = files.find((item) => item.id === id)
+      if (row) { rowShown(); pick({ folder, row }) }
     }
     show()
     window.addEventListener(REVIEW_ASKED, show)
@@ -294,12 +294,13 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
     refocus.current = null
     if (document.activeElement === document.body && !diff.current?.focusRevert(block)) view.editor.current?.focus()
   }, [compared])
-  // To the first change: as the file opens, unless the reader is sent elsewhere in it, and when the card asks for it.
+  // To the first change: as the file opens, unless the reader is sent elsewhere in it or back to where they were, and when a
+  // line of the conversation asks for it.
   const inFront = useInFront(), files = useContext(FilesMenu)
   useLayoutEffect(() => {
     if (!own || !matched || !inFront || !blocks.length) return
     const go = () => {
-      const opened = fresh?.current && !view.editor.current?.selection().from && !box.current?.scrollTop
+      const opened = fresh?.current && !view.editor.current?.selection().from && !box.current?.scrollTop && !box.current?.closest('[data-placed]')
       if (fresh) fresh.current = false
       if (!firstAsked(linkedKey(folder, path)) && !opened) return
       firstShown(); scrollTo(0)

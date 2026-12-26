@@ -178,6 +178,8 @@ class _File:
     problem: str = ''  # why its changes cannot be told apart
     unread: str = ''  # why the file itself cannot be read now
     missing: bool = False
+    back: list = field(default_factory=list)  # its earlier names, first to last, that an undone move gave back
+    gone: bool = False  # its creation was undone
     deleted: tuple = ()  # the operation that deleted it, its name then, and its group
     command: bool = False  # a command changed it, so another application may have, meanwhile
     listed: bool = False  # and `problem` says why there is no text from before
@@ -327,6 +329,7 @@ class _State:
                 file = self._known(src, entries[src])
                 other = self._at(dst)
                 self._drop(*filter(None, [other]))
+                file.back = [*file.back, src] if entries[src].get('undone') and entries[dst].get('undone') else []
                 file.now, file.tip = dst, _Text(entries[dst]['after'])
                 self._by(file, turn)
         for path in sorted(landed - moved):
@@ -337,7 +340,8 @@ class _State:
                 if file is None:
                     file = _File(None, path, _Text(), after)
                     self.files.append(file)
-                file.now, file.tip, file.deleted = path, after, ()
+                file.now, file.tip, file.deleted, file.back = path, after, (), []
+                file.gone = entry.get('undone') is True
             else:
                 file = self._known(path, entry)
                 if after.digest is None:
@@ -383,6 +387,8 @@ class _State:
     def _known(self, path, entry):
         """The file an edit of the Assistant's started from, with what the user did to it before."""
         before, file = _Text(entry['before']), self._at(path)
+        if file is None and (file := next((f for f in self.files if path in f.back), None)):
+            file.now, file.back = path, file.back[:file.back.index(path)]  # its move was undone before this edit
         if file is None:
             # The user put back a file deleted earlier: that deletion is settled.
             self._drop(*[f for f in self.files if f.now is None and f.was == path])
@@ -409,6 +415,10 @@ class _State:
 
         self._drop(*filter(None, [self._at(dst)]))  # a file the user had removed: its name was free
         for file in self.files:
+            given = next((name for name in file.back if moved(name) != name), None)
+            if given and moved(file.now) == file.now:
+                file.now, file.back = given, file.back[:file.back.index(given)]  # its move was undone before this one
+            file.back = [moved(name) for name in file.back]
             if file.now == src:
                 file.was = file.was and dst  # the user chose the name: it is the accepted one
             file.was, file.now = moved(file.was), moved(file.now)
@@ -450,6 +460,13 @@ class _State:
             return self._list(file)
         try:
             file.found, pair = self.journal._observe(file.path)
+            while pair is None and file.now and file.back:  # undone from the line of the edit: under its earlier name again
+                file.now = file.back.pop()
+                file.found, pair = self.journal._observe(file.path)
+            if pair is None and file.now and file.was is None and file.gone:
+                file.was = file.now  # as before the Assistant created it: nothing is left to review
+                file.base = file.tip
+                return
             if file.now is None:
                 if pair is None or self._at(file.was):
                     pair = None

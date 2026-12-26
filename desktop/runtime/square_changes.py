@@ -853,7 +853,8 @@ class Changes:
                 return square_review.preview(self.client, chat, scope, origin, record, patch)
             if verb == 'preview':
                 record, files = journal.preview(key)
-                view = _receipt(record)
+                # What To review took back since is known from the other entries only.
+                view = _receipt(next((r for r in journal.list() if r['operation_id'] == key), record))
                 # Keep the original write receipt and all undo parameters intact.
                 # The reconstructed hunks are display-only and never selectable.
                 landed = {f['path']: f for f in files}

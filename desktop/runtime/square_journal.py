@@ -805,6 +805,15 @@ class Journal:
             return result
         return self._receipt(record)
 
+    @staticmethod
+    def _outcome(rows):
+        states = {row['status'] for row in rows}
+        if states & {'conflict', 'unknown'} or ('unchanged' in states and states & {'applied', 'partial'}):
+            return 'needs_recovery'
+        if 'undone' in states and not states & {'applied', 'partial'}:
+            return 'undone'
+        return states.pop() if len(states) == 1 else 'partial'
+
     def _receipt(self, record):
         rows = []
         pending = record.get('pending')
@@ -831,14 +840,7 @@ class Journal:
             rows.append(dict(path=path, before=before['digest'], after=after['digest'],
                              actual=current and current['digest'], status=status, undone='undone' in entry,
                              can_undo=bool(not pending and 'current' in entry and not entry.get('undone'))))
-        states = {row['status'] for row in rows}
-        if states & {'conflict', 'unknown'} or ('unchanged' in states and states & {'applied', 'partial'}):
-            status = 'needs_recovery'
-        elif 'undone' in states and not states & {'applied', 'partial'}:
-            status = 'undone'
-        else:
-            status = states.pop() if len(states) == 1 else 'partial'
-        result = dict(operation_id=record['operation_id'], status=status, metadata=record['metadata'],
+        result = dict(operation_id=record['operation_id'], status=self._outcome(rows), metadata=record['metadata'],
                       files=rows, created=record['created'])
         if pending:
             result['recovery_path'] = str(Path(pending['path']).parent / pending['stage'])
@@ -884,11 +886,15 @@ class Journal:
     def list(self):
         """The Assistant's changes, latest first. An entry that cannot be read is said to be so, and hides no other."""
         with self._locked():
-            records = []
+            records, undos = [], {}
             for note in self.notes('.json'):
                 try:
                     record = self._load(note.stem)
-                    if record['metadata'].get('by'):
+                    if by := record['metadata'].get('by'):
+                        if by == 'undo':  # in To review, whose undo is an operation of its own
+                            for path, entry in record['entries'].items():
+                                if 'current' in entry:
+                                    undos[path] = max(undos.get(path, 0), record['created'])
                         continue  # what the user undid or redid
                     records.append(self._receipt(record))
                 except MALFORMED:
@@ -898,7 +904,22 @@ class Journal:
                             operation_id=note.stem, status='needs_recovery', files=[], created=note.lstat().st_mtime_ns,
                             metadata=dict(description='This entry of the change journal cannot be read.', turn_id='',
                                           kinds={}, moves=[], additions=0, deletions=0)))
-            return sorted(records, key=lambda r: r['created'], reverse=True)
+            records.sort(key=lambda r: r['created'], reverse=True)
+            self._reviewed(records, undos)
+            return records
+
+    def _reviewed(self, records, undos):
+        """A change taken back whole in To review is undone in its own record too: the file is as this change found it,
+        or as an earlier one did that is undone with it. `undos`: the latest of those undos, by path."""
+        gone = {}
+        for record in reversed(records):
+            for row in record['files']:
+                path = row['path']
+                if (row['status'] == 'conflict' and row['can_undo'] and undos.get(path, 0) > record['created']
+                        and row['before'] in (row['actual'], gone.get(path, ''))):
+                    row.update(status='undone', undone=True, can_undo=False)
+                    gone[path] = row['after']
+                    record['status'] = self._outcome(record['files'])
 
     def apply(self, operation_id, before, after, metadata):
         _require(before and before.keys() == after.keys(), 'Each changed path needs an explicit precondition.')

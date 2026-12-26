@@ -69,12 +69,15 @@ function TabPane({ place, state, fresh, file, asked, children, ...rest }: { plac
     const pane = box.current
     if (!pane) return
     const scroller = () => !file ? pane
-      : pane.querySelector<HTMLElement>('.cm-scroller, .code-editor, .pdf-view-pages') ?? pane.querySelector<HTMLElement>('.file-view')
+      // The innermost that scrolls: a diff leaves it to the page around the editor.
+      : Array.from(pane.querySelectorAll<HTMLElement>('.file-view, .code-editor, .cm-scroller, .pdf-view-pages')).reverse()
+        .find((item) => /auto|scroll/.test(getComputedStyle(item).overflowY))
     const left = (event: Event) => {
       const at = scroller()
       if (at && event.target === at) places.set(place, { top: at.scrollTop, state: now.current })
     }
-    const listen = () => { pieces.disconnect(); pane.addEventListener('scroll', left, { passive: true, capture: true }) }
+    const hear = () => pane.addEventListener('scroll', left, { passive: true, capture: true })
+    const listen = () => { pieces.disconnect(); hear() }
     const byHand = () => { moved.current = true; listen() }
     const saved = places.get(place)
     // Work that has ended since shows something else: its page then opens at its top.
@@ -84,12 +87,15 @@ function TabPane({ place, state, fresh, file, asked, children, ...rest }: { plac
       if (at) at.scrollTop = 0
     }
     const wanted = opensAsked.current || moved.current ? 0 : places.get(place)?.top || 0
-    // What the tab shows arrives in pieces: put back at each one, until the place is reached or the reader moves.
+    pane.toggleAttribute('data-placed', wanted > 0)  // a diff then does not go to its first change (Review.tsx)
+    // What the tab shows arrives in pieces: put back at each one, until the place is reached or the reader moves. A file
+    // read again can turn into a diff, which scrolls in another element: it is put back there too.
+    let reached: HTMLElement | undefined
     const back = () => {
       const at = scroller()
-      if (!at) return
+      if (!at || at === reached) return
       at.scrollTop = wanted
-      if (at.scrollTop >= wanted - 1) listen()
+      if (at.scrollTop >= wanted - 1) { reached = at; if (file) hear(); else listen() }
     }
     const pieces = new MutationObserver(back)
     const moves = ['wheel', 'touchstart', 'pointerdown', 'keydown']
@@ -245,11 +251,10 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
   const investigation = chat.investigation?.phase === 'clarification' ? null : chat.investigation
   // The fixed tabs: Contents (which also shows one result), Findings, and the Investigation.
   const tabs: FixedTab[] = investigation ? ['contents', 'record', 'plan'] : ['contents', 'record']
-  // In the desktop app, what is left to review in the linked folder: a tab while it is in front only, since the line over the
-  // files leads to it (FolderPanel) and the open files need the room.
+  // In the desktop app, what is left to review in the linked folder: a tab while something is, or while it is in front.
   const explorable = hasFolder() && chat.mode === 'free' && !chat.notes
   const toReview = useReviewWatch(explorable && route.id === chat.id ? chat.id : null)
-  if (explorable && selection?.tab === 'review') tabs.push('review')
+  if (explorable && (toReview || selection?.tab === 'review')) tabs.push('review')
   const requested = selection?.tab === 'agents' || selection?.tab === 'outputs' ? 'contents' : selection?.tab
   const tab: FixedTab = requested && (tabs as string[]).includes(requested) ? requested as FixedTab : 'contents'
   // Skill pages and files open as closable tabs after the fixed ones, like a browser's. A file's tab is in front
@@ -435,7 +440,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
     const target = targets.current.get(pdf)
     if (typeof target === 'object') targets.current.set(pdf, { kind: target.kind, path: target.path })
   }
-  const closePage = (key: string) => {
+  const closePage = (key: string, byKeys = false) => {
     // A file with unsaved edits asks first, in front or not; nothing is lost silently.
     if (/^(file|folder|result):/.test(key) && !mayClose(draftKey(key, chat, workspace))) return
     const next = pages.filter((item) => item !== key)
@@ -446,8 +451,9 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
     part(new Set([key]))
     places.delete(chat.id + ' ' + key)
     forgetShown([key], chat.id)
-    // The keyboard was on the cross that goes with the tab: it moves to the tab then in front.
-    toTab.current = true
+    // The keyboard was on the cross that goes with the tab: it moves to the tab then in front. It stays in the message box
+    // when ⌘W closes the tab from there.
+    toTab.current = !byKeys || !!pane.current?.contains(document.activeElement)
     if (key === frontKey || key === besideKey) leaveFront(next, false, key)
     else if (key === under) openWorkPanel('contents', null, true)
   }
@@ -463,7 +469,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
       if (!event.repeat && open && frontKey && route.id === chat.id && !modalOpen()) {
         event.preventDefault()
         // Of a source and its PDF, the one the reader is in.
-        closePage(besideKey && document.activeElement?.closest('#work-panel-beside') ? besideKey : frontKey)
+        closePage(besideKey && document.activeElement?.closest('#work-panel-beside') ? besideKey : frontKey, true)
         closed.current = { held: true, at: performance.now() }
       } else if (event.repeat || closed.current.held || performance.now() - closed.current.at < PRESSED_TWICE) event.preventDefault()
     }
