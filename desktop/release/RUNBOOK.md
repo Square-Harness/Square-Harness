@@ -29,6 +29,10 @@ Do this once, in this order.
       `APPLE_API_ISSUER`, `APPLE_API_KEY` (its ID) and `APPLE_API_KEY_P8` (its content).
 - [ ] Rules on the website's `main`: it decides what everybody is offered.
 - [ ] One complete prerelease, from step 1 to an update of an installed copy.
+- [ ] Before the first **stable** version, merge `download.html` on the website.
+      Keep one pair of `<!-- downloads -->` and `<!-- /downloads -->` markers
+      and one separate pair of `<!-- commands -->` and `<!-- /commands -->`.
+      The release workflow checks the template before building a stable version.
 
 ## Each release
 
@@ -38,7 +42,7 @@ Do this once, in this order.
 | 2 | **Actions → Desktop release → Run workflow** on `main`. Enter `<version>`. | Maintainer | The `check` job passes |
 | 3 | Approve the `desktop-signing` environment twice: for `package`, after `compile` passes, and for `sign`. | Second maintainer | The draft `desktop-v<version>` holds the packages, signatures, checksums and `feed.json` |
 | 4 | Download the packages from the draft and run steps 1 to 4 of [the release check](HUMAN-TESTS.md#release-check) on a clean Mac and a clean Linux computer. Only people with write access see a draft: send the files to other testers. | Mac tester, Linux tester | Both write "passed" with the checksum in the pull request of step 1 |
-| 5 | Publish the draft. Do not mark it as the latest release. | Maintainer | The release page is public |
+| 5 | For a stable version, refresh the website checkout from its default branch and run `cargo xtask check-site <folder of the website>` from `desktop/`. Only after it passes, publish the draft. Leave **Set as the latest release** unchecked. | Maintainer | The release page is public |
 | 6 | From `desktop/`, move the feed in a checkout of the website: `cargo xtask promote https://github.com/Square-Harness/Square-Harness/releases/download/desktop-v<version>/feed.json <folder of the website>` | Maintainer | The command has checked every public file, and the change to the website shows the checksums that the testers wrote in step 4. Review and merge it |
 | 7 | Check what the public gets: `cargo xtask verify https://squareharness.org/desktop/stable.json`. Open the download page. In an installed earlier version, run step 5 of the release check. | Maintainer | The earlier version updates and its work is intact |
 
@@ -59,6 +63,12 @@ page. In step 4 those addresses are not public yet: get the files with
 `gh release download desktop-v<version>`, then run the commands after `curl`. After an
 update, macOS can ask again for access to folders. The update key does not depend
 on Apple, so such a copy can move on to a signed version.
+
+The Mac terminal commands need write access to Applications and room for both
+copies. Quit the app first. The commands copy to a temporary folder in Applications,
+detach the disk image, verify the copy and replace the installed app in one step.
+If the copy or verification fails, the previous app stays in place. If the disk
+image is busy, eject it in Finder before trying again.
 
 ## A bad release
 

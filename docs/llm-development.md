@@ -6003,6 +6003,13 @@ alone. `feed` checks every signature, and `draft` uploads the tested files. Ever
 platform must be complete, or there is no draft. Never replace a file of a
 published version.
 
+For a stable release, `cargo xtask check-site <site>` checks the same sections of
+`download.html` that `promote` will replace. Run it on a fresh website checkout
+again before publishing the draft. A prerelease writes only the preview feed.
+Keep the terminal commands shared between the website and GitHub prereleases.
+On Mac, verify the staged copy on the destination volume before exchanging it
+with the installed app. Check a failed copy as well as a successful exchange.
+
 The feed is a static file on the website, apart from GitHub's latest release, so
 a release of the server package alone changes nothing for installed apps. Its address
 and the public key are built into every app: changing either needs a transition
