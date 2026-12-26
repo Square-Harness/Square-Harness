@@ -606,9 +606,12 @@ request and, when the delegated objective differs, Prepared task.
 ### Desktop app
 
 The [desktop preview](guide.md#the-desktop-app) bundles the same application
-and Python runtime. Take the package for the target system from the
-[download page](https://squareharness.org/download.html), which also has the
-commands to download, check and install it from a terminal.
+and Python runtime. For stable releases use the
+[download page](https://squareharness.org/download.html) once available. For a
+prerelease follow the terminal commands on its
+[GitHub release](https://github.com/Square-Harness/Square-Harness/releases?q=desktop).
+On a Mac, quit the app first. The terminal installer needs write access to
+Applications and room for both copies. Keep the existing app in place if a check fails.
 Use a fresh work folder or a backup. The launcher offers OpenRouter sign-in,
 direct Mistral keys and OpenAI-compatible Chat Completions endpoints.
 Never ask the user to paste a key into chat.

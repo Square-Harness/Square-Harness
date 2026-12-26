@@ -134,9 +134,12 @@ fn main() -> Result<()> {
         [cmd, feed] if cmd=="describe" => print!("{}", feed::describe(Path::new(feed))?),
         [cmd, rest @ ..] if cmd=="feed" => feed::write(rest)?,
         [cmd, feed] if cmd=="verify" => { feed::verify_published(feed)?; }
+        [cmd, site] if cmd=="check-site" => {
+            feed::render_page(&Path::new(site).join("download.html"), "", "")?;
+        }
         [cmd, rest @ ..] if cmd=="promote" => feed::promote(rest)?,
         [cmd] if cmd=="check" => python::check(&desktop.join("src-tauri/resources/python"))?,
-        _ => bail!("Usage: cargo xtask python <target> | notices | version [--tag TAG] | package <target> | compile <target> | bundle <target> | feed <version> <assets> <base-url> <notes> <platform>... | describe <feed.json> | verify <feed> | promote <feed> <site> | check"),
+        _ => bail!("Usage: cargo xtask python <target> | notices | version [--tag TAG] | package <target> | compile <target> | bundle <target> | feed <version> <assets> <base-url> <notes> <platform>... | describe <feed.json> | verify <feed> | check-site <site> | promote <feed> <site> | check"),
     }
     Ok(())
 }

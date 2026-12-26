@@ -76,7 +76,9 @@
   or restarts. It says what a restart would interrupt. Turn the daily check off in
   the **Workspace** menu. **When I Quit** installs the update without
   reopening the app.
-- Downloads of the desktop app are on <https://squareharness.org/download.html>.
+- The first stable desktop release will be available from <https://squareharness.org/download.html>.
+  On Mac, the terminal installer keeps the existing app in place until the
+  replacement has been copied and checked.
 - On Linux, a desktop window whose page ends unexpectedly loads it again by
   itself, as on a Mac. The work in progress goes on.
 - Expand a desktop check to see its exit status and the files Square

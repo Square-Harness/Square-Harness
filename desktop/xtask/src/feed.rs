@@ -291,9 +291,8 @@ pub fn promote(args: &[String]) -> Result<()> {
         if newer("preview")? {
             changes.push((folder.join("preview.json"), text));
         }
-        let html = fs::read_to_string(&page).context("reading the download page")?;
-        let html = fill(&html, "downloads", &cards(&feed)?)?;
-        changes.push((page, fill(&html, "commands", &command_blocks(&feed)?)?));
+        let html = render_page(&page, &cards(&feed)?, &command_blocks(&feed)?)?;
+        changes.push((page, html));
     }
     fs::create_dir_all(&folder)?;
     for (path, text) in changes {
@@ -303,16 +302,35 @@ pub fn promote(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Replace what the page has between `<!-- name -->` and `<!-- /name -->`.
-fn fill(html: &str, name: &str, content: &str) -> Result<String> {
-    let (open, close) = (format!("<!-- {name} -->"), format!("<!-- /{name} -->"));
-    let (before, rest) = html
-        .split_once(&open)
-        .with_context(|| format!("the page has no {open}"))?;
-    let (_, after) = rest
-        .split_once(&close)
-        .with_context(|| format!("the page has no {close}"))?;
-    Ok(format!("{before}{open}\n{content}{close}{after}"))
+/// Check the same template before a stable build and when moving its feed. Both sections
+/// have to survive the edit so that the next release can still find them.
+pub fn render_page(page: &Path, downloads: &str, commands: &str) -> Result<String> {
+    let mut html =
+        fs::read_to_string(page).with_context(|| format!("reading {}", page.display()))?;
+    let mut edits = Vec::new();
+    for (name, body) in [("downloads", downloads), ("commands", commands)] {
+        let marker = |prefix| -> Result<_> {
+            let tag = format!("<!-- {prefix}{name} -->");
+            let mut matches = html.match_indices(&tag);
+            let (index, _) = matches
+                .next()
+                .with_context(|| format!("the page has no {tag}"))?;
+            ensure!(matches.next().is_none(), "the page repeats {tag}");
+            Ok(index..index + tag.len())
+        };
+        let range = marker("")?.end..marker("/")?.start;
+        ensure!(range.start <= range.end, "reversed {name} markers");
+        edits.push((range, body));
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    ensure!(
+        edits[0].0.end < edits[1].0.start,
+        "overlapping download page sections"
+    );
+    for (range, body) in edits.into_iter().rev() {
+        html.replace_range(range, &format!("\n{body}"));
+    }
+    Ok(html)
 }
 
 fn offered(feed: &Value) -> Result<Vec<(&'static Platform, Vec<&Value>)>> {
@@ -371,6 +389,40 @@ fn cards(feed: &Value) -> Result<String> {
     Ok(out)
 }
 
+/// Stage and check the whole app on the destination volume. Like the Mac updater, use
+/// renamex_np via the system's JavaScript bridge. RENAME_SWAP (2) exchanges directories
+/// in one operation. RENAME_EXCL (4) installs a first copy only if the name is still free.
+/// In either case the cleanup can remove the staged path, never the installed path.
+fn mac_install(file: &str) -> String {
+    format!(
+        r#"(
+  app="/Applications/Square Harness.app"
+  stage=$(mktemp -d /Applications/.sqh.XXXXXXXX) || exit 1
+  new="$stage/Square Harness.app"
+  trap 'rm -rf "$new"; rmdir "$stage"' EXIT
+  (
+    hdiutil attach -nobrowse -readonly -mountpoint "$stage/disk" {file} || exit 1
+    trap 'hdiutil detach "$stage/disk" || exit 1' EXIT
+    ditto "$stage/disk/Square Harness.app" "$new"
+  ) || exit 1
+  [ -x "$new/Contents/MacOS/square-harness-desktop" ] || exit 1
+  codesign --verify --deep --strict "$new" || exit 1
+  mode=4
+  if [ -e "$app" ]; then
+    if [ ! -x "$app/Contents/MacOS/square-harness-desktop" ]; then
+      echo "Cannot identify the app already at $app. Left it in place." >&2
+      exit 1
+    fi
+    mode=2
+  fi
+  osascript -l JavaScript -e 'function run([from, to, mode]) {{
+    ObjC.import("stdio")
+    if ($.renamex_np(from, to, Number(mode))) throw Error("Could not install Square Harness")
+  }}' "$new" "$app" "$mode"
+)"#
+    )
+}
+
 /// The commands that install each package from a terminal, under the name of its system.
 fn commands(feed: &Value) -> Result<Vec<(&'static str, String)>> {
     let mut out = Vec::new();
@@ -381,14 +433,9 @@ fn commands(feed: &Value) -> Result<Vec<(&'static str, String)>> {
                 item["url"].as_str().unwrap_or_default(),
             );
             let (check, install) = match item["kind"].as_str().unwrap_or_default() {
-                "dmg" => ("shasum -a 256 -c", format!(
-                    "hdiutil attach -nobrowse -mountpoint /tmp/square-harness {file}\n\
-                     rm -rf \"/Applications/Square Harness.app\"\n\
-                     ditto \"/tmp/square-harness/Square Harness.app\" \"/Applications/Square Harness.app\"\n\
-                     hdiutil detach /tmp/square-harness"
-                )),
+                "dmg" => ("shasum -a 256 -c", mac_install(file)),
                 "deb" => ("sha256sum -c", format!("sudo apt install ./{file}")),
-                "AppImage" => ("sha256sum -c", format!("chmod +x {file}\n./{file}")),
+                "AppImage" => ("sha256sum -c", format!("chmod +x {file} &&\n./{file}")),
                 kind => bail!("no instructions for {kind}"),
             };
             // Ubuntu and Debian desktops come with curl or wget, depending on the version.
@@ -402,10 +449,9 @@ fn commands(feed: &Value) -> Result<Vec<(&'static str, String)>> {
                 _ => platform.name,
             };
             let sum = item["sha256"].as_str().unwrap_or_default();
-            let install = install.replace('\n', " &&\n");
             out.push((
                 system,
-                format!("{get}\necho \"{sum}  {file}\" | {check} &&\n{install}"),
+                format!("{get} &&\necho \"{sum}  {file}\" | {check} &&\n{install}"),
             ));
         }
     }

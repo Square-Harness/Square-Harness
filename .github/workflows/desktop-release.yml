@@ -46,6 +46,12 @@ jobs:
           (cd desktop && cargo xtask version --tag "$RELEASE_TAG")
           [ "$(cd desktop && cargo xtask version)" = "$VERSION" ] || fail "Write the version as cargo xtask version prints it."
           [ -s "desktop/release/notes/$VERSION.md" ] || fail "desktop/release/notes/$VERSION.md is missing."
+          # A preview never changes the website's download page.
+          if [[ "$VERSION" != *-* ]]; then
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              repos/Square-Harness/square-harness.github.io/contents/download.html > "$RUNNER_TEMP/download.html"
+            (cd desktop && cargo xtask check-site "$RUNNER_TEMP")
+          fi
           refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" --jq '.[].ref')"
           if grep -qx "refs/tags/$RELEASE_TAG" <<< "$refs"; then
             fail "$RELEASE_TAG exists. A published version never changes: release a new one."

@@ -730,8 +730,10 @@ Use a new folder for the preview. Before opening an existing workspace,
 back it up, including `.mathagent/`. Saving a conversation can update its
 format. Older releases cannot open the updated copy.
 
-**Downloads.** The [download page](https://squareharness.org/download.html) has
-the current version, its checksums and the commands to install it from a terminal.
+**Downloads.** Once the first stable version is available, the
+[download page](https://squareharness.org/download.html) will list the current
+version, checksums and terminal commands. Look for published prereleases on
+[GitHub](https://github.com/Square-Harness/Square-Harness/releases?q=desktop).
 
 | Computer | File |
 | --- | --- |
@@ -749,8 +751,12 @@ a `.sha256` checksum next to it.
 Open it from Applications: a copy opened from the disk image or from Downloads
 cannot update itself. macOS asks once whether to open an app from the internet.
 
-Install a prerelease with the commands on its GitHub page: macOS can block one that
-a browser downloaded. A test build from GitHub Actions is not signed with an Apple
+Install a prerelease with the commands on its GitHub page. macOS can block one
+that a browser downloaded. Quit the app first. The commands need write access to
+Applications and room for both copies. They check the new copy before replacing
+the old one.
+
+A test build from GitHub Actions is not signed with an Apple
 certificate either, so macOS blocks it the first time:
 
 1. macOS says *"Apple could not verify 'Square Harness' is free of malware…"*.

@@ -5,9 +5,11 @@ dist="$1"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 if [ "$(uname -s)" = Darwin ]; then
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/dmg" "$dist"/*.dmg
-  ditto "$work/dmg/Square Harness.app" "$work/Square Harness.app"
-  hdiutil detach -quiet "$work/dmg"
+  (
+    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/dmg" "$dist"/*.dmg
+    trap 'hdiutil detach -quiet "$work/dmg" || exit 1' EXIT
+    ditto "$work/dmg/Square Harness.app" "$work/Square Harness.app"
+  )
   codesign --verify --deep --strict "$work/Square Harness.app"
   "$work/Square Harness.app/Contents/MacOS/square-harness-desktop" --self-test
 else
