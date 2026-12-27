@@ -759,7 +759,12 @@ class Changes:
         if verb == 'preview':
             files, changed, between, undone = journal.preview_all(keys)
             for row in files:
-                row['undone'] = row['path'] in undone
+                # What To review took back since is known from the receipts only.
+                states = {f['status'] for r in records for f in r['files'] if f['path'] == row['path']}
+                row['undone'] = row['path'] in undone or 'undone' in states
+                if row['undone']:
+                    row['status'] = 'Undone' if states == {'undone'} else 'Partial'
+            changed = [path for path in changed if not any(row['path'] == path and row.get('status') == 'Undone' for row in files)]
             if changed:
                 view['warning'] = f'{", ".join(changed)} {"has" if len(changed) == 1 else "have"} changed since these edits. '
             if between:

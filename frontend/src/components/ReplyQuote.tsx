@@ -261,11 +261,11 @@ function placeOf(all: DOMRect[], width: number, height: number, view: DOMRect | 
 }
 
 /** An icon button with its label and key shown above it on hover or keyboard focus. */
-function TipButton({ label, keys, onClick, disabled, primary, children }: {
-  label: string; keys?: string; onClick: () => void; disabled?: boolean; primary?: boolean; children: ReactNode
+function TipButton({ label, keys, onClick, disabled, primary, send, children }: {
+  label: string; keys?: string; send?: boolean; onClick: () => void; disabled?: boolean; primary?: boolean; children: ReactNode
 }) {
   return <button type="button" className={'icon-btn reply-quote-action' + (primary ? ' reply-quote-action-primary' : '')}
-    aria-label={keys ? `${label} (${keys})` : label} disabled={disabled} onClick={onClick}>
+    aria-label={keys ? `${label} (${keys})` : label} disabled={disabled} data-quote-send={send ? '' : undefined} onClick={onClick}>
     {children}<span className="reply-quote-tip" aria-hidden="true">{label}{keys && <kbd>{keys}</kbd>}</span>
   </button>
 }
@@ -273,7 +273,12 @@ function TipButton({ label, keys, onClick, disabled, primary, children }: {
 /** Said by the file viewer when a comment typed under a passage of a file is sent at once (Ctrl/⌘+Enter): the
  * conversation `chat`, open beside it, sends it with that passage (ChatView). */
 export const QUOTE_SEND = 'square-quote-send'
-export type QuoteSend = { chat: string; quote: ReplyQuote; text: string }
+export type QuoteSend = { chat: string; quote: ReplyQuote; text: string; turn?: DesktopTurn }
+/** In the desktop app, what makes a message the user's own: without it, nothing it asks for runs without approval. Asked
+ * for in the click or the key press that sends `text` (command_bridge.js), used once the message is ready. */
+export type DesktopTurn = (id: string, message: object) => Promise<string | undefined>
+export const desktopTurn = (text: string) =>
+  (window as Window & { squareDesktopTurn?: (body: string) => DesktopTurn | undefined }).squareDesktopTurn?.(text)
 
 /** A chip of the message box: a pointer pressed on it leaves the bubble open (a click on it edits its quote). */
 const DRAFT_CHIP = '[data-quote-draft]'
@@ -293,7 +298,7 @@ export const MARGIN_NOTE = '[data-quote-margin]'
  */
 export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSend, onEdit, onEditEnd, comment: opener, source = replySource }: {
   root: RefObject<HTMLElement | null>; enabled: boolean; sendable: boolean; editing: ReplyQuote | null
-  onQuote: (quote: ReplyQuote) => void; onSend: (quote: ReplyQuote, text: string) => void
+  onQuote: (quote: ReplyQuote) => void; onSend: (quote: ReplyQuote, text: string, turn?: DesktopTurn) => void
   onEdit: (quote: ReplyQuote, changed: ReplyQuote | null) => void; onEditEnd: () => void
   comment?: RefObject<((passage: Picked) => void) | null>
   source?: QuoteSource
@@ -453,7 +458,8 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
   const save = () => { if (editing) onEdit(editing, withSpot(quote, passage.spot)); finish() }
   const remove = () => { if (editing) onEdit(editing, null); finish() }
   const canSend = sendable && !!quote.comment && !editing
-  const reply = () => { if (canSend) { onSend({ ...quote, comment: '' }, quote.comment); finish() } }
+  // In the click or the shortcut itself: what follows may first save the file.
+  const reply = () => { if (canSend) { onSend({ ...quote, comment: '' }, quote.comment, desktopTurn(quote.comment)); finish() } }
   const keys = (event: ReactKeyboardEvent) => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss() }
     else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -478,7 +484,7 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
           </>
           : <>
             <TipButton label="Add to message" keys="↵" onClick={add}><CommentAddIcon size={18} /></TipButton>
-            <TipButton label="Send reply" keys={sendKeys} onClick={reply} disabled={!canSend} primary><ReplyIcon size={18} /></TipButton>
+            <TipButton label="Send reply" keys={sendKeys} send onClick={reply} disabled={!canSend} primary><ReplyIcon size={18} /></TipButton>
           </>}
       </div>
     </div>

@@ -13,7 +13,7 @@ import type { Acts, Block, Compared, DiffHandle, Fold } from '../editor/DiffEdit
 import { useInFront } from '../keptTabs'
 import { closeFile, openViewer } from '../router'
 import { ViewerHead, ViewerPanel } from '../views/FileView'
-import { chosenLayout, LAYOUT, useSplit, type Layout } from './Changes'
+import { chosenLayout, LAYOUT, LayoutChoice, useSplit, type Layout } from './Changes'
 import { ErrorNote, Loading } from './common'
 import { followGitDiff } from './GitPanel'
 import './Review.css'
@@ -70,7 +70,7 @@ export function GitDiffPanel({ id }: { id: string }) {
   }, [front, wanted, folder, path, side, round])
 
   const box = useRef<HTMLDivElement>(null), editor = useRef<DiffHandle>(null), top = useRef(0)
-  const [layout, setLayout] = useState(chosenLayout), split = useSplit(box, null, layout)
+  const [layout, setLayout] = useState(chosenLayout), { split, room } = useSplit(box, null, layout)
   const choose = (value: Layout) => { setLayout(value); try { localStorage.setItem(LAYOUT, value) } catch { /* for this file only */ } }
   const [blocks, setBlocks] = useState<Block[]>([])
   // Another version of the file: read on from the same place.
@@ -118,10 +118,7 @@ export function GitDiffPanel({ id }: { id: string }) {
   return <ViewerPanel label={'Changes in ' + name}>
     <ViewerHead name={name} title={path} onClose={closeFile}
       meta={<>{between}{shownDiff && <>{' · '}<span className="changes-added">+{added}</span> <span className="changes-removed">−{removed}</span></>}</>} tools={<>
-        <span className="segmented changes-layout" role="group" aria-label="Layout of the changes">
-          <button type="button" aria-pressed={!split} onClick={() => choose('inline')}>Inline</button>
-          <button type="button" aria-pressed={split} onClick={() => choose('split')}>Side by side</button>
-        </span>
+        <LayoutChoice {...{ split, room, choose }} />
         {opens && <button type="button" className="btn btn-small" title="Open the file in its own tab" onClick={() => openViewer({ kind: 'folder', path, folder })}>Open file</button>}
         {can && <button type="button" className="btn btn-small" aria-disabled={busy || undefined} data-square-git={busy ? undefined : carried(request)}
           onClick={() => { if (!busy) void send(request) }}>{back ? 'Unstage' : 'Stage'}</button>}

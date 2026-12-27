@@ -145,6 +145,7 @@
 /* The two layouts of the changes, in the header. */
 .segmented.changes-layout { flex: none; margin: 0; }
 .segmented.changes-layout button { padding: 4px 10px; font: 600 12px/18px var(--font-ui); white-space: nowrap; }
+.segmented.changes-layout button[aria-disabled='true'] { opacity: .5; cursor: default; }
 .segmented.changes-layout button[aria-pressed='true'] { background: var(--ink-soft-strong); color: var(--ink); }
 /* On a narrow panel, the tools go under the name. */
 .file-panel-head:has(.changes-layout) { flex-wrap: wrap; }

@@ -18,7 +18,7 @@ import { readLinkedFile } from '../linkedFile'
 import { comparedOf, firstAsked, firstShown, FIRST_CHANGE, inFile, readReview, redoOf, refreshReview, REVIEW_ASKED, requestOf, reviewAct, rowAsked, rowShown, showInEditor, useReview, type ReviewFile, type ReviewRow } from '../toReview'
 import { closeFile, linkedKey, moveTabs, openViewer, type ViewerTarget } from '../router'
 import { FileViewer, openable, ViewerHead, ViewerPanel, type ShownFile } from '../views/FileView'
-import { ChangesNav, chosenLayout, DiffView, LAYOUT, NONE, OverviewRuler, useBlocks, useSplit, type Layout } from './Changes'
+import { ChangesNav, chosenLayout, DiffView, LAYOUT, LayoutChoice, NONE, OverviewRuler, useBlocks, useSplit, type Layout } from './Changes'
 import { ErrorNote, Loading } from './common'
 import { FilesMenu } from './FolderPanel'
 import { CloseIcon } from './Icons'
@@ -263,7 +263,7 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
   tools: (why: string) => ReactNode; diff: RefObject<DiffHandle | null>; act: Act; refuse: (path: string, why: string) => void
   DiffEditor: DiffEditorView }) {
   const { box, file, text, dirty, saves } = view
-  const [layout, setLayout] = useState(chosenLayout), split = useSplit(box, null, layout) && !own
+  const [layout, setLayout] = useState(chosenLayout), { split: two, room } = useSplit(box, null, layout), split = two && !own
   const choose = (value: Layout) => { setLayout(value); try { localStorage.setItem(LAYOUT, value) } catch { /* for this file only */ } }
   // Nothing left to review: the file, beside itself.
   const found = useMemo(() => row ? read && comparedOf(read, own) : null, [read, !row])
@@ -313,12 +313,10 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
   return <>
     <ViewerHead name={name} title={path} onClose={() => {}} files={own ? files : null} meta={<>{view.state && <><span className="file-view-state-inline">{view.state}</span>{' · '}</>}
       {blocks.length > 0 && <><ChangesNav at={at} count={blocks.length} go={scrollTo} />{' · '}</>}
-      {origin(shown)} {author(shown)} · <span className="changes-added">+{added}</span> <span className="changes-removed">−{removed}</span>
+      {view.main}{origin(shown)} {author(shown)} · <span className="changes-added">+{added}</span> <span className="changes-removed">−{removed}</span>
       <span className="sr-only" role="status">{view.state}</span></>} tools={<>
-      {!own && <span className="segmented changes-layout" role="group" aria-label="Layout of the changes">
-        <button type="button" aria-pressed={!split} onClick={() => choose('inline')}>Inline</button>
-        <button type="button" aria-pressed={split} onClick={() => choose('split')}>Side by side</button>
-      </span>}
+      {!own && <LayoutChoice {...{ split, room, choose }} />}
+      {view.build}
       {view.saveButton}
       {!own && <button type="button" className="btn btn-quiet btn-small" title="Open the file in its own tab" onClick={() => openViewer({ kind: 'folder', folder, path })}>Open file</button>}
       {tools(why)}

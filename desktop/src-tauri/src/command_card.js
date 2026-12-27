@@ -197,7 +197,7 @@
     .file[open] > .file-line { border-bottom:1px solid var(--line); }
     .place + .place { border-top:1px dashed var(--line-strong); }
     .place > label { display:flex; align-items:center; gap:9px; padding:6px 12px 2px; color:var(--text); font-weight:600; cursor:pointer; }
-    .off .text { opacity:.5; }
+    .off .text, .gone .text { opacity:.5; }
     .text { padding:5px 0; font:13px/19px var(--font-mono); font-variant-ligatures:none; tab-size:4; direction:ltr; }
     .text > div { display:grid; grid-template-columns:calc(var(--digits) * 1ch + 20px) 20px minmax(0, 1fr); padding-right:12px; }
     .text i { padding-right:8px; color:var(--text-3); font-style:normal; text-align:right; user-select:none; }
@@ -1231,6 +1231,7 @@
       const left = leftOf(s, all)
       files = left.length ? left : whole ? [] : there
       element.hidden = !files.length
+      if (!whole) set(element, left.length > 1 ? 'Review ' + left.length + ' files' : 'Open in editor')
       element.title = (left.length ? 'Review in the editor · ' : 'Open in the editor · ') + files.join(', ')
     } }
   }
@@ -1664,11 +1665,12 @@
       open(why)
       element.firstElementChild.focus()
     }
-    const undo = () => {
+    // `paths`: one file of the edit, a moved one under both its names. The others stay.
+    const undo = paths => {
       toggled(element)
-      show('undo', {verb:'preview_undo'}, view => draw(view, true), back)
+      show('undo', {verb:'preview_undo', ...paths && {paths}}, view => draw(view, true, !!paths), back)
     }
-    function draw(view, undoing = false) {
+    function draw(view, undoing = false, only = false) {
       const proposed = view.status === 'proposed', side = proposed || undoing ? 'before' : 'after'
       const files = changedFiles(view, undoing), parts = !whole && (proposed || undoing) ? files.flatMap(file => file.parts) : []
       const chosen = new Set(parts.filter(part => part.selected)), owner = new Map(parts.flatMap(part => part.ids.map(id => [id, part])))
@@ -1727,19 +1729,26 @@
         update()
         return el
       }
+      // Undone since, whole: named, and folded away from what the files hold now.
+      const gone = file => !proposed && !undoing && file.status === 'Undone'
       function describe(file) {
         const outcomes = {Undone:'undone', Partial:'partly undone', Conflict:'changed since', Unknown:'could not be checked', Unchanged:'not applied'}
         const kinds = undoing ? {create:'comes back', delete:'goes away'} : {create:'new', delete:'deleted'}
         const note = [file.from ? 'moved from ' + file.from : kinds[file.kind], file.permissions && 'Permissions ' + file.permissions,
           !proposed && !undoing && files.length > 1 && outcomes[file.status]].filter(Boolean).join(' · ')
-        return [node('code', file.path), node('span', note, file.kind === 'delete' && !undoing ? 'note minus' : 'note'), total(file.parts)]
+        return [node('code', file.path), node('span', note, file.kind === 'delete' && !undoing ? 'note minus' : 'note'), gone(file) ? node('span') : total(file.parts)]
       }
       function fileBlock(file, unfolded) {
-        const alone = files.length === 1, block = node(alone ? 'div' : 'details', null, 'file')
+        const alone = files.length === 1, block = node(alone ? 'div' : 'details', null, gone(file) ? 'file gone' : 'file')
         if (!alone) {
           const line = node('summary', null, 'file-line')
           if (parts.length > 1 && file.parts.length) line.append(tick(file.parts, file.path))
           line.append(...describe(file))
+          if (!whole && !proposed && !undoing && file.can_undo) {
+            const one = button(s, 'Undo…', 'quiet undo', () => undo(file.from ? [file.from, file.path] : [file.path]))
+            one.setAttribute('aria-label', 'Undo ' + file.path)
+            line.append(one)
+          }
           block.append(line)
           block.open = unfolded
         }
@@ -1767,13 +1776,13 @@
       let lines = 0
       // The files are open as long as they fit in the window together.
       for (const file of files) {
-        sheet.append(fileBlock(file, !lines || lines < innerHeight / 19))
-        lines += file.parts.reduce((n, part) => n + part.rows.length, 0)
+        sheet.append(fileBlock(file, !gone(file) && (!lines || lines < innerHeight / 19)))
+        if (!gone(file)) lines += file.parts.reduce((n, part) => n + part.rows.length, 0)
       }
-      if (undoing) notes.push(node('p', (whole ? 'Undo all the edits of this reply?' : 'Undo this edit?') + ' The struck text goes away and the text in green comes back.'))
+      if (undoing) notes.push(node('p', (whole ? 'Undo all the edits of this reply?' : only ? 'Undo the edit of this file? The others stay.' : 'Undo this edit?') + ' The struck text goes away and the text in green comes back.'))
       else if (view.status === 'undone') notes.push(node('p', whole ? 'The edits as they were before you undid them.' : 'The edit as it was before you undid it.'))
       else if (view.status === 'declined') notes.push(node('p', 'The edit as it was proposed. Nothing was changed.'))
-      else if (view.files.some(file => file.undone)) notes.push(node('p', 'The whole edit' + (whole ? 's' : '') + ', with the parts you undid since.'))
+      else if (view.files.some(file => file.undone && !gone(file))) notes.push(node('p', 'The whole edit' + (whole ? 's' : '') + ', with the parts you undid since.'))
       else if (whole && !files.length) notes.push(node('p', 'These edits cancel out: every file is as it was before the reply.'))
       if (view.warning) notes.push(node('p', view.warning, 'caution'))
       // Check the original rows before a move folds its source into the destination.

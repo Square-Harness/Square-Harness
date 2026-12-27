@@ -6,7 +6,13 @@
   “This answer uses private folder evidence”.
 - In Square Desktop, the line of an edit, or of a command that changed files, has **Open in editor** beside
   **Undo…**: each change is there with **Keep** and **Undo**. **Review all** does it for a whole reply.
-  In **Changes**, **Review** does the same for each file.
+  In **Changes**, **Review** does the same for each file. An edit of several files says **Review … files**,
+  and each of its files can be undone alone in the conversation. A file you undid is folded there.
+- In Square Desktop, a reply sent at once from under a passage (⌘↵, or **Send reply**) keeps the access of the
+  conversation. In **Auto** and **Full access**, it asked for every command and edit.
+- In Square Desktop, a LaTeX file with changes left to review can be compiled from its own tab.
+- Two versions of a file stand side by side only where the notebook has room for both: in a narrow one the
+  changes are in one column. The notebook's buttons no longer cover its tabs.
 - In Square Desktop, the list of the linked folder's files opens narrow and leaves the conversations in view.
 - In Square Desktop, undoing the commit of a merge goes back to the merge, so that committing again finishes it.
 - **Compile** works from a chapter: it builds the main document, and asks which one when there

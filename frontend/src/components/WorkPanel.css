@@ -306,6 +306,14 @@
 .work-panel-bar-two .work-tab-fixed { margin-right: 12px; }
 .work-panel-bar-two .work-page-strip { order: 1; flex: 1 0 100%; }
 .work-panel-bar-two > .work-panel-expand { margin-left: auto; }
+.work-panel-bar-narrow { flex-wrap: wrap; row-gap: 0; }
+.work-panel-bar-narrow::before { content: ''; order: 1; flex: 0 0 100%; }
+.work-panel-bar-narrow > .work-panel-tabs { display: contents; }
+.work-panel-bar-narrow .work-tab-sep { display: none; }
+.work-panel-bar-narrow .work-tab-fixed { margin-right: 8px; }
+.work-panel-bar-narrow .work-tab-fixed:nth-of-type(n+3) { order: 1; }
+.work-panel-bar-narrow .work-page-strip { order: 1; flex: 1 1 0; }
+.work-panel-bar-narrow > .work-panel-expand { margin-left: auto; }
 @media (max-width: 480px) {
   .work-panel-bar { flex-wrap: wrap; gap: 0 12px; }
   .work-panel-bar > .work-panel-back { flex: 0 0 auto; margin: 0 4px 0 -16px; }

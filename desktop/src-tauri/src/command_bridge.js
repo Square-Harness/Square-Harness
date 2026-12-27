@@ -637,11 +637,12 @@
     // It never overrides the mode checked by the native broker.
     if (!state || state.disconnected) return
     const target = event.target
+    // A reply typed under a passage is sent from its own field, with ⌘↵ (Ctrl+↵) or its button.
     if (event.type === 'keydown') {
-      if (event.key !== 'Enter' || event.shiftKey || event.isComposing ||
-          !target.matches?.('form.composer textarea')) return
-    } else if (!target.closest?.('form.composer button[type=submit]')) return
-    const box = target.closest('form.composer')?.querySelector('textarea')
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !target.matches?.('form.composer textarea') &&
+          !(target.matches?.('.reply-quote-bubble textarea') && (event.metaKey || event.ctrlKey))) return
+    } else if (!target.closest?.('form.composer button[type=submit], .reply-quote-bubble button[data-quote-send]')) return
+    const box = target.closest('form.composer, .reply-quote-bubble')?.querySelector('textarea')
     if (!box?.value.trim()) return
     const active = { chat:currentChat(), epoch:state.epoch, text:box.value.trim(), inspection:state.inspection }
     gesture = active

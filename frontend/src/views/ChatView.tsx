@@ -13,7 +13,7 @@ import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
 import { BlockFileChat } from '../components/BlockFile'
-import { QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
+import { desktopTurn, QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type DesktopTurn, type QuoteSend } from '../components/ReplyQuote'
 import { adoptNewQuotes, dropNewQuotes, useDraftQuotes } from '../quoteDrafts'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
 import { PaneFigure } from '../components/Figures'
@@ -82,7 +82,7 @@ let carriedDraft: { destination: string | null; draft: string; attachments: stri
 type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
 const SETTLED = 'square-message-settled'
 /** A message that waits while files are unsaved: the one of the message box, or `text` with where it came from. */
-type Held = { text?: string; button?: TurnButton; reply?: ReplyQuote; settle?: (sent: boolean) => void; failed: NotSaved[]
+type Held = { text?: string; button?: TurnButton; reply?: ReplyQuote; turn?: DesktopTurn; settle?: (sent: boolean) => void; failed: NotSaved[]
   /** Not sent after all: what the message box did not hold goes back where the user finds it. */
   back?: () => void }
 /** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
@@ -624,7 +624,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const sendHeld = async (save: boolean) => {
     const now = heldNow.current
     if (!now || !sendable) return
-    const sent = await send(now.text, now.button, now.reply, save ? unsavedHere : [])
+    const sent = await send(now.text, now.button, now.reply, save ? unsavedHere : [], now.turn)
     if (sent === null || heldNow.current !== now) return  // still held
     hold(null)
     now.settle?.(sent)
@@ -632,7 +632,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   /** Sends the message box, or `text` for the user (a button's answer; with `reply`, the reply typed under a passage
    * of a reply, sent with that passage). `save`: the user has seen that files are unsaved, and wants these saved first.
    * Null when nothing was sent because one was not. */
-  const send = async (text?: string, button?: TurnButton, reply?: ReplyQuote, save?: string[]): Promise<boolean | null> => {
+  const send = async (text?: string, button?: TurnButton, reply?: ReplyQuote, save?: string[], turn?: DesktopTurn): Promise<boolean | null> => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
@@ -666,7 +666,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     if (!save && unsavedHere.length) {
       release()
       if (text === undefined) { hold({ failed: [] }); return false }
-      return new Promise<boolean>((settle) => hold({ text, button, reply, settle, failed: [], back: () => {
+      return new Promise<boolean>((settle) => hold({ text, button, reply, turn, settle, failed: [], back: () => {
         if (reply) setQuotes((now) => [...now, { ...reply, comment: text }])
         settle(false)
       } }))
@@ -676,12 +676,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     // Capture only direct composer submissions while the trusted event is still active.
     // The launcher signs one submission before the server can start its first tool call.
     const native = window as Window & {
-      squareDesktopTurn?: (body: string) => ((id: string, message: object) => Promise<string | undefined>) | undefined
       squareCodePending?: () => string
       squareCodeSent?: (receipt: string) => void
     }
     const code = free && native.squareCodePending?.()
-    const registerTurn = free && fromBox && !modeCall ? native.squareDesktopTurn?.(body) : undefined
+    const registerTurn = free && !modeCall ? fromBox ? desktopTurn(body) : turn : undefined
     const saving = save?.length ? saveUnsaved(save) : undefined  // in the click too
     const submitted = new Set(fromBox || reply ? attachments : [])
     // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
@@ -905,9 +904,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // A comment sent at once under a passage of a file in the viewer (FileQuote.tsx): sent with that passage when a
   // message can go, otherwise kept with its passage in the message box.
   const sendFromFile = useEffectEvent((event: Event) => {
-    const { chat, quote, text } = (event as CustomEvent<QuoteSend>).detail
+    const { chat, quote, text, turn } = (event as CustomEvent<QuoteSend>).detail
     if (chat !== id) return
-    if (sendable) void send(text, undefined, quote)
+    if (sendable) void send(text, undefined, quote, undefined, turn)
     else setQuotes((now) => [...now, { ...quote, comment: text }])
   })
   useEffect(() => {
@@ -1005,7 +1004,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           setQuotes((now) => [...now, quote])
           toMessageBox()
         }}
-        onSend={(quote, text) => { void send(text, undefined, quote) }} />
+        onSend={(quote, text, turn) => { void send(text, undefined, quote, undefined, turn) }} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}

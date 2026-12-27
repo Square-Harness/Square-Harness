@@ -77,6 +77,8 @@ export type ShownFile = {
   notices: ReactNode
   /** "Unsaved changes", "Saving…", "Saved". */
   state: string; saveButton: ReactNode; reply: ReactNode
+  /** For a LaTeX source: Compile and the way to its PDF; the document it is a part of. */
+  build: ReactNode; main: ReactNode
   /** Comment on a line, where its passages can be quoted. */
   comment?: (line: number) => void
   /** The passages quoted from the file, for the margin of the editor: in the file's own tab only. */
@@ -1149,9 +1151,9 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     })}
     onEdit={(quote, changed) => setQuotes((now) => changed ? now.map((item) => item === quote ? changed : item) : now.filter((item) => item !== quote))}
     onEditEnd={() => setQuoteEditing(null)}
-    onSend={(quote, text) => void quotedFile().then((file) => {
+    onSend={(quote, text, turn) => void quotedFile().then((file) => {
       if (!file) return
-      window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: quoteChat!, quote: inFile(quote, file), text } }))
+      window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: quoteChat!, quote: inFile(quote, file), text, turn } }))
       if (writeup) openCopy(file)
     })} />
   const quoteMargin = quotable ? <QuoteMargin editor={textEditor} lines={draftLines} quotes={fileQuotes} editing={editingHere} onOpen={setQuoteEditing} /> : undefined
@@ -1410,7 +1412,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     onChoose={(main) => { void compile(undefined, false, main); setChoosingMain(null) }} />
   if (changes) return <>
     {!!linked && <Fragment key="reply">{quoting}</Fragment>}
-    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: { ...saves(), ...compiles() }, notices: <>{notices}{changed}</>, state, saveButton, reply: !linked && quoting, comment: commentLine, quotes: ownTab && quoteMargin })}
+    {changes.draw({ box: view, file, text: draft, onText: setDraft, dirty, editor: textEditor, lines, saves: { ...saves(), ...compiles() }, notices: <>{notices}{changed}</>, state, saveButton, build: <>{compileButton}{ownTab && splitButton}{switchButton}</>, main: mainButton, reply: !linked && quoting, comment: commentLine, quotes: ownTab && quoteMargin })}
     {replaceDialog}
     {mainDialog}
   </>

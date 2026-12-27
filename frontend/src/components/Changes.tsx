@@ -11,6 +11,7 @@ import { closeFile, openFile, openResult, openViewer } from '../router'
 import { canRevert } from '../revisions'
 import { useApp, useTick } from '../store'
 import { hasDraft } from '../fileDrafts'
+import { PANEL_MIN } from './PanelResize'
 import { loadDiffEditor } from '../editor/FileEditor'
 import type { Block, Compared, DiffHandle, Fold as FoldedLines } from '../editor/DiffEditor'
 import { FileViewer, ViewerHead, ViewerPanel, type ShownFile } from '../views/FileView'
@@ -75,21 +76,33 @@ function liveLine(line: number | null, revision: Revision | null) {
   return line && revision?.compared === 'now' ? line : null
 }
 
-/** Side by side from SPLIT_FROM pixels on, as VS Code's diff editor does; one column below. `drawn`: another one, when the
- * element is another. */
+/** Side by side from SPLIT_FROM pixels on, as VS Code's diff editor does; one column below. A layout chosen by the reader
+ * decides instead, but two versions are never narrower than a panel each: without that `room`, one column. `drawn`:
+ * another one, when the element is another. */
 export function useSplit(scroller: RefObject<HTMLDivElement | null>, drawn: unknown, chosen?: Layout) {
-  const [wide, setWide] = useState(false)
+  const [wide, setWide] = useState(false), [room, setRoom] = useState(false)
   useLayoutEffect(() => {
     const box = scroller.current
     if (!box) return
-    const measure = () => { if (box.clientWidth) setWide(box.clientWidth >= SPLIT_FROM) }  // a tab behind has no width
+    const measure = () => {
+      if (!box.clientWidth) return  // a tab behind has no width
+      setWide(box.clientWidth >= SPLIT_FROM); setRoom(box.clientWidth >= 2 * PANEL_MIN)
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(box)
     return () => observer.disconnect()
   }, [scroller, drawn])
-  return chosen ? chosen === 'split' : wide
+  return { split: chosen ? chosen === 'split' && room : wide, room }
 }
+
+/** The two layouts, in the header of the changes. Side by side waits for the room it needs. */
+export const LayoutChoice = ({ split, room, choose }: { split: boolean; room: boolean; choose: (value: Layout) => void }) =>
+  <span className="segmented changes-layout" role="group" aria-label="Layout of the changes">
+    <button type="button" aria-pressed={!split} onClick={() => choose('inline')}>Inline</button>
+    <button type="button" aria-pressed={split} aria-disabled={!room || undefined} title={room ? undefined : 'Widen the notebook to see the two versions side by side'}
+      onClick={() => { if (room) choose('split') }}>Side by side</button>
+  </span>
 
 /**
  * The changes a Revise worker made to a file, in the viewer beside the conversation: the account of the changes, then
@@ -133,7 +146,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   // Typed in here: the file stays open for editing even once its text is the version before again, or it is gone.
   const typedHere = useRef(false)
   const live = !!data?.diff && !!data.rows && !data.truncated && status?.workspace_path !== undefined && !!Editor.current && (data.compared === 'now' || typedHere.current)
-  const split = useSplit(scroller, live)
+  const { split } = useSplit(scroller, live)
   const diff = useRef<DiffHandle>(null)
   // A passage that goes over folded lines is not quoted: they were not seen.
   const seen = useCallback((from: number, to: number) => !diff.current?.folded(from, to), [])
@@ -289,7 +302,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     </div>
     <ReplySelection root={scroller} enabled={quotable} comment={opener} source={quoteSource} sendable editing={null}
       onQuote={(quote) => setQuotes((now) => [...now, quote])} onEdit={() => {}} onEditEnd={() => {}}
-      onSend={(quote, text) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: chat.id, quote, text } }))} />
+      onSend={(quote, text, turn) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: chat.id, quote, text, turn } }))} />
     {dialog}
   </ViewerPanel>
 }
@@ -372,7 +385,7 @@ function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, 
 }) {
   const { box, file, text, dirty } = shown
   const [layout, setLayout] = useState(chosenLayout)
-  const split = useSplit(box, null, layout)
+  const { split, room } = useSplit(box, null, layout)
   const choose = (value: Layout) => { setLayout(value); try { localStorage.setItem(LAYOUT, value) } catch { /* for this file only */ } }
   // The changes of the file as last read, once it is the one the server compared.
   const read = !!file && file.sha256 === data.digest
@@ -405,10 +418,7 @@ function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, 
     {' · '}{plural(added + removed, 'line')} changed · {ago(data.created)}<span className="sr-only" role="status">{shown.state}</span></>
   return <>
     <ViewerHead name={'Changes to ' + name} title={path} meta={meta} onClose={closeFile} tools={<>
-      <span className="segmented changes-layout" role="group" aria-label="Layout of the changes">
-        <button type="button" aria-pressed={!split} onClick={() => choose('inline')}>Inline</button>
-        <button type="button" aria-pressed={split} onClick={() => choose('split')}>Side by side</button>
-      </span>
+      <LayoutChoice {...{ split, room, choose }} />
       {shown.saveButton}
       <button type="button" className="btn btn-quiet btn-small" title="Open the file in its own tab" onClick={() => onView(null)}>View file</button>
       {onRevertAll && <button type="button" className="btn btn-small" disabled={busy} onClick={() => dirty ? setHeld(true) : onRevertAll()}

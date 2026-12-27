@@ -51,6 +51,8 @@ type FixedTab = 'contents' | 'record' | 'plan' | 'review'
 const LABELS: Record<FixedTab, string> = { contents: 'Contents', record: 'Findings', plan: 'Investigation', review: 'To review' }
 /** Below this width, two open pages or more have a line of their own under the fixed tabs. */
 const ONE_LINE = 760
+/** Below it, two fixed tabs and the buttons fill the first line (as on a phone, WorkPanel.css): the other tabs go under. */
+const TWO_TABS = 480
 
 /** Where the reader left each open tab of a notebook, and the state of the work it showed: when the notebook is closed
  * and opened again, its tabs come back there. A tab that is closed forgets its place. */
@@ -831,7 +833,8 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
       {wide && !expanded && <PanelGrip label="Notebook width" width={folds || beside || width !== chosenWidth ? width : notebookWidth} onWidth={(value) => { if (resized(value)) { if (folds) chooseNarrow(); takeWidth(); if (onlyFiles) setAloneAt(clampPanel(value)); else setNotebookWidth(clampPanel(value - beside)) } }}
         onCommit={(value) => { if (resized(value)) rememberWorkPanel(onlyFiles ? { alone: clampPanel(value) } : { width: clampPanel(value - beside) }) }} onDragging={setDragging} />}
       {/* One bar: the notebook's tabs on its title row, then its two buttons. The name stays for assistive technology. */}
-      <header className={'work-panel-head work-panel-bar' + (shownPages.length > 1 && !(wide && expanded) && width < ONE_LINE ? ' work-panel-bar-two' : '')}>
+      <header className={'work-panel-head work-panel-bar' + ((shownPages.length > 1 || shownPages.length && tabs.length > 2) && !(wide && expanded) && width < ONE_LINE ? ' work-panel-bar-two' : '')
+        + (wide && !expanded && width < TWO_TABS && tabs.length + shownPages.length > 2 ? ' work-panel-bar-narrow' : '')}>
         {/* Over the conversation, the way back to it comes first, in words: the tabs' own crosses only close pages. */}
         {!wide && <button type="button" className="btn btn-quiet work-panel-back" onClick={closeNotebook}><span aria-hidden="true">‹</span> Conversation</button>}
         <h2 id="work-panel-title" className="sr-only">Notebook</h2>

@@ -55,3 +55,6 @@
   .review-name { flex: 1 1 0; }
   .review-counts { flex: none; }
 }
+/* A file in its own tab, with Compile, Save, Undo and Keep: in a narrow notebook they go under its name. */
+.review-file-tab .file-panel-head { flex-wrap: wrap; }
+.review-file-tab .file-panel-head .notebook-heading { flex: 1 1 160px; }
