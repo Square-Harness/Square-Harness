@@ -1592,7 +1592,7 @@
   // The edits of a reply (`whole`) are read and undone all together, so their parts have no ticks.
   function editView(s, id, { element, body, said, error, actions }, waiting, whole) {
     const { epoch } = s.data
-    let latest = 0
+    let latest = 0, picked = () => ({})
     const current = () => active(s) && body.isConnected && s.data.epoch === epoch
     const ask = request => invoke('command_changes', {epoch, request:{[whole ? 'turn' : 'id']:id, ...request}})
     // What is on the page stays when a reading is refused, unless the caller has something to show instead.
@@ -1634,21 +1634,23 @@
       }
     }
     // The user's text first, then the edit, computed again on it. It is applied when it still says the same as what they
-    // clicked on, else shown again; so it is when they had taken a part of it (`some`). The save alone lets an edit that needed no approval go on: nothing is left to do then.
-    async function saveThenApply(view, some) {
-      const same = other => JSON.stringify(changedFiles(other, false).map(file => [file.path, file.parts.map(part => part.rows.filter(row => row.kind !== 'same').map(row => [row.kind, row.text]))]))
-      const mine = ++latest
+    // clicked on, with the same parts taken, else shown again. The save alone lets an edit that needed no approval go on,
+    // when nothing was chosen in it: nothing is left to do then.
+    async function saveThenApply(view, files, chosen) {
+      const said = (files, taken) => JSON.stringify(files.map(file => [file.path, file.parts.map(part => [taken(part), part.rows.filter(row => row.kind !== 'same').map(row => [row.kind, row.text])])]))
+      const wanted = said(files, part => chosen.has(part)), choice = picked(), mine = ++latest
       error.textContent = ''
       s.busy = true
       let next, why = ''
       try {
         why = await saveTyped(view.unsaved)
-        if (!why) next = await ask({verb:'preview'})
+        if (!why) next = await ask({verb:'preview', ...choice})
       } catch (reason) { why = told(reason) } finally { s.busy = false }
       if (mine !== latest || !current()) return
       if (next?.status !== 'proposed') { error.textContent = why; s.changeStamp = null; return refresh(s) }
-      if (some || next.unsaved.length || next.warning || same(next) !== same(view)) { draw(next); return }
-      commit({verb:'apply', digest:next.digest})
+      const now = changedFiles(next, false), taken = now.flatMap(file => file.parts).filter(part => part.selected)
+      if (next.unsaved.length || next.warning && next.warning !== view.warning || said(now, part => part.selected) !== wanted) { draw(next); return }
+      commit({verb:'apply', digest:next.digest, selected:taken.flatMap(part => part.ids)})
     }
     const skip = () => button(s, waiting ? 'Skip' : 'Discard', '', () => commit({verb:'discard'}))
     // WebViews can silently decline a download: a copy to select stays in the view.
@@ -1673,7 +1675,7 @@
       element.dataset.view = view
       read(request, use, refused)
     }
-    const open = (why = '') => show('edit', {verb:'preview'}, view => {
+    const open = (why = '') => show('edit', {verb:'preview', ...picked()}, view => {
       draw(view)
       error.textContent = why
     })
@@ -1702,6 +1704,7 @@
         for (const file of view.files) hunks[file.path] = (file.hunks || []).map(hunk => hunk.id).filter(id => ids.has(id))
         return {paths:Object.keys(hunks), hunks}
       }
+      picked = () => proposed && chosen.size < parts.length ? selection() : {}
       function choose(list, on) {
         for (const part of list) on ? chosen.add(part) : chosen.delete(part)
         // Taking a part takes what it needs. Leaving one leaves the parts that need it.
@@ -1835,7 +1838,7 @@
       else if (proposed) actions.append(skip())
       else if (view.can_review) said.append(button(s, view.retry_review ? 'Ask again for a second reading…' : 'Ask for a second reading…', 'quiet', review))
       if (undoing || proposed && view.writable) {
-        confirm = button(s, '', 'approve', () => view.unsaved?.length ? saveThenApply(view, chosen.size < parts.length) : commit({verb:undoing ? 'undo' : 'apply', digest, ...selection()}))
+        confirm = button(s, '', 'approve', () => view.unsaved?.length ? saveThenApply(view, files, chosen) : commit({verb:undoing ? 'undo' : 'apply', digest, ...selection()}))
         follow.push(settle)
         actions.append(confirm)
         settle()
@@ -1882,6 +1885,7 @@
     }
     function close() {
       latest++
+      picked = () => ({})
       delete element.dataset.view
       for (const part of [body, said, actions, error]) part.replaceChildren()
     }
@@ -1890,8 +1894,15 @@
 
   // An edit that waits: a request like a command's, with its text in it.
   function editRequest(s, item) {
-    const asked = request('Edit', item.description, item.model)
-    return { ...asked, ...editView(s, item.id, asked, true) }
+    const asked = request('Edit', item.description, item.model), view = editView(s, item.id, asked, true)
+    let seen
+    // Read again when its files have unsaved text or have it no more, or when it could not be applied: what its button says
+    // and what it would write are then others. What the user chose in it stays.
+    return { ...asked, ...view, update(item) {
+      const now = JSON.stringify([item.typed, item.warning])
+      if (seen !== undefined && seen !== now && asked.element.dataset.view === 'edit') view.open(asked.error.textContent)
+      seen = now
+    } }
   }
   // An edit that was made, or drafted: one line where it happened, which opens on its text. `whole`: all those of a reply.
   function editRow(s, id, whole) {
@@ -2155,7 +2166,7 @@
         placed.add(item.id)
         shown.get(target).push({ element:entry.element, at:item.created_at_ms ?? Infinity, apart:true })
       } else if (item.waiting && entry.element.parentNode !== s.pending) s.pending.prepend(entry.element)
-      if (!item.waiting) entry.update(item)
+      entry.update(item)
     }
 
     const whole = replies(s)

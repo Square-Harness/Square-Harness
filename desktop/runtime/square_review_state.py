@@ -372,6 +372,8 @@ class _State:
                     continue
             file.problem, file.listed, file.command = reason, True, True
             self._by(file, meta['turn_id'])
+        if not (record['entries'] or meta['listed'] or meta['git'] or meta['note'] or meta['job_id'] in self.commands):
+            return  # only files that Git ignores: kept for square_latex.py
         said = self.commands.setdefault(meta['job_id'], dict(
             id=meta['job_id'], turn=meta['turn_id'], label=meta['label'], files=[], git=0, ignored=[], note=''))
         said['created'] = record['created']

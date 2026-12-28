@@ -535,13 +535,18 @@
   }})
   /** Save the unsaved texts of the files an edit waits for, on a real click in the card (command_card.js), as a click on
    * their own Save would. Gives why one was not saved. */
-  const saveTyped = async names => {
-    const files = { __proto__:null, length:0 }
-    for (let i = 0; i < names.length; i++) {
-      const file = textOf(names[i], window.squareFolderBase?.(names[i]))
+  const saveTyped = async named => {
+    const files = { __proto__:null, length:0 }, names = [], unsaved = window.squareUnsavedPaths?.() ?? []
+    for (let i = 0; i < named.length; i++) {
+      let still = false
+      for (let j = 0; j < unsaved.length; j++) if (unsaved[j] === named[i]) still = true
+      if (!still) continue  // saved, or taken back, since the card was drawn
+      const file = textOf(named[i], window.squareFolderBase?.(named[i]))
       if (!file?.sha256) return 'Save your text in the editor first.'
+      names[names.length] = named[i]
       files[files.length++] = file
     }
+    if (!names.length) return ''
     taken = { __proto__:null, saves:files }
     const saving = window.squareSaveUnsaved(names, true)  // it takes them at once, or never
     taken = undefined

@@ -126,11 +126,14 @@ class Draft:
     origin: square_review.Origin
     asked: list = field(default_factory=list)  # the operations, to compute them again on the text the user saves
     warning: str = ''
+    reason: str = ''  # why this edit needs the user, which no new computation of it changes
     failure: str = ''
     reader: object = None
     preflight: bool = False
     held: bool = False  # applies on its own once the unsaved text in its files is saved
-    rebased: bool = False  # the user saved other lines of its files meanwhile
+    typed: list = field(default_factory=list)  # those of its files with unsaved text, as the card last heard
+    rebased: bool = False  # its files had other changes meanwhile
+    parts: dict = field(default_factory=dict)  # the parts of its earlier computations, and their rank
     discarded: bool = False
     resolved: threading.Event = field(default_factory=threading.Event)
     result: dict | None = None
@@ -143,8 +146,13 @@ class Draft:
         return dict(**candidate.view, turn_id=self.turn, status='declined' if self.discarded else 'proposed',
                     digest=candidate.digest, waiting=self.reader is not None, preflight=self.preflight,
                     warning=self.warning, paths=list(candidate.files), writable=self.writable, can_undo=False,
+                    typed=self.typed,
                     moves=[[op.path, op.to] for op in self.proposal.operations if op.to],
                     additions=sum(r['additions'] for r in rows), deletions=sum(r['deletions'] for r in rows))
+
+
+def _parts(proposal):
+    return [part for op in proposal.operations for part in op.options()]
 
 
 def _overlap(scope, paths):
@@ -220,7 +228,7 @@ def _automatic(scope, draft, review_reason):
         return False
     for op in draft.proposal.operations:
         if care := _care(op):
-            draft.warning = f'This is not a routine edit: {care}.'
+            draft.warning = draft.reason = f'This is not a routine edit: {care}.'
             return False
     return True
 
@@ -380,7 +388,7 @@ class Changes:
                            task_id=command.turn_id)
         draft = Draft(chat, command.turn_id, scope['epoch'], reader.scope, proposal, _existing(reader, images),
                       not command.read_only, before, square_review.Origin.capture(command, scope),
-                      warning=review_reason or '', asked=args['operations'])
+                      warning=review_reason or '', reason=review_reason or '', asked=args['operations'])
         view = draft.preview()
         reader.authorize()
         with self.lock:
@@ -397,6 +405,7 @@ class Changes:
                         return draft.result
                     # The trusted window must first report any open or parked editor drafts.
                     draft.preflight = draft.reader is not None
+            draft.typed = [path for path in draft.before if _edited(scope, [path], self.drafts, self.folders)]
             self.pending[operation_id] = draft
             try:
                 self._request(chat, 'change_event')
@@ -464,17 +473,29 @@ class Changes:
         except ValueError:
             draft.warning = 'Your text changed where this edit applies. Skip it, then ask for it again.'
             return False
-        draft.proposal, draft.before, draft.rebased, draft.warning, draft.failure = proposal, before, True, '', ''
+        old, new = _parts(draft.proposal), _parts(proposal)
+        # The same parts in the same order, at other lines: what the user chose among them still holds.
+        draft.parts = {**draft.parts, **{part: i for i, part in enumerate(old)}} if len(old) == len(new) else {}
+        draft.proposal, draft.before, draft.rebased, draft.warning, draft.failure = proposal, before, True, draft.reason, ''
         return True
 
     def _resume(self, chat, scope):
         """An edit that only waited for the unsaved text of its files goes on once it is saved."""
+        moved = False
         for draft in self.pending.values():
-            if draft.chat != chat or not draft.held or draft.reader is None or _edited(scope, draft.before, self.drafts, self.folders):
+            if draft.chat != chat or draft.reader is None:
                 continue
-            draft.held = False
-            if self._rebase(chat, scope, draft) is not False:
-                draft.preflight, draft.warning = True, ''
+            typed = [path for path in draft.before if _edited(scope, [path], self.drafts, self.folders)]
+            moved, draft.typed = moved or typed != draft.typed, typed  # its card says so, and is drawn again
+            if typed or not draft.held:
+                continue
+            draft.held, moved = False, True
+            try:
+                if self._rebase(chat, scope, draft) is not False:
+                    draft.preflight, draft.warning = True, draft.reason
+            except (OSError, ValueError) as exc:  # this one waits for the user, the others go on
+                draft.warning = str(exc)
+        if moved:
             self._request(chat, 'change_event')
 
     def _write(self, scope, key, draft, candidate, live):
@@ -504,7 +525,7 @@ class Changes:
         self.origins[key] = draft.origin
         draft.result = dict(id=key, status=record['status'], message=_message(record), files=record['files'])
         if draft.rebased:
-            draft.result['message'] += ' The user had saved other lines of these files meanwhile: read them again before editing them.'
+            draft.result['message'] += ' These files had other changes meanwhile: read them again before editing them.'
         if candidate.digest != draft.proposal.select().digest:
             draft.result.update(partial_selection=True,
                                 message='Only the selected changes were approved. Reinspect before continuing. '
@@ -957,7 +978,13 @@ class Changes:
                 return {'message': draft.warning}
             return _outcome(self._apply(scope, key, draft, draft.proposal.select(), draft.reader))
         if verb == 'preview':
-            selected = None if self._rebase(chat, scope, draft) else request.get('selected')
+            selected = request.get('selected')
+            if selected is not None:  # the user is choosing: nothing of it goes on by itself any more
+                draft.held = draft.preflight = False
+            self._rebase(chat, scope, draft)
+            if selected is not None:
+                now = _parts(draft.proposal)
+                selected = [part if part in now else now[draft.parts[part]] for part in selected if part in now or part in draft.parts]
             unsaved = [name for name in (scope.get('request') or {}).get('drafts') or ()
                        if _edited(scope, draft.before, [name], self.folders)]
             return dict(id=key, unsaved=unsaved, **draft.preview(selected))

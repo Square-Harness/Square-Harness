@@ -608,8 +608,8 @@ class Photo:
         journal, (parts, told, stamps) = self.journal, found
         entries, listed = parts.pop(None, ({}, {}))
         changed = bool(parts or entries or listed or more.get('git') or always)
-        if not changed and not more.get('ignored'):
-            return False  # the names of ignored files are kept for square_latex.py, and shown nowhere
+        if not changed and not any(path.lower().endswith('.pdf') for path in more.get('ignored', ())):
+            return False  # a PDF that Git ignores is kept for square_latex.py: To review leaves such a record out
         for at in sorted(parts):
             self._write(at, *parts[at], last=False)
         created = journal.clock()
@@ -634,7 +634,7 @@ class Photo:
         journal = self.journal
         for i, part in enumerate(parts):
             final = i == len(parts) - 1
-            meta = dict(by='command', job_id=self.job, turn_id=self.turn, label=self.label, description='', moves=[],
+            meta = dict(by='command', since=self.since, job_id=self.job, turn_id=self.turn, label=self.label, description='', moves=[],
                         kinds={path: 'command' for path in part}, additions=0, deletions=0,
                         listed=[dict(path=p, kind=k, reason=r) for p, (k, r) in sorted(listed.items())] if final else [],
                         git=git if final else 0, ignored=list(ignored) if final else [], note=note if final else '')

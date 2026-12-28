@@ -20,6 +20,7 @@ import { languageOf, MAX_COLOURED, tokensIn, tokensOf, type Token } from '../hig
 import { useInFront } from '../keptTabs'
 import { actionOf } from '../shortcuts'
 import type { EditorHandle } from './handle'
+import { merge } from './merge'
 import { centre } from './place'
 import { editorKeys } from './keys'
 import { fileSearch } from './search'
@@ -551,7 +552,9 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     sent.current = [value]
     if (!view.current) return
     // Read again from the disk, or merged with it: no step to undo, or Cmd+Z would drop what the disk brought.
-    const reread = value === disk ? was.value === was.disk : disk !== was.disk
+    // The disk's text in place of one that had more is what the reader chose, and can be undone.
+    const reread = disk !== was.disk && (value !== disk || was.value === was.disk || merge(was.disk ?? '', was.value, value)?.text === value)
+      || value === disk && was.value === was.disk
     replaceText(view.current, value.replace(/\r\n?/g, '\n'), reread, before)
     marked.current = before
   }, [value, disk])

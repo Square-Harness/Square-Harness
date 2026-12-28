@@ -39,8 +39,8 @@ def _place(journal, changing):
 
 
 def _by_command(journal, path):
-    """Whether a command of the Assistant's, in this conversation, was the last to write this file. A file it moved here
-    could be the user's only copy: a move changes the second date of a file and not the first."""
+    """Whether a command of the Assistant's, in this conversation, was the last to write this file: while it ran. A file
+    it moved here, alone or with its folder, could be the user's only copy: a move keeps the date of the text."""
     info = file_info(journal.root, path)
     if not info or info.st_mtime_ns != info.st_ctime_ns:
         return False
@@ -48,7 +48,7 @@ def _by_command(journal, path):
         with suppress(*MALFORMED):
             record = json.loads(note.read_bytes())
             told = record['metadata']
-            if told.get('by') != 'command' or record['created'] < info.st_ctime_ns:
+            if told.get('by') != 'command' or not told.get('since', record['created']) <= info.st_mtime_ns <= record['created']:
                 continue
             if path in told['ignored'] or any(row['path'] == path and row['kind'] != 'deleted' and row['reason'] not in (CLOSED, OLDER, SWITCHED)
                                               for row in told['listed']):
