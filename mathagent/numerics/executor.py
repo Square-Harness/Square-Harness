@@ -57,8 +57,16 @@ DOCKER_ENV = ('PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAM
               'SYSTEMDRIVE', 'TEMP', 'TMP', 'XDG_RUNTIME_DIR', 'LANG', 'LC_ALL')
 
 
+BUILD = 'python -m mathagent.numerics build'
+
+
 class SandboxUnavailable(RuntimeError):
-    """The selected sandbox backend cannot run an experiment."""
+    """The selected sandbox backend cannot run an experiment. `command`: what to run in a terminal to repair it, when
+    one command is enough."""
+
+    def __init__(self, message, *, command=None):
+        super().__init__(message)
+        self.command = command
 
 
 class SandboxAdmissionUnavailable(SandboxUnavailable):
@@ -398,7 +406,7 @@ class DockerExecutor(SandboxExecutor):
         if not path:
             raise SandboxUnavailable(
                 'Docker is not installed (no docker command on PATH). Install Docker Engine on Linux or '
-                'Docker Desktop on macOS/Windows, then build the image: python -m mathagent.numerics build')
+                f'Docker Desktop on macOS/Windows, then build the image: {BUILD}')
         return path
 
     def _docker(self, *args, timeout=30):
@@ -427,7 +435,7 @@ class DockerExecutor(SandboxExecutor):
                                '{{json .Config.Labels}}|{{.Id}}|{{.Architecture}}|{{.Os}}', self.image, timeout=20)
         if inspect.returncode != 0:
             raise SandboxUnavailable(f'The sandbox image {self.image} is not built. Build it once with: '
-                                     'python -m mathagent.numerics build (it is never pulled automatically).')
+                                     f'{BUILD} (it is never pulled automatically).', command=BUILD)
         labels, image_id, arch, osname = inspect.stdout.decode(errors='replace').strip().split('|', 3)
         try:
             labels = json.loads(labels) or {}
@@ -435,11 +443,10 @@ class DockerExecutor(SandboxExecutor):
             labels = {}
         if labels.get(IMAGE_LABEL) != 'python-numerics' or labels.get(IMAGE_LABEL + '.version') != IMAGE_VERSION:
             raise SandboxUnavailable(f'{self.image} is not a version-{IMAGE_VERSION} sandbox image. '
-                                     'Rebuild it with: python -m mathagent.numerics build')
+                                     f'Rebuild it with: {BUILD}', command=BUILD)
         if labels.get(CONTENT_LABEL) != content_digest():
             raise SandboxUnavailable(f'{self.image} was built from another version of the sandbox files '
-                                     '(Dockerfile, runner or package lock). Rebuild it with: '
-                                     'python -m mathagent.numerics build')
+                                     f'(Dockerfile, runner or package lock). Rebuild it with: {BUILD}', command=BUILD)
         self.reap_stale()
         return {'image': self.image, 'id': image_id, 'architecture': arch, 'os': osname, 'version': IMAGE_VERSION,
                 'content': labels.get(CONTENT_LABEL), 'concurrency': self.concurrency,

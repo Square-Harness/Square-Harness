@@ -19,7 +19,7 @@ import { filePanelWidth, rememberFilePanelWidth } from '../panels'
 import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
 import { fileLines } from '../selections'
 import { useDraftQuotes } from '../quoteDrafts'
-import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, type ResultPlace } from '../resultPlaces'
+import { ESTIMATED_LINE, ESTIMATED_PLACE, placeOf, showResultPlace, viewerNotes, type ResultPlace, type ViewerNote } from '../resultPlaces'
 import { assistantChat, citationChat, citationTarget, closeFile, closeGoneTabs, filesDeleted, href, leaveFile, openResult, openViewer, parse, REVEAL_LINES, setUnsavedFile, useRouteValue, type LineRange, type ViewerTarget } from '../router'
 import { useInFront } from '../keptTabs'
 import { folderOf } from '../links'
@@ -29,16 +29,19 @@ import { filePagesUrl } from '../api'
 // Unsaved edits of a file the viewer left without a decision (the browser's Back button): reopening the file
 // brings them back while the file on disk is unchanged.
 const drafts = new Map<string, { base: ViewedFile; text: string }>()
+// Only the desktop bridge needs the paths of open and parked drafts. Never
+// include editor contents or virtual document tabs in a folder write check.
+if (globalThis.customElements?.get('square-commands')) {
+  Object.defineProperty(window, 'squareUnsavedPaths', {
+    value: () => [...drafts.keys()].filter(path => !path.startsWith('writeup:')),
+  })
+}
 // Switching to a PDF parks the source draft. It still needs protection if the tab closes on the PDF.
 window.addEventListener('beforeunload', (event) => { if (drafts.size) event.preventDefault() })
 /** A file was deleted: the unsaved edits kept for it go with it. */
 export function dropDraft(path: string) { drafts.delete(path) }
 /** Whether the file has unsaved edits, in a viewer or kept for its reopening. */
 export const hasDraft = (path: string) => drafts.has(path)
-// What the switch between a LaTeX source and its PDF has to say about the file it opens (unsaved changes left out of
-// the PDF, a compile that failed, a place that is only estimated), shown once there.
-type SwitchNote = { text: string }
-const switchNotes = new Map<string, SwitchNote>()
 const MOD_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl'
 // Where the reader was in some notes when Ask opened their conversation in a new viewer (beside it, or the notes in
 // their project's folder): the block asked about and its distance from the top of the view, for the next viewer of
@@ -133,6 +136,8 @@ export function ViewerHead({ name, title, meta, tools, download, downloadName, d
   </header>
 }
 
+const isGone = (reason: unknown) => reason instanceof ApiError && reason.status === 404
+
 /**
  * A file of the workspace: a PDF in the browser's viewer, fitted to the width; Markdown rendered; other text as
  * text, coloured for TeX and code; an image as it is. Markdown and text files are edited in place: click in the
@@ -146,6 +151,8 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const [original, setFile] = useState<ViewedFile | null>(null)
   const [snapshot, setSnapshot] = useState<CitedDocument | null>(null)
   const [error, setError] = useState('')
+  // Deleted, moved or renamed since it was opened: it stays as it is shown, and is said to be.
+  const [gone, setGone] = useState(false)
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -176,13 +183,23 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const view = useRef<HTMLDivElement>(null)
   const pdfHandle = useRef<PdfHandle | null>(null)
   const [switching, setSwitching] = useState('')
-  const [note, setNote] = useState<SwitchNote | undefined>(() => switchNotes.get(target.path))
+  const [note, setNote] = useState<ViewerNote | undefined>(() => viewerNotes.get(target.path))
   useEffect(() => {
-    if (inFront && switchNotes.has(target.path)) {
-      setNote(switchNotes.get(target.path))
-      switchNotes.delete(target.path)
+    if (!inFront) return
+    const showNote = (reveal?: Event) => {
+      if (viewerNotes.has(target.path)) {
+        setNote(viewerNotes.get(target.path))
+        viewerNotes.delete(target.path)
+        // A report may point at the same lines in a file edited outside
+        // the app. A local jump to a compiler error has no new note.
+        if (reveal && target.lines && !docId) setRecheck((n) => n + 1)
+      }
     }
-  }, [target.path, inFront])
+    showNote()
+    // The lines can stay in place while their content changes.
+    window.addEventListener(REVEAL_LINES, showNote)
+    return () => window.removeEventListener(REVEAL_LINES, showNote)
+  }, [target.path, target.lines?.start, target.lines?.end, inFront, docId])
   useEffect(() => { if (shown) setNote(shown.note ? { text: shown.note } : undefined) }, [shown])
   // A write-up kept with its job: whether its copy in the folder holds an earlier version, and the copy under way.
   const [outdated, setOutdated] = useState(false)
@@ -294,8 +311,10 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       setSnapshot(doc); setLines(cited)
       if (!panel) document.title = doc.title + ' · Square Harness'
     }
-    setError(''); setLines(undefined)
-    load().catch((reason: Error) => { if (active) setError(reason.message) })
+    setError(''); setGone(false); setLines(undefined)
+    load().catch((reason: Error) => {
+      if (active) setError(kind === 'file' && isGone(reason) ? `There is no ${displayPath(requestedPath)} in your folder.` : reason.message)
+    })
     return () => { active = false }
   }, [kind, requestedPath, docId, chat, cited?.start, cited?.end, target.lines?.start, target.lines?.end, target.pdfSha, panel, recheck, writeup?.job, writeup?.part, writeup?.updated])
 
@@ -307,7 +326,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const refreshFile = useEffectEvent((value: ViewedFile) => {
     if (!original || original.path !== value.path || saving) return
     if (value.sha256 !== original.sha256 && dirty && draft !== value.text) { setError('The file changed since it was opened.'); return }
-    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.existing_pdf, item.editable].join('\n')
+    const facts = (item: ViewedFile) => [item.kind, item.sha256, item.updated_at, item.size, item.pair, item.pair_outdated, item.existing_pdf, item.editable].join('\n')
     if (facts(value) === facts(original)) return
     setFile(value)
     if (!dirty) { setDraft(value.text ?? ''); setCell(null) }  // a block open with nothing typed closes on new text
@@ -317,7 +336,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
     if (!open) return
     if (writeup) { setRecheck((n) => n + 1); return }  // its copy may have come into the folder
     let active = true
-    api.viewFile(open).then((value) => { if (active) refreshFile(value) }, () => { /* a file that is gone stays as it is shown */ })
+    api.viewFile(open).then((value) => { if (active) { setGone(false); refreshFile(value) } }, (reason) => { if (active && isGone(reason)) setGone(true) })
     return () => { active = false }
   }, [filesChanged])
 
@@ -424,13 +443,13 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         const copy = await toFolder()
         if (!copy) return
         if (!copy.compiled) {
-          switchNotes.set(copy.tex, { text: 'The copy in the folder did not compile. Compile shows the errors.' })
+          viewerNotes.set(copy.tex, { text: 'The copy in the folder did not compile. Compile shows the errors.' })
           openCopy(copy.tex)
           return
         }
         const found = await api.syncForward(copy.tex, line, false).catch(() => null)
         if (!found?.ok || !found.pdf_sha) { openCopy(copy.tex); return }
-        if (found.note) switchNotes.set(found.pdf, { text: found.note })
+        if (found.note) viewerNotes.set(found.pdf, { text: found.note })
         leaveForCopy({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) })
       } finally {
         setCompiling(false)
@@ -450,6 +469,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         setCompiled(result.ok ? null : result)
         if (result.needs_rebuild && current()) setReplacing(true)
         else if (result.ok && current()) await toPdfLatest.current(currentLine(), result.tex, current)
+        else if (result.compiled && result.note) setNote({ text: result.note, pdf: result.pdf })
       } catch (reason) {
         if (request === latest.current) {
           if (reason instanceof ApiError && reason.status === 409) {
@@ -563,7 +583,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
         setRecheck((value) => value + 1)
         return
       }
-      if (found.note) switchNotes.set(found.pdf, { text: found.note })
+      if (found.note) viewerNotes.set(found.pdf, { text: found.note })
       openViewer({ kind: 'file', path: found.pdf, pdfSha: found.pdf_sha, place: placeOf(found) }, { keep: true })
     } catch (reason) {
       if (!autoOpen || autoOpen()) setError((reason as Error).message)
@@ -591,12 +611,15 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
       }
       return
     }
+    // A PDF no longer in the folder is no build of its source: the source opens at its start.
+    if (gone) { openViewer({ kind: 'file', path: file.pair }, { keep: true }); return }
     const location = window.location.href
     setSwitching('Opening…'); setError('')
     try {
       const found = await api.syncInverse(path, point?.page ?? 1, point?.x ?? 0, point?.y ?? 0, point?.fraction ?? 0)
       if (window.location.href !== location) return
-      if (found.approximate) switchNotes.set(found.tex, { text: 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
+      if (found.approximate) viewerNotes.set(found.tex, { text: found.generated ? `This source line is an estimate. LaTeX generated this part of the PDF (${found.generated}).`
+        : 'This source line is an estimate. The current PDF has no matching SyncTeX map.' })
       openViewer({ kind: 'file', path: found.tex, lines: { start: found.line, end: found.line } }, { keep: true })
     } catch (reason) {
       setError((reason as Error).message)
@@ -613,7 +636,7 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   const pdfName = compiled?.pdf.split('/').pop() || ''
   const compileNote = compiled && !compiled.needs_rebuild && !compiled.ok && (
     <div className="error-note file-view-compile" role="alert">
-        <p>The document did not compile.{compiled.note ? ' ' + compiled.note : ''}{' '}
+        <p>{[compiled.errors.length > 0 && 'The document did not compile.', compiled.note].filter(Boolean).join(' ')}{' '}
           <button type="button" className="link-btn" onClick={() => setCompiled(null)}>Dismiss</button></p>
         {compiled.errors.length > 0 && <ul>{compiled.errors.map((error, index) => <li key={index}>
           {error.file && error.line
@@ -827,9 +850,9 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
   // The source's draft parked by the switch to this PDF: said here, since nothing else on screen shows it.
   const parked = file?.kind === 'pdf' && file.pair && drafts.has(file.pair) ? file.pair.split('/').pop() : ''
   // A write-up kept with its job: said, with what brings it into the folder.
-  const kept = writeup && (file?.kind === 'pdf' ? 'Write-up · not in your folder'
-    : outdated ? 'Write-up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
-    : 'Write-up · not in your folder yet: Save, Compile or Reply copies it there')
+  const kept = writeup && (file?.kind === 'pdf' ? 'Write-Up · not in your folder'
+    : outdated ? 'Write-Up · newer than its copy in your folder; Save, Compile or Reply copies this version there'
+    : 'Write-Up · not in your folder yet: Save, Compile or Reply copies it there')
   const download = !file ? undefined : !writeup ? fileDownloadUrl(path, file.kind === 'pdf' ? file.sha256 : undefined)
     : file.kind === 'pdf' ? writeup.pdfDownload || writeup.pdfUrl : writeup.texUrl
   const meta = (snapshot ? 'Cited source' : '') + (folder ? folder + ' · ' : '')
@@ -906,7 +929,15 @@ export function FileViewer({ target, onClose, writeup, note: shown }: {
           <button type="button" className="btn btn-small" onClick={() => void compile(undefined, true)} disabled={compiling || saving || dirty}
             title={dirty ? 'Save your changes first' : 'Create a numbered source and PDF without replacing either file'}>Compile a copy</button>
         </p>}
-        {note && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
+        {gone && file ? <p className="warning-note file-view-switch-note" role="status">{file.name} is no longer in your folder. {dirty
+          ? 'Your changes are not saved: copy your text, or put the file back.' : 'This is how it was when it was last read here.'}</p>
+          : file?.kind === 'pdf' && file.pair && file.pair_outdated && <p className="warning-note file-view-switch-note" role="status">
+            {file.pair.split('/').pop()}, or a file it reads, was changed after this PDF was made: compile it to see the change.</p>}
+        {note?.text && <p className="warning-note file-view-switch-note" role="status">{note.text}{' '}
+          {note.pdf && <><button type="button" className="link-btn" onClick={() => {
+            viewerNotes.set(note.pdf!, { text: note.text })
+            openViewer({ kind: 'file', path: note.pdf! }, { keep: true })
+          }}>Open this PDF</button>{' '}</>}
           <button type="button" className="link-btn" onClick={() => setNote(undefined)}>Dismiss</button></p>}
         {conflict && <p className="warning-note" role="alert">This file changed on disk after you opened it, so your changes were not saved. <button type="button" className="link-btn" onClick={reload}>Reload it</button> (this discards them), or copy your text before reloading.</p>}
         {changedPdf ? <ErrorNote>The PDF changed. Open it again from the source.</ErrorNote> : !file && !snapshot && !error && <Loading />}

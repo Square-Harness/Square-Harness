@@ -117,7 +117,10 @@ export function ProjectFiles({ project }: { project: Project }) {
     setAdding(true); setError('')
     const failed: string[] = []
     for (const file of chosen) {
-      try { await uploadAsking(file, project.id) } catch (reason) { failed.push(`${file.name}: ${(reason as Error).message}`) }
+      try {
+        const { left_out } = await uploadAsking(file, project.id)
+        if (left_out) failed.push(`${file.name}: left out ${left_out}.`)
+      } catch (reason) { failed.push(`${file.name}: ${(reason as Error).message}`) }
     }
     setAdding(false); setReload((n) => n + 1)
     if (failed.length) setError(failed.join(' '))

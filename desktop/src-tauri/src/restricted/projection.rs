@@ -30,6 +30,8 @@ pub(super) struct Input {
     scope: Scope,
     project: bool,
     excluded: Vec<(u64, u64)>,
+    // What a comparison is about, when it names files or folders. Empty: everything visible.
+    only: Vec<PathBuf>,
 }
 
 fn visible(name: &OsStr, project: bool) -> bool {
@@ -136,6 +138,26 @@ fn child(parent: &File, name: &OsStr, excluded: &[(u64, u64)]) -> io::Result<Opt
     Ok(Some(file))
 }
 
+/// Presentation only. Never invoke Git, read config, or follow a gitdir
+/// pointer outside the selected folder to label a worktree.
+pub(crate) fn head_branch(root: &File) -> Option<String> {
+    let git = child(root, OsStr::new(".git"), &[]).ok()??;
+    if !git.metadata().ok()?.is_dir() {
+        return None;
+    }
+    let head = child(&git, OsStr::new("HEAD"), &[]).ok()??;
+    if !head.metadata().ok()?.is_file() {
+        return None;
+    }
+    // Ignore damaged or oversized metadata instead of displaying a prefix.
+    let mut line = String::new();
+    head.take(libc::PATH_MAX as u64)
+        .read_to_string(&mut line)
+        .ok()?;
+    let branch = line.strip_suffix('\n')?.strip_prefix("ref: refs/heads/")?;
+    (!branch.is_empty() && !branch.chars().any(char::is_whitespace)).then(|| branch.to_owned())
+}
+
 fn walk(parent: &File, path: &Path, excluded: &[(u64, u64)]) -> io::Result<File> {
     let mut dir = parent.try_clone()?;
     for component in path.components() {
@@ -149,6 +171,19 @@ fn walk(parent: &File, path: &Path, excluded: &[(u64, u64)]) -> io::Result<File>
         }
     }
     Ok(dir)
+}
+
+/// Check evidence uses the same descriptor walk as a projected project.
+/// Only an absent component counts as a missing file. Inaccessible paths,
+/// symlinks, special files and hard links cannot establish absence.
+pub(crate) fn check_input(root: &File, path: &Path) -> io::Result<Option<File>> {
+    relative(path, true).map_err(io::Error::other)?;
+    match walk(root, path, &[]) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(file) if file.metadata()?.is_file() => Ok(Some(file)),
+        Ok(_) => Err(io::Error::other("Expected a file.")),
+        Err(e) => Err(e),
+    }
 }
 
 pub(super) fn directory(root: &Path, rel: &Path, access: &ReadAccess<'_>) -> Result<File, String> {
@@ -171,6 +206,7 @@ pub(super) fn select(
     scope: Scope,
     project: bool,
     excluded: &[(u64, u64)],
+    only: &[PathBuf],
 ) -> Result<Input, String> {
     relative(&path, project)?;
     if path.as_os_str().is_empty() {
@@ -192,6 +228,7 @@ pub(super) fn select(
         scope,
         project,
         excluded: excluded.to_vec(),
+        only: only.to_vec(),
     })
 }
 
@@ -246,7 +283,7 @@ fn entries(dir: &File, mut visit: impl FnMut(&OsStr) -> io::Result<()>) -> io::R
 
 fn check(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Acquire) {
-        return Err(io::Error::other("Command cancelled."));
+        return Err(io::ErrorKind::Interrupted.into());
     }
     Ok(())
 }
@@ -373,6 +410,10 @@ impl Input {
         Ok(())
     }
 
+    fn asked(&self, path: &Path) -> bool {
+        self.only.is_empty() || self.only.iter().any(|named| path.starts_with(named))
+    }
+
     pub(super) fn compares_files(&self) -> bool {
         matches!(self.scope, Scope::Status | Scope::Diff)
     }
@@ -380,7 +421,8 @@ impl Input {
     pub(super) fn add_deleted(&self, names: &[u8], args: &mut Vec<String>) -> Result<(), String> {
         for bytes in names.split(|&b| b == 0).filter(|s| !s.is_empty()) {
             let path = Path::new(OsStr::from_bytes(bytes));
-            if relative(path, self.project).is_ok()
+            if self.asked(path)
+                && relative(path, self.project).is_ok()
                 && walk(&self.file, path, &self.excluded)
                     .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
             {
@@ -469,8 +511,9 @@ impl Input {
                         dirs.push(path.join(name));
                     }
                 } else {
-                    if compare && !metadata {
-                        args.push(format!(":(literal){}", path.join(name).display()));
+                    let file = path.join(name);
+                    if compare && !metadata && self.asked(&file) {
+                        args.push(format!(":(literal){}", file.display()));
                     }
                     copy(item, &dest.join(name), false, cancel)?;
                 }

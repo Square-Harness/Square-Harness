@@ -97,7 +97,19 @@ summary:hover { color: var(--ink); }
 #forget-access { color: var(--red); }
 form .row { align-items: start; }
 form label { font-size: 14px; flex: 1; min-width: 0; }
-input:not([type=radio]), select { display: block; width: 100%; margin: 5px 0 8px; font-size: 15px; font-weight: 400; }
+input:not([type=radio], [type=checkbox]), select { display: block; width: 100%; margin: 5px 0 8px; font-size: 15px; font-weight: 400; }
+#providers label:last-child { grid-column: 1 / -1; }
+#compatible .primary { width: 100%; margin-top: 14px; }
+#compatible .inline { display: flex; align-items: center; gap: 7px; }
+#compatible label { display: block; font-size: 14px; margin-top: 10px; }
+#compatible input[type=checkbox] { margin: 0; width: 16px; height: 16px; }
+#profile-info, #probe-result { margin: 16px 0; padding: 14px; background: var(--sheet); border: 1px solid var(--line); border-radius: 10px; }
+#profile-info .row { margin-top: 10px; gap: 8px; flex-wrap: wrap; }
+#profile-destination { color: var(--ink); margin: 4px 0; }
+#probe-checks { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+#probe-checks span { font-size: 13px; padding: 4px 7px; background: var(--wash); color: var(--ochre); border-radius: 5px; }
+#probe-checks .passed { color: var(--green); }
+#probe-note, #consent { margin-top: 10px; }
 #connect button.primary, #open-work { margin-top: 14px; width: 100%; }
 #toggle-key { margin-top: 8px; }
 #paste-form { margin-top: 14px; }

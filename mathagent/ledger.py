@@ -138,12 +138,14 @@ def _atomic_write(path: Path, data) -> None:
             pass
 
 
-def _publish_job(directory: Path, initial_state: bytes) -> None:
-    """Make the reserved job ID visible only after its first complete checkpoint."""
+def _publish_job(directory: Path, initial_state: bytes, artifacts=()) -> None:
+    """Make the reserved job ID visible only after its first complete checkpoint and the artifacts it names."""
     with tempfile.TemporaryDirectory(prefix=".creating-", dir=directory.parent) as temporary:
         staged = Path(temporary) / directory.name
         staged.mkdir(mode=0o700)
         (staged / "artifacts").mkdir(mode=0o700)
+        for name, text in dict(artifacts).items():
+            _atomic_write(staged / "artifacts" / name, _bytes(text))
         _atomic_write(staged / "state.json", initial_state)
         # Concurrent valid publishers always have nonempty directories. Also refuse
         # an existing empty directory or a dangling symlink left by other software.
@@ -232,7 +234,8 @@ class ProofStore:
         self._recovered = recovered
 
     @classmethod
-    def create(cls, workspace_root, goal: str, settings: dict, sources: list | None = None, *, job_id=None) -> "ProofStore":
+    def create(cls, workspace_root, goal: str, settings: dict, sources: list | None = None, *, job_id=None,
+               artifacts=()) -> "ProofStore":
         workspace = _workspace(workspace_root)
         proof_id = job_id if job_id is not None else str(uuid.uuid4())
         if not isinstance(proof_id, str) or not _ID.fullmatch(proof_id):
@@ -259,7 +262,7 @@ class ProofStore:
         _directory(base / "proofs", create=True)
         directory = base / "proofs" / proof_id
         try:
-            _publish_job(directory, initial)
+            _publish_job(directory, initial, artifacts)
         except OSError as exc:
             raise LedgerError(f"Cannot create proof job: {exc}") from exc
         return cls(workspace, directory, state)

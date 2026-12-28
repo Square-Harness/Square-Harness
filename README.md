@@ -10,7 +10,7 @@ inspection. Around it, the same principles serve literature checks, literature
 reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
 talk, figures and numerical experiments.
 
-**Version 1.4.0. Self-host first.** Run the model, harness and workspace on your own
+**Version 1.6.0. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
 <img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
@@ -21,18 +21,19 @@ the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
 through the API trial route.* More at
 [squareharness.org](https://squareharness.org/).
 
-## What’s new in 1.4.0
+## What’s new in 1.6.0
 
-- **Question cards.** Choose an answer or write your own. The Assistant
-  can ask about the audience and length before starting a talk or a write-up.
-- **Notebooks and source files.** Open a Jupyter notebook to see its cells,
-  equations and saved outputs. Attach and revise UTF-8 source files in more
-  languages.
-- **Research on selected pages.** Give the Assistant the pages you want it
-  to use. See which findings they support and which questions remain open.
+- **Follow the work.** Try an example from Tips, then open a worker to see
+  its progress, results and any checks still missing.
+- **Review a project.** Attach a ZIP of your TeX project. Follow a review
+  comment back to the source and export the review as LaTeX or PDF.
+- **Work in a local folder.** The [desktop beta](https://squareharness.org/download.html)
+  brings Square Code to Mac and Linux. Inspect commands, review edits and
+  undo changes from the conversation.
 
-Back up your workspace before upgrading. Keep a copy of new work before
-downgrading. Older versions may be unable to open new Python Lab runs.
+Back up the entire workspace before upgrading. Keep the chat and run files
+together. Version 1.5.0 cannot open unfinished work saved by 1.6.0. Before
+downgrading, finish or cancel that work and keep a copy of the updated workspace.
 
 See the [changelog](CHANGELOG.md) for all changes and compatibility notes.
 
@@ -90,25 +91,25 @@ Mac. For smaller machines and other model servers, see the
 
 - **Conversations.** Ask in plain words. The Assistant can answer directly
   or start jobs in the background. Type `@` to choose a skill yourself.
-- **Prove**: solve, verify and repair, with every attempt kept.
+- **Proof**: solve, verify and repair, with every attempt kept.
 - **Proof Check**: is this proof correct? A verdict and located issues.
-- **Review** and **Typo**: a pre-submission report on the statements and proofs
+- **Review** and **Typo Check**: a pre-submission report on the statements and proofs
   of a manuscript, and a list of its typos, each correction checked.
 - **Literature Check** verifies a citation, locates a result or recommends
   further reading. The report lists the sources consulted. It can also
   compare a reference list with registry records.
-- **Literature**: a survey of a question through its main results, methods and
+- **Literature Review**: a survey of a question through its main results, methods and
   sources, built from verified records.
-- **Explain**: a result, a passage or a whole paper explained from its source.
+- **Explanation**: a result, a passage or a whole paper explained from its source.
 - **Write-Up**: LaTeX in your own style (a template, or a style learnt from your
   articles), with numbered equations and checked references; from a paper, the
   plan of a talk and then its Beamer slides.
-- **Revise** and **TikZ**: a change to a file of your folder, shown line by
+- **Revision** and **TikZ Figure**: a change to a file of your folder, shown line by
   line and reversible, and a figure drawn as a standalone TikZ file.
-- **Investigate**: a research plan, several lines of work, and a report linked
+- **Investigation**: a research plan, several lines of work, and a report linked
   to its evidence.
 - **Python Lab**: your computations and plots, run in a Docker sandbox (in the
-  desktop app, its own sandbox, no Docker needed). Explore, Proof and Review use
+  desktop app, its own sandbox, no Docker needed). Exploration, Proof and Review use
   the same sandbox for short numerical checks of their own.
 - **Projects**: private saved conversations, project notes and research files.
 

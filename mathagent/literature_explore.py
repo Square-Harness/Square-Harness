@@ -133,7 +133,9 @@ def _reader(author, cancel):
     else:
         workspace = Workspace(base.root, literature=library, read_types=())
     workspace.cancelled = cancel.is_set
-    workspace.pinned = set(base.pinned)
+    # Only the author communicates with the parent. The independent reader stays isolated.
+    workspace.report_blocker = None
+    workspace.pinned, workspace.documents = set(base.pinned), dict(base.documents)
     workspace.excluded_files = set(base.excluded_files)
     workspace.selected_files_only = True
     workspace.result_chars = base.result_chars
@@ -167,10 +169,10 @@ def _configure(agent, role, exchange):
     w.schemas = schemas
 
 
-def _read(agent, files, goal, emit, state, save, requested, coverage_mode, locator):
+def _read(agent, files, goal, emit, state, save, requested, coverage_mode, locator, untooled):
     if files:
         return explore_sources(agent, files, goal, emit, state, save, requested=requested, replay_private=True,
-                               coverage_mode=coverage_mode, locator=locator)
+                               coverage_mode=coverage_mode, locator=locator, untooled=untooled)
     return agent.run(goal, emit, fresh=True, recover_empty_tool_answer=True, replay_private=True), None
 
 
@@ -269,6 +271,7 @@ def _isolated(author, reader, exchange, read, state, goal, question, checkpoint,
     shelf = exchange.discovery
     audit = state['mode'] == 'evidence'
     by_finding = state['mode'] == 'findings'
+    indexed = by_finding and state.get('version') == 3
     phase = 'research'
     reader.instruction = amendments.AUDIT if audit else amendments.SEARCH
     if by_finding:
@@ -282,7 +285,25 @@ def _isolated(author, reader, exchange, read, state, goal, question, checkpoint,
 
     def handoff():
         if ready.is_set() and shelf.draft is None:
-            return CHECK_DRAFT, compare_prompt()
+            return CHECK_DRAFT, compare_prompt(), shelf if indexed else None
+
+    def continue_check(agent, request, answer, prompt):
+        if indexed:
+            agent.workspace.review_index = shelf
+        try:
+            return _continue(agent, request, answer, prompt, emit)
+        finally:
+            if indexed:
+                del agent.workspace.review_index
+
+    def check_decision(answer):
+        if _complete(author, answer):
+            try:
+                grouped.resolve(state['draft'], state['proposals'], answer)
+            except ValueError as exc:
+                return answer, (f'No edits were applied. {exc} Return the complete corrected decisions JSON '
+                                'for every finding, preserving your evidence-based judgments.')
+        return answer, ''
 
     def investigate():
         if by_finding:
@@ -359,7 +380,7 @@ def _isolated(author, reader, exchange, read, state, goal, question, checkpoint,
                                             recover_empty_tool_answer=True, replay_private=True)
                     elif not switched:
                         reader.instruction = CHECK_DRAFT
-                        result = _continue(reader, question, state['findings'], compare_prompt(), emit)
+                        result = continue_check(reader, question, state['findings'], compare_prompt())
                     if not _complete(reader, result):
                         return finish('incomplete', warning='The independent comparison did not finish.')
                     end = result.strip().splitlines()[-1].strip()
@@ -386,10 +407,12 @@ def _isolated(author, reader, exchange, read, state, goal, question, checkpoint,
                     shelf.verify(proposals, legacy='edit_evidence' not in state)
                     phase = 'decision'
                     packet = grouped.packet(state['draft'], proposals)
+                    if indexed:
+                        shelf.add_author_reads(state.get('visible_sources') or {})
                     # Keep normal tool use available. A provider-enforced JSON response
                     # can suppress reads even when tool definitions are present.
-                    with shelf.consult(author.workspace):
-                        response = _continue(author, goal, state['draft'], packet, emit)
+                    with shelf.consult(author.workspace, check_decision):
+                        response = continue_check(author, goal, state['draft'], packet)
                     if not _complete(author, response):
                         return finish('incomplete', warning='The decision on findings did not finish.')
                     phase = 'validation'
@@ -419,7 +442,7 @@ def _isolated(author, reader, exchange, read, state, goal, question, checkpoint,
 
 
 def review(author, files, goal, emit, state, checkpoint, *, requested, coverage_mode=None, locator=None,
-           research_context=None, sources=None):
+           research_context=None, sources=None, untooled=None):
     """Run on a configured, scoped Explore worker. Preserve every completed stage on pause."""
     from .workers import _answer_tools
 
@@ -506,7 +529,8 @@ def review(author, files, goal, emit, state, checkpoint, *, requested, coverage_
             # question or reducing answer room. Do not copy stale private reasoning or tool calls.
             agent.optional_leads = sources.previous_reads(previous, 'author' if agent is author else 'researcher')
         try:
-            return _read(agent, files, objective, emit, state.get(key), save, requested, coverage_mode, locator)
+            return _read(agent, files, objective, emit, state.get(key), save, requested, coverage_mode, locator,
+                         untooled)
         finally:
             if previous:
                 agent.optional_leads = ''
@@ -529,7 +553,7 @@ def review(author, files, goal, emit, state, checkpoint, *, requested, coverage_
                    answer_tools=state.get('answer_tools') or _answer_tools(author.history))
         # Approve edits from the same durable inputs on uninterrupted and resumed reviews.
         author.history = []
-        emit('notice', 'Explore answer saved. Checking it against the sources.')
+        emit('notice', 'Exploration answer saved. Checking it against the sources.')
 
     try:
         reader = _reader(author, cancel)

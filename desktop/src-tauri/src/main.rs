@@ -7,6 +7,7 @@
 mod automatic;
 mod command_card;
 mod commands;
+mod compatible;
 mod contract;
 mod dictation;
 mod everyday;
@@ -34,7 +35,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{
+    CheckMenuItemBuilder, Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
+};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
@@ -68,6 +71,7 @@ fn wait_for_termination(app: AppHandle<Wry>) {
         let set = termination_set();
         let mut signal: libc::c_int = 0;
         if unsafe { libc::sigwait(&set, &mut signal) } == 0 {
+            updates::skip(&app);
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || quit(&handle));
         }
@@ -93,9 +97,7 @@ struct Launcher {
     last_offline: AtomicBool,
     connection_cancel: Mutex<Option<Arc<AtomicBool>>>,
     session_accounts: Mutex<HashMap<&'static str, (String, AccountInfo)>>,
-    /// Saved keys read once per launch: each Keychain read can ask for the user's password. None: the read was
-    /// refused or found nothing, and is not tried again before `restart` or the next launch.
-    saved_keys: Mutex<HashMap<&'static str, Option<String>>>,
+    compatible: Mutex<compatible::Connections>,
     tex: Arc<tex::Progress>,
     lab: Arc<Mutex<lab::Status>>,
     update: Mutex<Option<updates::Pending>>,
@@ -103,13 +105,25 @@ struct Launcher {
 }
 
 impl Launcher {
+    /// Whether the open workspace uses a connection that quitting forgets.
+    fn session_only(&self) -> bool {
+        let settings = Settings::load(&self.paths);
+        match settings.provider {
+            Provider::Compatible => self.compatible.lock().unwrap().is_session(),
+            provider => {
+                settings.account(provider).is_none()
+                    && self
+                        .session_accounts
+                        .lock()
+                        .unwrap()
+                        .contains_key(provider.id())
+            }
+        }
+    }
+
     fn key(&self, settings: &Settings, provider: Provider) -> Option<String> {
         if settings.account(provider).is_some() {
-            let mut keys = self.saved_keys.lock().unwrap();
-            return keys
-                .entry(provider.id())
-                .or_insert_with(|| secret::load_key(&self.paths, settings, provider))
-                .clone();
+            return secret::load_key(&self.paths, settings, provider);
         }
         self.session_accounts
             .lock()
@@ -144,12 +158,6 @@ impl Launcher {
         settings
             .save(&self.paths)
             .map_err(|e| format!("Cannot save the settings: {e}"))?;
-        let mut keys = self.saved_keys.lock().unwrap();
-        if session {
-            keys.remove(provider.id());
-        } else {
-            keys.insert(provider.id(), Some(key.to_owned()));
-        }
         let mut accounts = self.session_accounts.lock().unwrap();
         if session {
             accounts.insert(provider.id(), (key.to_owned(), info));
@@ -234,6 +242,7 @@ impl Launcher {
         if let Some(flag) = self.connection_cancel.lock().unwrap().take() {
             flag.store(true, Ordering::Relaxed);
         }
+        self.compatible.lock().unwrap().clear_draft();
     }
 }
 
@@ -266,15 +275,30 @@ fn start_harness(app: &AppHandle<Wry>, offline: bool) -> Result<(), String> {
             .save(&launcher.paths)
             .map_err(|error| format!("Cannot save the settings: {error}"))?;
     }
+    let mut provider = settings.provider;
+    // A no-key loopback profile can still make requests. Offline must never load it.
+    if offline && provider == Provider::Compatible {
+        provider = Provider::OpenRouter;
+    }
+    let mut recipient = provider.id().to_owned();
+    let mut compatible_catalog = None;
     let api_key = if offline {
         None
+    } else if provider == Provider::Compatible {
+        let (profile, key) = launcher
+            .compatible
+            .lock()
+            .unwrap()
+            .active(&launcher.paths, &settings)?;
+        recipient = format!("{} · {}", profile.label, profile.base_url);
+        compatible_catalog = Some(harness::Catalog::Compatible(profile));
+        key
     } else {
         let key = launcher
             .key(&settings, settings.provider)
             .ok_or("The saved key is unavailable. Reconnect or open without a model.")?;
         Some(key)
     };
-    let mut provider = settings.provider;
     let catalog = if provider == Provider::Mistral {
         let selected = launcher
             .account(&settings, provider)
@@ -287,16 +311,17 @@ fn start_harness(app: &AppHandle<Wry>, offline: bool) -> Result<(), String> {
             // Offline access is available even before a model has been chosen.
             // Use the built-in catalog without loading any other credential.
             provider = Provider::OpenRouter;
+            recipient = provider.id().to_owned();
         }
-        selected
+        selected.map(|(model, models)| harness::Catalog::Mistral(model, models))
     } else {
-        None
+        compatible_catalog
     };
     let launch = Launch {
         commands: Some(command_card::connect(
             app,
             &workspace,
-            provider.id(),
+            &recipient,
             api_key.as_deref(),
         )?),
         workspace,
@@ -452,8 +477,6 @@ fn persist_connection(
             return Err("Forget the saved key before changing to this storage option.".into());
         }
     }
-    // Before the storage changes: if a later step fails, the replaced key must not stay in use.
-    launcher.saved_keys.lock().unwrap().remove(provider.id());
     info.storage = Some(secret::store_key(paths, provider, key, storage)?);
     settings.provider = provider;
     if settings.workspace.is_none() {
@@ -516,7 +539,9 @@ async fn launcher_progress(app: AppHandle<Wry>) -> Value {
 
 /// Display-only metadata. No extra capability or server endpoint is needed for About.
 fn desktop_build(app: &AppHandle<Wry>) -> String {
-    let channel = if app.config().identifier.ends_with(".preview") {
+    let channel = if app.config().identifier.ends_with(".preview")
+        || !app.package_info().version.pre.is_empty()
+    {
         "Preview"
     } else if option_env!("RELEASE_TAG").is_some_and(|tag| !tag.is_empty()) {
         "Release"
@@ -546,12 +571,10 @@ fn desktop_build(app: &AppHandle<Wry>) -> String {
 fn launcher_state(app: AppHandle<Wry>, launcher: State<Launcher>) -> Value {
     let settings = Settings::load(&launcher.paths);
     let workspace = settings.workspace_or_default();
-    // Only the provider in use has its key read, which can ask for a password; the other's is read when chosen.
     let available = |provider| {
-        if provider == settings.provider {
-            launcher.key(&settings, provider)?;
-        }
-        launcher.account(&settings, provider)
+        launcher
+            .key(&settings, provider)
+            .and_then(|_| launcher.account(&settings, provider))
     };
     let saved = |provider| {
         settings
@@ -560,11 +583,13 @@ fn launcher_state(app: AppHandle<Wry>, launcher: State<Launcher>) -> Value {
     };
     let openrouter = available(Provider::OpenRouter);
     let mistral = available(Provider::Mistral);
+    let compatible = launcher.compatible.lock().unwrap().summary(&settings);
     let active = match settings.provider {
-        Provider::OpenRouter => openrouter.as_ref(),
-        Provider::Mistral => mistral.as_ref(),
+        Provider::OpenRouter => openrouter.is_some(),
+        Provider::Mistral => mistral.is_some(),
+        Provider::Compatible => compatible["active"].is_string(),
     };
-    let access = if active.is_some() {
+    let access = if active {
         Access::Connected
     } else {
         Access::None
@@ -580,6 +605,7 @@ fn launcher_state(app: AppHandle<Wry>, launcher: State<Launcher>) -> Value {
         "saved": {"openrouter": saved(Provider::OpenRouter), "mistral": saved(Provider::Mistral)},
         "openrouter": openrouter,
         "mistral": mistral,
+        "compatible": compatible,
         "running": !matches!(*launcher.phase.lock().unwrap(), Phase::Idle),
         "failure": *launcher.failure.lock().unwrap(),
         "log_tail": launcher.harness.log.tail(),
@@ -616,13 +642,7 @@ fn start(app: AppHandle<Wry>, offline: Option<bool>) -> Result<(), String> {
 
 #[tauri::command]
 fn restart(app: AppHandle<Wry>) -> Result<(), String> {
-    let launcher = app.state::<Launcher>();
-    let offline = launcher.last_offline.load(Ordering::Relaxed);
-    launcher
-        .saved_keys
-        .lock()
-        .unwrap()
-        .retain(|_, key| key.is_some());
+    let offline = app.state::<Launcher>().last_offline.load(Ordering::Relaxed);
     start_harness(&app, offline)
 }
 
@@ -727,6 +747,9 @@ fn select_provider(
     provider: Provider,
     model: Option<String>,
 ) -> Result<(), String> {
+    if provider == Provider::Compatible {
+        return Err("Confirm the compatible endpoint before opening.".into());
+    }
     let _idle = launcher.idle()?;
     launcher.cancel_connection();
     let mut settings = Settings::load(&launcher.paths);
@@ -791,8 +814,6 @@ fn forget_provider(launcher: &Launcher, provider: Provider) -> Result<(), String
     let _idle = launcher.idle()?;
     launcher.cancel_connection();
     let mut settings = Settings::load(&launcher.paths);
-    // First: a forgotten key must not stay in use if a later step fails.
-    launcher.saved_keys.lock().unwrap().remove(provider.id());
     if let Some(account) = settings.account(provider) {
         secret::delete_key(&launcher.paths, provider, account.storage)?;
     }
@@ -900,6 +921,19 @@ fn quit_app(app: AppHandle<Wry>) {
 
 fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
+    // The system's Quit ends the app at once. This one pauses the research first and says so.
+    #[cfg(target_os = "macos")]
+    if let Some(first) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        if let Some(system) = first.items()?.last() {
+            first.remove(system)?;
+        }
+        let quit = MenuItemBuilder::with_id("quit", "Quit Square Harness").accelerator("Cmd+Q");
+        first.append(&quit.build(app)?)?;
+    }
+    let check = MenuItemBuilder::with_id("check_updates", "Check for Updates…").build(app)?;
+    let automatic = CheckMenuItemBuilder::with_id("auto_updates", "Check for Updates Daily")
+        .checked(updates::is_automatic(app))
+        .build(app)?;
     let workspace = SubmenuBuilder::new(app, "Workspace")
         .item(&MenuItemBuilder::with_id("change_folder", "Change Folder…").build(app)?)
         .item(&MenuItemBuilder::with_id("reconnect", "Model Provider…").build(app)?)
@@ -910,12 +944,19 @@ fn menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         .item(&MenuItemBuilder::with_id("lab_status", "Python Lab Status").build(app)?)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&MenuItemBuilder::with_id("show_log", "Show Log").build(app)?)
-        .item(&MenuItemBuilder::with_id("check_updates", "Check for Updates…").build(app)?)
+        .item(&check)
+        .item(&automatic)
         .item(&MenuItemBuilder::with_id("releases", "Releases").build(app)?)
         .item(&MenuItemBuilder::with_id("licences", "Licences").build(app)?)
         .item(&MenuItemBuilder::with_id("desktop_about", "About Square Desktop").build(app)?)
         .build()?;
     menu.append(&workspace)?;
+    app.manage(updates::Items {
+        check,
+        automatic,
+        downloading: AtomicBool::new(false),
+        saved: Mutex::new(()),
+    });
     Ok(menu)
 }
 
@@ -988,7 +1029,9 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
         "show_log" => {
             let _ = show_log(app.clone());
         }
+        "quit" => quit(app),
         "check_updates" => updates::check(app),
+        "auto_updates" => updates::set_automatic(app),
         "releases" => {
             let _ = app.opener().open_url(RELEASES, None::<&str>);
         }
@@ -1049,7 +1092,7 @@ fn main() {
                 last_offline: AtomicBool::new(false),
                 connection_cancel: Mutex::new(None),
                 session_accounts: Mutex::new(HashMap::new()),
-                saved_keys: Mutex::new(HashMap::new()),
+                compatible: Mutex::new(compatible::Connections::default()),
                 tex: Arc::new(tex::Progress::new(tex::status(&paths, tex_choice))),
                 lab: Arc::new(Mutex::new(lab::Status::Checking)),
                 update: Mutex::new(None),
@@ -1064,10 +1107,11 @@ fn main() {
             app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
 
             let settings = Settings::load(&paths);
-            let has_key = app
-                .state::<Launcher>()
-                .key(&settings, settings.provider)
-                .is_some();
+            let has_key = if settings.provider == Provider::Compatible {
+                app.state::<Launcher>().compatible.lock().unwrap().active(&paths, &settings).is_ok()
+            } else {
+                secret::load_key(&paths, &settings, settings.provider).is_some()
+            };
             let has_model = settings.provider != Provider::Mistral
                 || settings
                     .mistral
@@ -1104,7 +1148,10 @@ fn main() {
             ))
             .build()?;
             #[cfg(target_os = "linux")]
-            linux_download::install(&window)?;
+            {
+                linux_download::install(&window)?;
+                webview::reload_ended_page(&window)?;
+            }
             window.on_window_event({
                 let handle = handle.clone();
                 move |event| {
@@ -1119,6 +1166,7 @@ fn main() {
                     show_failure(&handle, message);
                 }
             }
+            updates::start(&handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1133,6 +1181,11 @@ fn main() {
             cancel_openrouter_connect,
             save_openrouter_key,
             save_mistral_key,
+            compatible::discover_compatible,
+            compatible::probe_compatible,
+            compatible::save_compatible,
+            compatible::forget_compatible,
+            compatible::cancel_compatible,
             select_provider,
             refresh_openrouter_info,
             refresh_mistral_info,
@@ -1172,6 +1225,8 @@ fn main() {
                     _ => {}
                 }
                 secret::cleanup_stale_runtime_files(&launcher.paths);
+                // Quit from the Dock ends here directly.
+                updates::install_last(app);
             }
             _ => {}
         });

@@ -100,6 +100,16 @@ export function rememberNotebookPages(chat: string, pages: string[]) {
   } catch { /* The tabs still work for this page. */ }
 }
 
+/** Said when the reader needs a conversation again (a page put a message in its box, or sent one): its notebook, when it
+ * covers it, gives way. */
+export const SHOW_CONVERSATION = 'square-show-conversation'
+export const showConversation = (chat: string) => { window.dispatchEvent(new CustomEvent<string>(SHOW_CONVERSATION, { detail: chat })) }
+
+/** Said when the reader opens a worker's page from its card, a list or a link (`detail`: the page's tab): the keyboard
+ * follows them there, and closing the notebook brings it back to what they opened it from. */
+export const FOCUS_PAGE = 'square-focus-page'
+export const focusPage = (key: string) => { window.dispatchEvent(new CustomEvent<string>(FOCUS_PAGE, { detail: key })) }
+
 /** The section a notebook tab's page shows (Work, Report, Sources…), kept while the tab stays open. */
 const pageSections = new Map<string, string | null>()
 export const pageSection = (key: string) => pageSections.get(key) ?? null

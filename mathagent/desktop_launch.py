@@ -4,7 +4,7 @@
 """The desktop launch contract, and the provider account calls of the desktop launcher.
 
 The Rust desktop launcher reads `desktop_launch.json` from the bundled Python package. It defines
-the loopback address, readiness line, provider arguments, credential descriptor variables, environment
+the loopback address, readiness line, provider arguments, private key file variables, environment
 cleanup and desktop settings. The server launcher configures its profiles independently.
 
 `python -m mathagent.desktop_launch` answers the launcher. It reads one JSON request on stdin and
@@ -31,14 +31,15 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from .agent import AgentError, _NoModelRedirects
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 1
 OPENROUTER = 'https://openrouter.ai/api/v1'
 KEY = re.compile(r'^sk-or-[A-Za-z0-9_-]{16,200}$')
 _CODE = re.compile(r'^[A-Za-z0-9._~-]{1,512}$')
 _VERIFIER = re.compile(r'^[A-Za-z0-9._~-]{43,128}$')  # RFC 7636 section 4.1
 TIMEOUT = 30
 _FIELDS = {'schema_version': int, 'bind_host': str, 'ready_prefix': str, 'harness_arguments': list,
-           'key_fd_env': str, 'mistral_arguments': list, 'mistral_key_fd_env': str,
+           'key_file_env': str, 'mistral_arguments': list, 'mistral_key_file_env': str,
+           'compatible_arguments': list, 'compatible_key_file_env': str,
            'credential_environment': list, 'hosted_environment': list,
            'desktop_environment': dict}
 
@@ -62,12 +63,13 @@ def load(path=None):
             raise ValueError(f'desktop_launch.json: {name} must be a {kind.__name__}')
     if contract['schema_version'] != SCHEMA_VERSION:
         raise ValueError(f'desktop_launch.json: schema version {contract["schema_version"]} is not {SCHEMA_VERSION}')
-    for name in ('harness_arguments', 'mistral_arguments', 'credential_environment', 'hosted_environment'):
+    for name in ('harness_arguments', 'mistral_arguments', 'compatible_arguments',
+                 'credential_environment', 'hosted_environment'):
         if not all(isinstance(item, str) and item for item in contract[name]):
             raise ValueError(f'desktop_launch.json: {name} must list nonempty strings')
     if not all(isinstance(k, str) and isinstance(v, str) for k, v in contract['desktop_environment'].items()):
         raise ValueError('desktop_launch.json: desktop_environment maps names to strings')
-    for name in ('key_fd_env', 'mistral_key_fd_env'):
+    for name in ('key_file_env', 'mistral_key_file_env', 'compatible_key_file_env'):
         if contract[name] not in contract['credential_environment']:
             raise ValueError(f'desktop_launch.json: {name} must be among the removed credential variables')
     return contract

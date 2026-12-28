@@ -2,15 +2,16 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 //! A remembered choice lives in the native profile, never in the project.
-//! Its format cannot represent Full access or arbitrary filesystem grants.
+//! Restore one desktop preference across conversations, folders and providers.
+//! Every turn still needs a fresh grant.
 use super::Folder;
 use crate::{github_reads::Login, settings};
+use ring::hmac;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,63 +26,88 @@ pub enum Mode {
 pub(super) enum Permissions {
     #[default]
     Ask,
-    Auto(Folder, Login),
+    Auto(Folder, Login, bool),
     Full,
 }
 
-/// Bind consent to the actual recipient. The credential never enters an
-/// approval record, chat, diagnostic or WebView.
+// The mode belongs to the desktop profile. A keyless connection still
+// uses Ask, without overwriting the user's preference.
 #[derive(Default)]
 pub(super) struct Recipient {
     pub provider: String,
-    credential: Option<[u8; 32]>,
+    pub authenticated: bool,
 }
 
 impl Recipient {
     pub fn new(provider: &str, key: Option<&str>) -> Self {
         Self {
             provider: provider.to_owned(),
-            credential: key.map(|value| Sha256::digest(value.as_bytes()).into()),
+            authenticated: !provider.trim().is_empty() && key.is_some_and(|k| !k.trim().is_empty()),
         }
-    }
-
-    fn binding(&self, root: &Folder) -> Option<String> {
-        let mut digest = Sha256::new();
-        digest.update(self.credential?);
-        digest.update(self.provider.as_bytes());
-        digest.update([0]);
-        digest.update(root.path.as_os_str().as_encoded_bytes());
-        Some(format!("{:x}", digest.finalize()))
     }
 }
 
-// Hidden project files were outside the previous consent. Never expand
-// an existing grant silently.
-const AUTO_VERSION: u8 = 4;
+// Never promote an older per-folder choice into desktop-wide access.
+const RECORD: &str = "command-mode.json";
+const KEY: &str = "command-mode.key";
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+enum Choice {
+    Auto { login: Login, allow_edits: bool },
+    Full,
+}
+
+impl Choice {
+    fn permissions(self, home: Folder) -> Permissions {
+        match self {
+            Self::Auto { login, allow_edits } => Permissions::Auto(home, login, allow_edits),
+            Self::Full => Permissions::Full,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Remembered {
-    recipient: String,
-    login: Login,
-    workspace: Folder,
-    home: Folder,
+    choice: Choice,
+    tag: Vec<u8>,
 }
 
-fn location(profile: &Path, root: &Folder, version: u8) -> PathBuf {
-    let digest = Sha256::digest(root.path.as_os_str().as_encoded_bytes());
-    profile.join(format!("auto-v{version}-{digest:x}.json"))
+fn private_file(path: &Path) -> Option<fs::File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let info = file.metadata().ok()?;
+    (info.is_file()
+        && info.uid() == unsafe { libc::geteuid() }
+        && info.mode() & 0o077 == 0
+        && info.nlink() == 1)
+        .then_some(file)
+}
+
+fn binding(profile: &Path, home: &Folder, choice: Choice) -> Result<Vec<u8>, String> {
+    let profile = Folder::resolve(profile)?;
+    serde_json::to_vec(&(
+        "square-desktop-command-mode-v1",
+        profile.key()?,
+        home.key()?,
+        choice,
+    ))
+    .map_err(|e| e.to_string())
 }
 
 fn clear(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Cannot clear saved Auto access: {e}")),
+        Err(e) => Err(format!("Cannot clear saved command permissions: {e}")),
     }
 }
 
-fn eligible(profile: &Path, root: &Folder) -> Result<(), String> {
+pub(super) fn eligible(profile: &Path, root: &Folder) -> Result<(), String> {
     root.open()?;
     let path = &root.path;
     let data = profile
@@ -90,16 +116,20 @@ fn eligible(profile: &Path, root: &Folder) -> Result<(), String> {
     if data.starts_with(path) || path.starts_with(&data) {
         return Err("Choose a workspace separate from the desktop app’s private profile.".into());
     }
+    let hidden = |c: &std::path::Component| c.as_os_str().as_encoded_bytes().starts_with(b".");
+    if let Some(name) = path.components().find(hidden) {
+        return Err(format!(
+            "“{}” is a hidden folder. Square cannot use it or a folder inside it. Choose a project elsewhere.",
+            name.as_os_str().display()
+        ));
+    }
     if path.parent().is_none()
-        || path
-            .components()
-            .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
         || settings::home()
             .canonicalize()
             .map_or(true, |home| home.starts_with(path))
     {
         return Err(
-            "Choose a visible project folder other than your home or its ancestors.".into(),
+            "Choose a project folder, not your home folder or a folder that contains it.".into(),
         );
     }
     Ok(())
@@ -115,6 +145,19 @@ fn home_folder() -> Result<Folder, String> {
 }
 
 impl Permissions {
+    pub fn has_record(profile: &Path) -> bool {
+        [RECORD, KEY].iter().any(|name| {
+            !profile
+                .join(name)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        })
+    }
+
+    pub fn edits(&self) -> bool {
+        matches!(self, Self::Auto(_, _, true))
+    }
+
     pub fn mode(&self) -> Mode {
         match self {
             Self::Ask => Mode::Ask,
@@ -123,72 +166,58 @@ impl Permissions {
         }
     }
 
-    pub fn restore(profile: &Path, root: &Folder, recipient: &Recipient) -> Self {
-        Self::read(profile, root, recipient).unwrap_or_default()
+    pub fn restore(profile: &Path) -> Self {
+        Self::read(profile).unwrap_or_default()
     }
 
-    fn read(profile: &Path, root: &Folder, recipient: &Recipient) -> Option<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(location(profile, root, AUTO_VERSION))
-            .ok()?;
-        let info = file.metadata().ok()?;
-        if !info.is_file() || info.uid() != unsafe { libc::geteuid() } || info.mode() & 0o077 != 0 {
+    fn read(profile: &Path) -> Option<Self> {
+        let saved: Remembered =
+            serde_json::from_reader(private_file(&profile.join(RECORD))?).ok()?;
+        let mut file = private_file(&profile.join(KEY))?;
+        let mut secret = [0; 32];
+        if file.metadata().ok()?.len() != secret.len() as u64 {
             return None;
         }
-        let stored: Remembered = serde_json::from_reader(file).ok()?;
-        if stored.workspace != *root || stored.recipient != recipient.binding(root)? {
-            return None;
-        }
-        eligible(profile, root).ok()?;
+        file.read_exact(&mut secret).ok()?;
         let home = home_folder().ok()?;
-        (stored.home == home).then_some(Self::Auto(home, stored.login))
+        let data = binding(profile, &home, saved.choice).ok()?;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
+        hmac::verify(&key, &data, &saved.tag).ok()?;
+        Some(saved.choice.permissions(home))
     }
 
-    pub fn change(
-        profile: &Path,
-        root: &Folder,
-        mode: Mode,
-        recipient: &Recipient,
-    ) -> Result<Self, String> {
-        if mode != Mode::Ask {
-            if recipient.credential.is_none() {
-                return Err("Connect a model provider before enabling automatic access.".into());
+    pub fn change(profile: &Path, mode: Mode, allow_edits: bool) -> Result<Self, String> {
+        let path = profile.join(RECORD);
+        let key_path = profile.join(KEY);
+        // Revoke first, including on a failed downgrade. Never reuse a
+        // signing key for a new selection, even for the same mode.
+        let removed = clear(&path);
+        let cleared = clear(&key_path);
+        removed.and(cleared).map_err(|error| {
+            format!("Ask is active for this session. Could not clear saved access. Retry before restarting. {error}")
+        })?;
+        if mode == Mode::Ask {
+            return Ok(Self::Ask);
+        }
+        let home = home_folder()?;
+        let choice = if mode == Mode::Full {
+            Choice::Full
+        } else {
+            Choice::Auto {
+                login: Login::current(&home.path),
+                allow_edits,
             }
-            eligible(profile, root)?;
-        }
-        let path = location(profile, root, AUTO_VERSION);
-        // Revoke the active receipt first. An invalid legacy entry must
-        // never cause Auto to come back on the next launch.
-        if mode != Mode::Auto {
-            clear(&path)?;
-        }
-        for version in 1..AUTO_VERSION {
-            clear(&location(profile, root, version))?;
-        }
-        match mode {
-            Mode::Auto => {
-                let home = home_folder()?;
-                let saved = Remembered {
-                    recipient: recipient
-                        .binding(root)
-                        .ok_or("Connect a model provider first.")?,
-                    login: Login::current(&home.path),
-                    workspace: root.clone(),
-                    home: home.clone(),
-                };
-                let bytes = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
-                settings::write_private(&path, &bytes)
-                    .map_err(|e| format!("Cannot remember Auto for this workspace: {e}"))?;
-                Ok(Self::Auto(home, saved.login))
-            }
-            Mode::Ask | Mode::Full => Ok(if mode == Mode::Full {
-                Self::Full
-            } else {
-                Self::Ask
-            }),
-        }
+        };
+        let data = binding(profile, &home, choice)?;
+        let mut secret = [0; 32];
+        getrandom::fill(&mut secret).map_err(|e| e.to_string())?;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
+        let tag = hmac::sign(&key, &data).as_ref().to_vec();
+        let bytes = serde_json::to_vec(&Remembered { choice, tag }).map_err(|e| e.to_string())?;
+        settings::write_private(&key_path, &secret)
+            .and_then(|_| settings::write_private(&path, &bytes))
+            .map_err(|e| format!("Cannot remember desktop command permissions: {e}"))?;
+        Ok(choice.permissions(home))
     }
 }
 

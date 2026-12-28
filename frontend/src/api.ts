@@ -75,6 +75,8 @@ export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
 export type MemoryNote = { name: string; description: string; type: MemoryType; created: string; modified: string; chat: string; sources: boolean; chars: number; revision: string
   /** Who wrote its current text; '' for a note older than the field. */
   by: '' | 'user' | 'assistant' | 'review' | 'import'
+  /** A note of the user that the Assistant has changed since. */
+  edited: boolean
   /** Why the note's file cannot be read (edited by hand, damaged): it can only be deleted here. */
   problem?: string }
 /** A preference file that cannot be read: its path from `.mathagent`, and what that means, said to the user. */
@@ -120,12 +122,17 @@ export type FeedbackConfig = { enabled: boolean; desktop?: boolean; delivery_con
 export type FeedbackPreview = { files: { name: string; size: number }[]; size: number; omissions?: { name: string; reason: string }[]; scope?: string; redacted?: boolean }
 export type FeedbackResult = { id: string; status: 'delivered' | 'saved'; delivery_error?: string; archive_url: string }
 export type FileUpload = { path: string; upload_id?: string; size?: number; image?: ImageRef; note?: string }
+/** What one dropped file brought: itself, or the files of a ZIP and, in words, those it left out. */
+export type Uploaded = { files: FileUpload[]; left_out: string }
 export type ImageRef = { sha256: string; mime: string; name: string; width: number; height: number; bytes: number }
 
 export type ThinkingLevel = 'low' | 'high' | 'max'
 export type ModelChoice = {
   id: string
   name: string
+  provider_label?: string
+  required_tool_choice?: boolean
+  named_tool_choice?: boolean
   image_support: boolean
   /** Word and Excel files can be shown as pages (the server has LibreOffice). */
   office_pages?: boolean
@@ -340,7 +347,10 @@ export type ConversationState = {
   step?: { live: boolean; task?: string | null; status: string | null; chain: string | null; kind: 'first' | 'wake' | 'resume' | null; started_at?: string | null }
   /** A message waits while a reply is being written: it is read as soon as that reply ends. */
   waiting_message?: boolean
-  chains?: { id: string; status: string; held: boolean; runs: string[] }[]
+  /** The chains of the messages whose turn has not come, held ones included. */
+  queued_messages?: string[]
+  /** `private`: it has read the linked folder. That permission ends with a pause, so it cannot be resumed. */
+  chains?: { id: string; status: string; held: boolean; private?: boolean; runs: string[] }[]
   inbox?: { pending: number; held: number }
   turn: { id: string | null; status: string; resumable: boolean; live: boolean; investigation: boolean }
   runs: RunSummary[]
@@ -353,7 +363,7 @@ export type ConversationState = {
 /** The run of a conversation job, on its page (null for a standalone job). */
 export type JobRun = {
   chat: string; chat_title: string; id: string; kind: 'delegated' | 'card' | 'page'; state: RunState
-  reason: string | null; error: RunError; version: number; actions: { resume: boolean; continue: boolean }
+  reason: string | null; error: RunError; stop_requested: boolean; version: number; actions: { resume: boolean; continue: boolean }
 }
 export type CardRunState = {
   state: RunState; reason: string | null; error: RunError; stop_requested: boolean
@@ -367,9 +377,13 @@ export type CardRunState = {
   offer?: string | null; exact?: boolean
 }
 
+export type FinishedStep = { call: ToolCall; result: TranscriptItem }
 export type LiveStep =
-  | { type: 'call'; thinking: string; text: string }
-  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' }
+  /** A model call, with the tools it has finished in the desktop app (`done`), as the conversation will keep them. */
+  | { type: 'call'; thinking: string; text: string; done?: FinishedStep[] }
+  | { type: 'tool' | 'result' | 'notice'; text: string; progress?: boolean; command_phase?: 'pending' | 'running' | 'reading' | 'changes'
+      /** The reading of the linked folder under way: the arguments of its call. */
+      reading?: Record<string, unknown> }
   | { type: 'experiment'; item: TranscriptItem }  // a sandbox run's files, shown as soon as they exist
 
 export type LiveTurn = { chat: string; chain?: string; kind: 'message' | 'review'; user: string; steps: LiveStep[]; mode?: 'explore' | 'free' | 'check' }
@@ -378,6 +392,7 @@ export type AgentOrigin = {
   child_id?: string; card_index?: number; turn_id?: string; batch_id?: string
 }
 export type Activity = AgentOrigin & {
+  tool?: string; document_step?: 'write' | 'compile' | 'repair'
   kind: 'notice' | 'tool' | 'result'; text: string; time: number; job?: string; id?: string | null
 }
 export type AgentStatus = 'scheduled' | 'waiting' | 'running' | 'finished' | 'failed' | 'stopped'
@@ -386,20 +401,33 @@ export type WebDiagnostics = {
   limitations?: string[]
   retained?: number
 }
+/** A page a Web Search opened. `passage_read`: a passage of it came back, so it was read and not only opened. */
+export type WebSource = { source_url: string; title?: string; passage_read?: boolean }
 export type Agent = {
   id: string; turn_id: string; batch_id: string; mode: string; objective: string; effort: string
   status: AgentStatus; card_index: number | null; job_id: string | null; answer_id: string | null
   started_at: string | null; ended_at: string | null; progress: WorkProgress | null
   allowance: number | null; usage: { input_tokens?: number; output_tokens?: number; seconds?: number; requests?: number }
-  error: { code: string; scope?: string; retryable?: boolean; message?: string } | null
+  /** `command`: what to run in a terminal to repair it, when one command is enough. */
+  error: { code: string; scope?: string; retryable?: boolean; message?: string; command?: string } | null
   outcome: string; timeline: Activity[]
+  /** What the worker's model is doing between its tool calls: thinking, or writing its answer. Never the text itself. */
+  stage?: 'thinking' | 'writing' | null
+  /** How many times the worker used each tool, over the whole run (the timeline keeps only the latest entries); null
+   * when they were not counted. */
+  tools?: Record<string, number> | null
   web_diagnostics?: WebDiagnostics
   /** The skill working for this agent right now: a Proof's reference check. */
   using?: { mode: string; role?: string | null } | null
   /** The run behind this lane (its effective state), when the conversation has runs. */
-  run?: { id: string; state: RunState; reason: string | null; error: RunError; after?: string[] } | null
-  /** The model this worker's run was started with. */
+  run?: { id: string; state: RunState; reason: string | null; error: RunError; stop_requested: boolean
+    /** Whether it ever ran: it can be paused, stopped or waiting without having begun. */
+    started: boolean; after?: string[]
+    /** Its working time, pauses and waits left out: `seconds`, and since `running_since` while it runs. */
+    seconds: number; running_since: string | null } | null
+  /** The model this worker's run was started with, and its Reasoning level. */
   model?: string | null
+  reasoning?: ThinkingLevel | 'none' | null
 }
 
 export type Concurrency = { chats: number; requests: number; active: number }
@@ -452,6 +480,8 @@ export type Review = {
   call: string
   response: ReviewResponse | null
   protocol_error: string | null
+  /** The harness did not take the reader's verdict as it stands, and why (proof.py, _review). */
+  controller_override?: { review_status: ReviewStatus; reason: string }
 }
 
 export type Pending = {
@@ -484,7 +514,11 @@ export type Call = {
   context?: { input_tokens: number; method: string }
 }
 
-export type Live = { file: string; role: string; round?: number } | null
+/** The model call a running job is making. `seconds`: how long it had run when the job's record was read. */
+export type Live = { file: string; role: string; round?: number; seconds: number } | null
+
+/** What an answer its reader accepted does with the statement. `unclassified`: no answer passed, or its review does not say. */
+export type ClaimOutcome = 'proved' | 'refuted' | 'unclassified'
 
 export type ProofListItem = {
   id: string
@@ -502,6 +536,13 @@ export type ProofListItem = {
   seconds?: Budget
   received?: number
   reviews: Partial<Record<ReviewStatus, number>>
+  /** The step under way or next: solving or reviewing, in which attempt. */
+  pending?: { index: number; phase: string; kind: string } | null
+  /** Each attempt's last answer: how the attempt began and what its review said. */
+  attempts?: { index: number; kind: string; review_status: ReviewStatus; transport_complete: boolean }[]
+  claim_outcome?: ClaimOutcome
+  /** Whether a second reader read the answer it gives. */
+  reviewed?: boolean
 }
 
 export type ProofDetail = {
@@ -526,6 +567,7 @@ export type ProofDetail = {
     max_rounds: number; model: string; ctx: number; max_predict?: number; verify_tokens?: number
     specialist_output_cap?: number | null
     repair_tokens?: number; verify_temperature?: number; harness_version?: string
+    reasoning_effort?: ThinkingLevel | 'none' | null
   }
   budget: { rounds: Budget; tokens: Budget; seconds: Budget; context?: Budget }
   progress?: WorkProgress | null
@@ -535,6 +577,7 @@ export type ProofDetail = {
   calls: Call[]
   pending: Pending | null
   selected_candidate: string | null
+  claim_outcome?: ClaimOutcome
   initial_candidate: string | null
   selection_history: Selection[]
   // The selected candidate's exact text (for a legacy job, its audited proof.md).
@@ -569,6 +612,18 @@ export type ResearchListItem = {
   tokens: Budget
   seconds?: Budget
   received?: number
+  progress?: WorkProgress | null
+  pipeline?: string | null
+  /** The effort of a proof check. */
+  level?: string | null
+  /** A proof check's objections not weighed (absent from older jobs). */
+  unweighed?: number
+  independent_check?: ResearchDetail['independent_check']
+  /** A write-up's: what its steps are read from. */
+  conversion_source?: string | null
+  review_round?: number
+  revisions?: number | null
+  compile?: { available: boolean; ok: boolean } | null
   variant?: ReviewVariant | null
   verdict?: string | null
   /** Literature jobs can have a readable draft that predates downloadable files. */
@@ -576,6 +631,15 @@ export type ResearchListItem = {
   has_preliminary?: boolean
   /** A delivered write-up asks whether its review should run: 'offered' until the author answers. */
   review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
+  /** Whether a model read the mathematics of the write-up as it was delivered. */
+  reviewed?: boolean
+  /** A write-up's saved style (its label), once chosen (`style_checked`); null: the usual style of the field. */
+  style?: string | null
+  style_checked?: boolean
+  /** How many of the person's LaTeX macros (Memory) the write-up was given. */
+  personal_macros?: number
+  /** A write-up: it was given the person's standing instructions. */
+  personal_instructions?: boolean
   outputs?: TranscriptItem['outputs']
 }
 
@@ -657,7 +721,7 @@ export type ResearchDetail = {
   stop_reason: string | null
   created_at: string
   updated_at: string
-  settings: Record<string, unknown> & { model: string }
+  settings: Record<string, unknown> & { model: string; reasoning_effort?: ThinkingLevel | 'none' | null }
   budget: { rounds: Budget; tokens: Budget; input_tokens: Budget; seconds: Budget; requests: Budget; chars: Budget; context?: Budget }
   progress?: WorkProgress | null
   sources: { id: string; path: string; sha256: string; lines: number }[]
@@ -677,6 +741,8 @@ export type ResearchDetail = {
   warnings: string[]
   citation_issues: string[]
   review_context_issues: string[]
+  /** Files of the paper could not be included in what was read. */
+  source_incomplete?: boolean
   manuscript_ranges: Record<string, [number, number][]>
   calls: Call[]
   report: string
@@ -697,14 +763,25 @@ export type ResearchDetail = {
   // Write-ups: the controller's gate, the outline's needs and the review rounds.
   readiness?: 'ready' | 'draft' | null
   review_offer?: 'pending' | 'offered' | 'accepted' | 'declined' | null
+  reviewed?: boolean
   gates?: { gate: string; message: string }[]
   needs?: { type: string; what: string; concerns: string[]; blocking: boolean }[]
-  reviews?: { round: number; issues: { severity: string }[]; dropped: number; complete: boolean }[]
+  /** `layers`: what each part of the review came to: done, or why it did not run. `calls`: the model calls it made. */
+  reviews?: { round: number; issues: { severity: string }[]; dropped: number; complete: boolean; calls?: number; layers?: Record<string, string> }[]
   review_round?: number
+  /** The review rounds that changed something (absent from older jobs). */
+  revisions?: number | null
   candidates?: { round: number; score: number[]; readiness: string | null; compile_ok: boolean; selected: boolean }[]
   // Literature reviews (pipeline literature-review-v2) only.
   references?: ReviewReference[]
   survey?: boolean
+  /** What came of a survey's independent check (literature_explore.py); `not_planned`: it has none to run. */
+  independent_check?: 'not_planned' | 'author_only' | 'incomplete' | 'unchanged' | 'amended' | 'declined' | null
+  /** A proof check's objections not weighed, a typo check's corrections not looked at again (absent from older jobs). */
+  unweighed?: number
+  unjudged?: number
+  /** A typo check's report: its lines that hold a correction to tick. */
+  typo_rows?: import('./tickTables').TickRows
   review_evidence_count?: number
   coverage?: ReviewCoverage | null
   macros?: string[]
@@ -738,6 +815,10 @@ export type ChatListItem = {
   created_at: string
   messages: number
   preview: string
+  /** Its last reply is a card of questions without an answer yet. */
+  asks?: boolean
+  /** How the last turn stopped, when it did not end. */
+  ended?: 'paused' | 'failed'
   math_macros?: Record<string, string>
   /** With a search (`GET /api/chats?q=`): a short excerpt around the first match. */
   match?: string
@@ -754,7 +835,7 @@ export type DiffRow = { type: 'context' | 'del' | 'add'; old: number | null; new
  * file is gone or back to the version before, it is the change as the revision saved it (`compared` 'saved'). */
 export type Revision = {
   id: string; path: string; format: string; created: string; request: string; summary: string | null
-  added: number; removed: number; reverted: string | null; pdf: string | null; diff: boolean
+  added: number; removed: number; reverted: string | null; partly_reverted?: boolean; pdf: string | null; diff: boolean
   current: 'after' | 'changed' | 'before' | 'missing'; rows?: DiffRow[]; truncated?: boolean
   compared: 'now' | 'saved'; digest?: string
 }
@@ -789,6 +870,7 @@ export type TranscriptItem = AgentOrigin & {
   ended_at?: string
   error_code?: string
   native_status?: string
+  interpreted?: boolean
   web_diagnostics?: WebDiagnostics
   role: 'user' | 'assistant' | 'tool' | 'review' | 'notice' | 'route' | 'experiment'
   /** In an Assistant conversation: the chain (the message at work) this item belongs to. */
@@ -799,6 +881,8 @@ export type TranscriptItem = AgentOrigin & {
   during_step?: boolean
   /** A tool item that brought a run's end to its chain (a work update): the run's id. */
   work_update?: string
+  /** The worker whose result this message shows as written, beside the turn's reply. */
+  worker?: string
   /** On a notice: the Assistant changed this note of its memory. */
   memory?: MemoryChange
   content: string
@@ -806,11 +890,14 @@ export type TranscriptItem = AgentOrigin & {
   thinking?: string
   stats?: { eval_count?: number; prompt_eval_count?: number; done_reason?: string }
   tool_calls?: ToolCall[]
+  code_event?: unknown
   tool_name?: string
   tool_call_id?: string
   discarded?: boolean
   files?: string[]
   attached_files?: string[]
+  /** Those of them that came only with a passage quoted from the viewer. */
+  quote_only?: string[]
   images?: ImageRef[]
   mode?: RouteMode | 'critic' | 'clarify' | 'free'
   request?: string
@@ -823,7 +910,9 @@ export type TranscriptItem = AgentOrigin & {
    * `pdf` is a flag. A Revision also names its kept versions (`revision`), whether its changes are shown line by line
    * (`diff`), how many lines it added and removed, and when the user reverted it. */
   outputs?: { download?: string; pdf?: boolean | string; tex?: string; source?: string; body?: string; review?: string; bib?: string; document?: string; format?: string
-    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string
+    revision?: string; diff?: boolean; added?: number; removed?: number; reverted?: string; partly_reverted?: boolean
+    /** The corrections of a typo check no longer in the file since part of the revision was put back. */
+    put_back?: import('./tickTables').TickRow[]
     /** Changed by the notes worker of a notes conversation: shown again in the viewer, without a list of changes. */
     notes?: boolean }
   task?: string
@@ -832,6 +921,9 @@ export type TranscriptItem = AgentOrigin & {
   /** How a start message started its run: 'card' (Start now) or 'scheduled' (due work with no message at work). */
   start_kind?: 'card' | 'scheduled'
   required_mode?: string
+  required_effort?: string
+  /** The person sent the skill's @ alone: `content` is the harness's own request, never shown as their words. */
+  bare_call?: boolean
   /** A card created as a proposal or a scheduled run (stage 3). */
   planned?: boolean
   /** On a card: the run that carries its work (its state is in the chat's `run_states`). On a reply saying that a
@@ -935,6 +1027,8 @@ export type Chat = {
   conversation_state?: ConversationState
   /** The state of every run a transcript card names. */
   run_states?: Record<string, CardRunState>
+  /** Desktop app: what each reply that is not saved did (paused, waiting for a command, stopped or failed), by the chain of its message. */
+  unsaved_replies?: Record<string, LiveStep[]>
 }
 
 export type StreamChunk = {
@@ -971,6 +1065,8 @@ export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'mar
   size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
   /** Source and PDF linked by a recorded build. A name match alone is offered separately. */
   pair?: string
+  /** A source changed since the build its PDF comes from. */
+  pair_outdated?: boolean
   existing_pdf?: string
   /** A LaTeX source that starts a document: it compiles to the PDF of the same name beside it, created if missing. */
   compilable?: boolean }
@@ -981,7 +1077,8 @@ export type FileCompile = { pdf: string; tex?: string; ok: boolean; compiled: bo
  * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
 export type ForwardSync = { pdf: string; pdf_sha?: string; ok: boolean; compiled: boolean; needs_rebuild: boolean; note: string; page?: number; x?: number; y?: number
   h?: number; v?: number; W?: number; H?: number; fraction?: number }
-export type InverseSync = { tex: string; line: number; approximate: boolean }
+/** `generated`: the suffix of the file LaTeX wrote itself that this part of the PDF comes from (a table of contents). */
+export type InverseSync = { tex: string; line: number; approximate: boolean; generated?: string }
 export type WorkspaceFolder = { name: string; path: string; project: boolean; items: number }
 export type FolderFiles = { path: string; crumbs: { name: string; path: string }[]; folders: WorkspaceFolder[]; files: WorkspaceFile[]; truncated: boolean }
 export type ProjectFile = { path: string; name: string; size: number; updated_at: string }
@@ -1180,6 +1277,9 @@ export const api = {
     return get<DocumentCitation>('/api/documents/' + encodeURIComponent(id) + query)
   },
   documentContent: (id: string) => get<CitedDocument>('/api/documents/' + encodeURIComponent(id) + '?content=1'),
+  /** Where a place that a report links to is now (`jobs`: those whose report it is). */
+  reportPlace: (path: string, jobs: string[], lines?: { start: number; end: number }) => get<{ path: string; start?: number; end?: number; state: 'same' | 'edited' | 'removed' }>(
+    '/api/files/place?' + new URLSearchParams([['path', path], ...jobs.map((job) => ['job', job]), ...(lines ? [['start', String(lines.start)], ['end', String(lines.end)]] : [])])),
   viewFile: (path: string, page?: OfficePage) => get<ViewedFile>(
     '/api/files/view?' + new URLSearchParams({ path, ...(page && officeWindow(page)) })),
   /** More of a Word or Excel deliverable than the preview kept with it: the rows (or paragraphs) after `offset`. */
@@ -1259,7 +1359,7 @@ export const api = {
   /** `pending`: dropped on a message box, so the file stays only once that message is sent. `name`: the name the
    * user typed after the server refused the file's own (NameDialog); a stray UTF-16 half, which cannot be sent,
    * goes as U+FFFD, which the server refuses with its reason. */
-  upload: async (file: File, project_id?: string | null, pending = false, name = file.name) => {
+  upload: async (file: File, project_id?: string | null, pending = false, name = file.name): Promise<Uploaded> => {
     const sendable = name.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
     const response = await apiFetch('/api/files/upload?name=' + encodeURIComponent(sendable) + (project_id ? '&project_id=' + encodeURIComponent(project_id) : '') + (pending ? '&pending=1' : ''), {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
@@ -1268,7 +1368,7 @@ export const api = {
     if (!response.ok) {
       throw new ApiError(response.status, data.error || response.statusText, data && typeof data === 'object' ? data : null)
     }
-    return data as FileUpload
+    return Array.isArray(data.files) ? data as Uploaded : { files: [data as FileUpload], left_out: '' }
   },
   /** Release private draft bytes. An accepted send has already consumed its upload IDs. */
   discardUploads: (upload_ids: string[]) => {
@@ -1314,14 +1414,18 @@ export const api = {
   /** Send a message to an Assistant conversation: saved at once and read by the conversation's next step, never
    * refused because work is going on. */
   route: (id: string, message: ChatSubmission, mode_call?: { mode: RouteMode; start: number; effort?: EffortLevel }, desktop_submission?: string) =>
-    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { ...message, mode_call, desktop_submission }),
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/${'desktop_inspection' in message ? 'route-code' : 'route'}`, { ...message, mode_call, desktop_submission }),
+  repositoryPassage: (id: string, ref: string) =>
+    post<{ path: string; first_line: number; last_line: number; digest: string; text: string; view: string }>(
+      `/api/chats/${id}/repository-passage`, { ref }),
   /** Send what the user gave on the open card of questions of an Assistant conversation: it is the whole message. */
-  answer: (id: string, answers: CardAnswers, settings: { model?: string; reasoning_effort?: ThinkingLevel | 'none' }) =>
-    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { answers, ...settings }),
+  answer: (id: string, answers: CardAnswers, settings: { model?: string; reasoning_effort?: ThinkingLevel | 'none' }, desktop_submission?: string) =>
+    post<{ ok: boolean; task?: TaskSummary | null; chain?: string; waiting_for_reply?: boolean }>(`/api/chats/${id}/route`, { answers, ...settings, desktop_submission }),
   index: (scope: { chat?: string; project?: string }) => indexPage('/api/index?' + new URLSearchParams(scope).toString()),
   chatExperiment: (chat: string, job: string) => get<{ answer: string; status: string; run_status?: string; error?: unknown; stop_reason?: string; limits?: unknown; stdout_tail?: string; seconds?: number }>(`/api/chats/${chat}/experiments/${job}`),
-  chatCheck: (chat: string, job: string) => get<{ answer: string; status: string }>(`/api/chats/${chat}/checks/${job}`),
-  savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string; web_diagnostics?: WebDiagnostics }>(`/api/chats/${chat}/answers/${answer}`),
+  /** `answer`: the whole report, with the record of the search; `reading`: the answer alone. */
+  chatCheck: (chat: string, job: string) => get<{ answer: string; reading?: string | null; status: string }>(`/api/chats/${chat}/checks/${job}`),
+  savedChatAnswer: (chat: string, answer: string) => get<{ answer: string; status: string; web_diagnostics?: WebDiagnostics; web_sources?: WebSource[] }>(`/api/chats/${chat}/answers/${answer}`),
   revision: (chat: string, revision: string) => get<Revision>(`/api/chats/${chat}/revisions/${revision}`),
   /** Refused (409, REVISION_CHANGED in the message) when the file changed since, unless `force`. With `block` and
    * `expected` (the Revision's digest), only that changed block is put back, refused (409) when the file changed since

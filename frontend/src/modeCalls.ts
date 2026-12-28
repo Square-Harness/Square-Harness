@@ -8,28 +8,42 @@ import type { Cover } from './components/Glyph'
 export const coverOf = (mode: RouteMode): Cover =>
   mode === 'quick_review' ? 'proof_check' : mode === 'typo_check' ? 'typo' : mode === 'detailed_review' ? 'referee'
     : mode === 'summarize' ? 'writeup' : mode === 'notes' ? 'revise' : mode
-export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidden?: true }[] = [
-  { mode: 'prove', label: 'Prove', summary: 'Prove a statement, review the proof, and repair objections.' },
-  { mode: 'check', label: 'Literature Check', summary: 'Find or verify a reference for a known result.' },
-  { mode: 'literature', label: 'Literature', summary: 'Survey a mathematical question through its main results, methods and sources.' },
-  { mode: 'quick_review', label: 'Proof Check', summary: 'Check whether a given proof is correct: verdict and located issues.' },
-  { mode: 'referee', label: 'Review', summary: 'Review the statements and proofs of an attached manuscript.' },
-  { mode: 'typo_check', label: 'Typo', summary: 'List the typos and presentation problems of a manuscript, each correction checked.' },
-  { mode: 'explain', label: 'Explain', summary: 'Explain a result, a passage or a whole paper from its source.' },
-  { mode: 'writeup', label: 'Write-Up', summary: 'Write up results from this conversation, or an attached draft, as a .tex file in your style. Alone, it summarizes.' },
+/** Every worker's one name: the same on its card, its notebook tab, the @ menu, the conversation's lines and the
+ * Tips page. The name says what comes back (a Proof, a Review); the handle typed after @ is callName.
+ * The same table is in mathagent/router.py (WORKER_NAMES), which names the work in previews, tasks and records. */
+const NAMES: Record<string, string> = {
+  prove: 'Proof', quick_review: 'Proof Check', referee: 'Review', detailed_review: 'Review', typo_check: 'Typo Check',
+  explain: 'Explanation', explore: 'Exploration', investigate: 'Investigation', literature: 'Literature Review',
+  check: 'Literature Check', web_research: 'Web Search', writeup: 'Write-Up', summarize: 'Summary', document: 'Document',
+  revise: 'Revision', notes: 'Notes', tikz: 'TikZ Figure', python_lab: 'Python Lab', sanity_check: 'Numerical Check',
+  numerics: 'Numerical Check', critic: 'Critique', style: 'Writing Style',
+}
+/** A worker's name; an unknown mode is spelt out, and no mode is the Assistant. */
+export const workerName = (mode: string) => NAMES[mode] || mode.replace(/_/g, ' ') || 'Assistant'
+/** The same with its article, for a sentence: a Proof, an Exploration. `a`: 'A' where it begins the sentence. */
+export const aWorker = (mode: string, a = 'a') => a + ('AEIOU'.includes(workerName(mode)[0]) ? 'n ' : ' ') + workerName(mode)
+export const MODE_CALLS: { mode: RouteMode; label: string; summary: string; hidden?: true }[] = ([
+  { mode: 'prove', summary: 'Prove a statement, review the proof, and repair objections.' },
+  { mode: 'check', summary: 'Find or verify a reference for a known result.' },
+  { mode: 'literature', summary: 'Survey a mathematical question through its main results, methods and sources.' },
+  { mode: 'quick_review', summary: 'Check whether a given proof is correct: verdict and located issues.' },
+  { mode: 'referee', summary: 'Review the statements and proofs of an attached manuscript.' },
+  { mode: 'typo_check', summary: 'List the typos and presentation problems of a manuscript, each correction checked.' },
+  { mode: 'explain', summary: 'Explain a result, a passage or a whole paper from its source.' },
+  { mode: 'writeup', summary: 'Write up results from this conversation, or an attached draft, as a .tex file in your style. Alone, it summarizes.' },
   // Not callable: a summary is @writeup with nothing after it, or a job the Assistant starts itself.
-  { mode: 'summarize', label: 'Summarize', summary: 'Summarize the important results obtained so far as a .tex file.', hidden: true },
-  { mode: 'document', label: 'Document', summary: 'Write a document you ask for as a file in your folder, when it is not a mathematical text (that is a Write-Up): a report of many points, remarks, a plan, long code or data. A .tex file is compiled.' },
-  { mode: 'revise', label: 'Revise', summary: 'Change a file of your folder that you name or attach, and list every change. Code, LaTeX and data changes are shown line by line; a .tex file is compiled. Revert right after.' },
-  { mode: 'tikz', label: 'TikZ', summary: 'Draw a figure as a standalone TikZ file, in the style of a paper, from a description, an attached picture, or both (a picture with a line saying what it shows works best). It is compiled to PDF and saved in your folder.' },
-  { mode: 'investigate', label: 'Investigate', summary: 'Make a research plan, follow several lines of work, and bring the findings together.' },
-  { mode: 'explore', label: 'Explore', summary: 'Explore approaches, with heuristics labelled.' },
+  { mode: 'summarize', summary: 'Summarize the important results obtained so far as a .tex file.', hidden: true },
+  { mode: 'document', summary: 'Write a document you ask for as a file in your folder, when it is not a mathematical text (that is a Write-Up): a report of many points, remarks, a plan, long code or data. A .tex file is compiled.' },
+  { mode: 'revise', summary: 'Change a file of your folder that you name or attach, and list every change. Code, LaTeX and data changes are shown line by line; a .tex file is compiled. Revert right after.' },
+  { mode: 'tikz', summary: 'Draw a figure as a standalone TikZ file, in the style of a paper, from a description, an attached picture, or both (a picture with a line saying what it shows works best). It is compiled to PDF and saved in your folder.' },
+  { mode: 'investigate', summary: 'Make a research plan, follow several lines of work, and bring the findings together.' },
+  { mode: 'explore', summary: 'Explore approaches, with heuristics labelled.' },
   // User-only: the Assistant cannot start these itself.
-  { mode: 'python_lab', label: 'Python Lab', summary: 'Run Python in an isolated sandbox: computations, simulations and plots.' },
+  { mode: 'python_lab', summary: 'Run Python in an isolated sandbox: computations, simulations and plots.' },
   // Not callable: the sanity check is the short Python check that Explore, Proof and Review run themselves.
-  { mode: 'sanity_check', label: 'Sanity Check', summary: 'Try to falsify a claim with quick numerical experiments.', hidden: true },
-]
-/** The skills the user can call: offered in the @ menu, recognised when typed and listed on the About page.
+  { mode: 'sanity_check', summary: 'Try to falsify a claim with quick numerical experiments.', hidden: true },
+] as { mode: RouteMode; summary: string; hidden?: true }[]).map((call) => ({ ...call, label: workerName(call.mode) }))
+/** The skills the user can call: offered in the @ menu, recognised when typed and listed on the Tips page.
  *  A hidden entry only gives its label and mark to the cards of the Assistant's jobs and of saved conversations. */
 export const LISTED_CALLS = MODE_CALLS.filter((item) => !item.hidden)
 /** The handle a skill is called by, matching its name (@proof_check for Proof Check), where it differs from the
@@ -42,10 +56,12 @@ export const callName = (mode: string) => HANDLES[mode] || mode
 export const callNames = (mode: string) => [...new Set([callName(mode), mode])]
 /** The writers a notes conversation does not offer: its own notes worker is its only writer (notes.py). */
 export const NOTES_EXCLUDED: RouteMode[] = ['writeup', 'summarize', 'document', 'revise', 'tikz']
-/** Exact names and handle prefixes take precedence over words inside a label; `exclude`, modes this conversation lacks. */
+/** Exact handles and handle prefixes take precedence over the words of a worker's name, so that a handle typed
+ * picks what it picked before the names changed (@proof: Proof Check, then Proof); `exclude`, modes this
+ * conversation lacks. */
 export const modeOptions = (query: string, exclude: RouteMode[] = []) => {
   const names = (item: typeof MODE_CALLS[number]) => callNames(item.mode)
-  const score = (item: typeof MODE_CALLS[number]) => names(item).includes(query) || item.label.toLowerCase() === query ? 0
+  const score = (item: typeof MODE_CALLS[number]) => names(item).includes(query) ? 0
     : names(item).some((name) => name.startsWith(query)) ? 1 : item.label.toLowerCase().split(/[\s-]+/).some((word) => word.startsWith(query)) ? 2 : 3
   return LISTED_CALLS.filter((item) => score(item) < 3 && !exclude.includes(item.mode)).sort((a, b) => score(a) - score(b))
 }

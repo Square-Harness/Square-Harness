@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* The Assistant's work in a reply: one line for each thing it did, on the same grid as the lines the desktop app draws
+   among them (command_card.js, lineStyle). */
+.work-run { display: grid; grid-template-columns: minmax(0, 1fr); }
+.work-line {
+  display: grid; grid-template-columns: 14px minmax(0, max-content) minmax(0, 1fr) auto minmax(5ch, auto) 10px; align-items: center;
+  column-gap: 10px; min-height: 27px; margin: 0; padding: 0 var(--inset, 15px); border-radius: var(--r-control);
+  color: var(--text-2); font: var(--small); list-style: none;
+}
+.work-line-open > .work-line { cursor: pointer; }
+.work-line-open > .work-line::-webkit-details-marker { display: none; }
+.work-line-open > .work-line::after {
+  content: '›'; grid-column: 6; color: var(--text-3); font: 17px/1 var(--font-ui); text-align: center; transition: transform 0.15s ease;
+}
+.work-line-open[open] > .work-line::after { transform: rotate(90deg); }
+.work-line-mark { display: flex; justify-content: center; color: var(--text-3); }
+.work-line-purpose { overflow: hidden; unicode-bidi: isolate; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
+.work-line-open > .work-line:hover .work-line-purpose { color: var(--ink); }
+.work-line-open[open] > .work-line .work-line-purpose { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Code is drawn in the order of its characters. */
+.work-line-text { overflow: hidden; unicode-bidi: isolate-override; white-space: pre; text-overflow: ellipsis; font: 13px/18px var(--font-mono); color: var(--text-3); }
+/* A command given without a reason takes its place, as code. */
+.work-line-purpose:empty { display: none; }
+.work-line-purpose:empty + .work-line-text { grid-column: 2 / 4; color: var(--text); }
+/* A line that does not open is never cut. Its text keeps a part of the row beside a long purpose. */
+p.work-line .work-line-purpose, p.work-line .work-line-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+p.work-line:has(> .work-line-text:not(:empty)) { grid-template-columns: 14px minmax(0, max-content) minmax(min(24ch, 30%), 1fr) auto minmax(5ch, auto) 10px; }
+.work-line-state { white-space: nowrap; }
+.work-line-measure { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-3); }
+.work-line-failed { color: var(--red); }
+/* A passage of a file: a way to read it. */
+.work-line-passage { color: var(--ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
+/* A thought stays grey. It has no square: the arrow that opens it leads. */
+.thinking .work-line-purpose { color: var(--text-3); }
+.thinking.work-line-open > .work-line::after { grid-area: 1 / 1; }
+.thinking.work-line-open .work-line-mark { display: none; }
+
+/* What a line opens starts under its words. */
+.work-line-body {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 3px var(--inset, 15px) 12px calc(var(--inset, 15px) + 24px);
+  color: var(--text-2); font: var(--small); overflow-wrap: anywhere;
+}
+.work-line-body p { margin: 0; }
+.work-line-sheet { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--paper); }
+.work-line-sheet pre { max-height: 60vh; margin: 0; padding: 8px 12px; overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; font: 13px/19px var(--font-mono); }
+.work-line-sheet pre + pre { border-top: 1px solid var(--line); }
+.work-line-sheet pre:first-child { color: var(--text); }
+.work-line-body .source-passage { margin: 0; }
+@container chat (max-width: 480px) { .work-line, .work-line-body { --inset: 0px; } }
+@media (prefers-reduced-motion: reduce) { .work-line-open > .work-line::after { transition: none; } }

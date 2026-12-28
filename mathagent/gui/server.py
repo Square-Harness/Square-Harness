@@ -39,7 +39,7 @@ import zlib
 
 from .. import __version__
 from ..agent import AgentError
-from ..mode_calls import validated_mode_call
+from ..mode_calls import bare_mode_call, validated_mode_call
 from ..orchestrator import TURN_BUTTONS
 from ..explore_samples import MAX_EXPLORE_SAMPLES
 from ..jsonutil import utf8_json
@@ -49,7 +49,7 @@ from ..model_limits import HOSTED_DS4, UNLIMITED_SECONDS
 from ..tools import content_version, file_digest, file_fingerprint, generic_source_name, source_file
 from .. import images, memory, notes, questions, quotes, revisions, texlive
 from ..literature import DOC_ID, UNLIMITED_SOURCE
-from . import effort, personalization, projects, runs, store, texsync
+from . import effort, personalization, projects, runs, store, texsync, zips
 from .agent_views import RUN_STATUS
 from .hub import Busy, Hub
 from .watch import Watcher
@@ -83,15 +83,16 @@ FALLBACK = b'''<!doctype html><meta charset="utf-8"><title>Square Harness</title
 <code>npm install &amp;&amp; npm run build</code> inside <code>frontend/</code>, then reload.</p>'''
 
 ROUTES = []
+DESKTOP_ROUTES = []
 
 
-def route(method, pattern, auth=True, raw=False, body_limit=MAX_BODY):
+def route(method, pattern, auth=True, raw=False, body_limit=MAX_BODY, *, desktop=False):
     """`raw`: the body as bytes, or as a file on disk when `raw` is a function of the query that says so (a large
     upload). `body_limit` can also be a function of the query."""
     def register(function):
         function.raw_body = raw
         function.body_limit = body_limit
-        ROUTES.append((method, re.compile(pattern + r'\Z'), function, auth))
+        (DESKTOP_ROUTES if desktop else ROUTES).append((method, re.compile(pattern + r'\Z'), function, auth))
         return function
     return register
 
@@ -765,7 +766,7 @@ def chat_check_report(h, body, id, job_id):
 
 @route('GET', '/api/chats/' + UUID + '/answers/' + UUID.replace('P<id>', 'P<answer_id>'))
 def chat_answer(h, body, id, answer_id):
-    return store.saved_chat_answer(h.server.hub.root, id, answer_id)
+    return store.saved_chat_answer(h.server.hub.root, id, answer_id, include_web_sources=True)
 
 
 @route('GET', '/api/chats/' + UUID + '/revisions/' + UUID.replace('P<id>', 'P<revision>'))
@@ -845,6 +846,7 @@ def chat(h, body, id):
     if saved['mode'] == 'free':
         result['conversation_state'] = hub.conversation_state(id, saved)
         result['run_states'] = _run_states(saved, lambda record: hub.runs.live_check(saved, record))
+        result['unsaved_replies'] = store.unsaved_replies(saved, result['conversation_state']['step']['chain'])
     result['office_outputs'] = office.outputs(hub.root, id)
     result['math_macros'] = store.chat_macros(hub.root, saved, hub.base)
     snapshot = hub.snapshot()
@@ -874,8 +876,10 @@ def chat(h, body, id):
         run = lane.get('run')
         seen = (result.get('run_states') or {}).get(run['id']) if run else None
         if seen is not None:  # a lane with a run takes its state from the run's effective state
-            lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error')}}
+            lane['run'] = {**run, **{key: seen[key] for key in ('state', 'reason', 'error', 'stop_requested')}}
             lane['status'] = RUN_STATUS.get(seen['state'], lane['status'])
+        # What its model is doing now ('thinking' or 'writing'), from the worker itself: never a saved fact.
+        lane['stage'] = hub.stages.get(lane['id']) if lane['status'] == 'running' else None
     return result
 
 
@@ -927,17 +931,42 @@ def chat_message(h, body, id):
     return {'task': task.summary()}
 
 
+@route('POST', '/api/chats/' + UUID + '/repository-passage', desktop=True)
+def repository_passage(h, body, id):
+    return h.server.hub.desktop_command.passage(id, _text(body, 'ref'))
+
+
+@route('POST', '/api/chats/' + UUID + '/repository-changes', desktop=True)
+def repository_changes(h, body, id):
+    return h.server.hub.desktop_command.changes.redeem(id, _text(body, 'ticket'))
+
+
+@route('POST', '/api/chats/' + UUID + '/route-code', desktop=True)
+def code_route(h, body, id):
+    if not (body.get('desktop_submission') and isinstance(body.get('desktop_inspection'), dict)
+            and body['desktop_inspection'].get('intent') in ('inspect', 'plan', 'review', 'edit', 'edit_only')
+            and not any(body.get(k) is not None for k in ('answers', 'mode_call', 'button', 'notes'))):
+        raise ValueError('Send Code requests from the linked folder with a fresh selection.')
+    return chat_route(h, body, id, code=True)
+
+
 @route('POST', '/api/chats/' + UUID + '/route')
-def chat_route(h, body, id):
+def chat_route(h, body, id, *, code=False):
+    if 'desktop_inspection' in body and not code and h.server.hub.desktop_command is not None:
+        raise ValueError('Use the selected Code request.')
     answers = questions.checked(body.get('answers'))
     if answers is not None:
-        # What the user gave on a card of questions (questions.py) is the whole message: the selected model goes with
-        # it, nothing else does.
-        if set(body) - {'answers', 'model', 'reasoning_effort'}:
+        # A Desktop receipt covers the original, unnormalized answers and model settings.
+        native = h.server.hub.desktop_command is not None and 'desktop_submission' in body
+        allowed = {'answers', 'model', 'reasoning_effort'}
+        if native:
+            allowed.add('desktop_submission')
+        if set(body) - allowed:
             raise ValueError('The answers to a card of questions are sent alone.')
         store.admit(h.server.hub.root, id)
         posted = h.server.hub.post_message(id, '', model=body.get('model'),
-                                           reasoning_effort=body.get('reasoning_effort'), answers=answers)
+                                           reasoning_effort=body.get('reasoning_effort'), answers=answers,
+                                           **({'desktop_submission': body} if native else {}))
         return {'ok': True, 'chain': posted['chain'], 'task': posted['task'].summary(),
                 'waiting_for_reply': posted['waiting_for_reply']}
     content, mode = validated_mode_call(_text(body, 'content'), body.get('mode_call'), _files(body, 'files'))
@@ -949,6 +978,7 @@ def chat_route(h, body, id):
     store.admit(h.server.hub.root, id)
     posted = h.server.hub.post_message(id, content, _files(body, 'files'), required_mode=mode,
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
+                                       bare_call=bare_mode_call(_text(body, 'content'), body.get('mode_call')),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
                                        button=button, quotes=quotes.checked(body.get('quotes')),
                                        quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
@@ -1321,15 +1351,50 @@ def memory_export(h, body):
     return Streamed
 
 
-def _pdf_upload(query):
-    """A PDF upload is written to disk as it arrives: a scanned book is large."""
-    return (query.get('name') or [''])[0].lower().endswith('.pdf')
+def _large_upload(query):
+    """A PDF or ZIP upload is written to disk as it arrives: a scanned book is large."""
+    name = (query.get('name') or [''])[0]
+    return name.lower().endswith('.pdf') or zips.is_zip(name)
 
 
-@route('POST', '/api/files/upload', raw=_pdf_upload,
-       body_limit=lambda query: store.LOCAL_PDF_BYTES if _pdf_upload(query) else store.UPLOAD_BYTES)
+def _upload_zip(h, name, body):
+    """Attach the files of a ZIP together, or none of them: they are drafts first, then saved in one publication when
+    no message waits for them."""
+    hub, project_id = h.server.hub, (h.query.get('project_id') or [''])[0]
+    root, drafts, origins, left_out = hub.root, [], {}, []
+    try:
+        for base, data, paths in zips.files(name, body, left_out):
+            try:
+                drafts.append(hub.uploads.stage(root, project_id, base, data))
+                origins[drafts[-1]['upload_id']] = zips.listed(paths)
+            except FileNotFoundError:
+                raise store.NotFound('Unknown project') from None
+            except (ValueError, AgentError) as exc:
+                left_out += [(path, str(exc)) for path in paths]
+        if not drafts:
+            raise ValueError('Nothing in this ZIP can be attached: ' + (zips.summary(left_out) or 'it holds no files') + '.')
+        ids, missing = [draft['upload_id'] for draft in drafts], zips.summary(left_out)
+        hub.uploads.from_zip(store.name_problem(name)[1], origins, missing)
+        if (h.query.get('pending') or [''])[0] != '1':
+            with hub.uploads.publish(root, [draft['path'] for draft in drafts], ids, lambda *_: None):
+                for draft in drafts:
+                    if 'image' in draft:
+                        draft['image'] = images.snapshot(root, [draft['path']])[0]
+            for draft in drafts:
+                del draft['upload_id']
+                hub.bus.publish('files', path=draft['path'])
+    except BaseException:
+        hub.uploads.discard([d['upload_id'] for d in drafts if 'upload_id' in d])
+        raise
+    return {'files': drafts, 'left_out': missing}
+
+
+@route('POST', '/api/files/upload', raw=_large_upload,
+       body_limit=lambda query: store.LOCAL_PDF_BYTES if _large_upload(query) else store.UPLOAD_BYTES)
 def upload(h, body):
     name = (h.query.get('name') or [''])[0]
+    if zips.is_zip(name):
+        return _upload_zip(h, name, body)
     root = h.server.hub.root
     project_id = (h.query.get('project_id') or [''])[0]
     if (h.query.get('pending') or [''])[0] == '1':
@@ -1398,14 +1463,17 @@ def files_view(h, body):
     result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0],
                              offset=_offset(h), column_offset=_offset(h, 'column_offset'),
                              publication=hub.uploads.publication)
-    pair = (texsync.pair_of(hub.base, hub.root, path, digest=result.get('sha256'))
+    pair = (texsync.pair_of(hub.base, path, digest=result.get('sha256'))
             if result.get('kind') in ('text', 'pdf') else None)
     compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
     if compilable and not pair:
         existing = texsync.sibling(hub.base, path)
         if existing:
             result['existing_pdf'] = existing
-    result = {**result, **({'pair': pair} if pair else {}), **({'compilable': True} if compilable else {})}
+    stale = bool(pair) and (texsync.out_of_date(hub.base, path, result.get('sha256')) if result.get('kind') == 'text'
+                            else texsync.out_of_date(hub.base, pair))
+    result = {**result, **({'pair': pair} if pair else {}), **({'pair_outdated': True} if stale else {}),
+              **({'compilable': True} if compilable else {})}
     return result
 
 
@@ -1414,7 +1482,7 @@ def files_sync_forward(h, body):
     """From a line of a LaTeX source to its place in the PDF beside it; the saved source is compiled first (with
     SyncTeX) when needed, unless the viewer holds unsaved changes."""
     hub = h.server.hub
-    result = texsync.forward(hub.base, hub.root, body.get('path'), body.get('line'),
+    result = texsync.forward(hub.base, body.get('path'), body.get('line'),
                              unsaved=body.get('unsaved') is True, rebuild=body.get('rebuild') is True,
                              confirmed_sha=body.get('pdf_sha'))
     if result['compiled']:
@@ -1427,7 +1495,7 @@ def files_compile(h, body):
     """Compile a saved LaTeX source into the PDF of the same name beside it (created when there is none); a PDF not
     built here is replaced only with `rebuild`."""
     hub = h.server.hub
-    result = texsync.compile_source(hub.base, hub.root, body.get('path'), rebuild=body.get('rebuild') is True,
+    result = texsync.compile_source(hub.base, body.get('path'), rebuild=body.get('rebuild') is True,
                                     confirmed_sha=body.get('pdf_sha'), copy=body.get('copy') is True)
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
@@ -1438,7 +1506,7 @@ def files_compile(h, body):
 def files_sync_inverse(h, body):
     """From a point of a page of a PDF to the line of its LaTeX source there."""
     hub = h.server.hub
-    return texsync.inverse(hub.base, hub.root, body.get('path'), body.get('page'), body.get('x'), body.get('y'),
+    return texsync.inverse(hub.base, body.get('path'), body.get('page'), body.get('x'), body.get('y'),
                            body.get('fraction', 0))
 
 
@@ -1453,6 +1521,19 @@ def document_view(h, body, id):
             raise ValueError('Give a valid citation line range')
     return store.view_document(hub.base, hub.root, id, content=h.query.get('content') == ['1'],
                                chat_id=(h.query.get('chat') or [None])[0], start=start, end=end)
+
+
+@route('GET', '/api/files/place')
+def files_place(h, body):
+    """Where a place that a report links to (a file of the open folder, and its lines) is now."""
+    hub = h.server.hub
+    start = end = None
+    if 'start' in h.query:
+        start = int(h.query['start'][0])
+        end = int((h.query.get('end') or [start])[0])
+        if start < 1 or end < start:
+            raise ValueError('Give a valid line range')
+    return store.reviewed_place(hub.base, hub.root, (h.query.get('path') or [''])[0], h.query.get('job') or [], start, end)
 
 
 @route('GET', '/api/files/pages')
@@ -1510,7 +1591,7 @@ def files_raw(h, body):
 def files_save(h, body):
     """Save the viewer's edit of a text file; refused if the file changed since the viewer read it."""
     path = body.get('path')
-    result = store.save_text(h.server.hub.base, path, body.get('content'), body.get('sha256'), root=h.server.hub.root)
+    result = store.save_text(h.server.hub.base, path, body.get('content'), body.get('sha256'))
     h.server.hub.bus.publish('files', path=path)
     return result
 
@@ -1822,6 +1903,34 @@ def research_download_bib(h, body, id):
     return _review_download(h, id, 'bib', 'application/x-bibtex; charset=utf-8')
 
 
+@route('GET', '/api/proofs/' + UUID + r'/download\.(?P<form>tex|pdf)')
+def proof_download(h, body, id, form):
+    return _document_download(h, 'proof', id, form)
+
+
+@route('GET', '/api/research/' + UUID + r'/download\.(?P<form>tex|pdf)')
+def research_download_document(h, body, id, form):
+    return _document_download(h, 'research', id, form)
+
+
+def _document_download(h, kind, id, form):
+    """The text of a proof or a review as LaTeX, or the PDF that LaTeX makes of it here."""
+    name, tex = store.job_document(h.server.hub.root, h.server.hub.base, kind, id, (h.query.get('chat') or [None])[0])
+    data, content_type, missing = tex.encode('utf-8'), 'application/x-tex; charset=utf-8', []
+    if form == 'pdf':
+        with texsync.COMPILE_SLOTS:
+            result = texsync.compile_latex(tex, timeout=texsync.COMPILE_SECONDS)
+        if not result['ok']:
+            error = result['errors'][0] if result['errors'] else {'message': 'LaTeX is not installed on this computer.'}
+            raise ValueError((f'Line {error["line"]} of the .tex: ' if error.get('line') else '') + error['message'].rstrip('.')
+                             + '. The .tex has the whole text.')
+        dropped = re.findall(r'LaTeX Warning: Command (\\\S+) invalid in math mode', result['log'])
+        data, content_type, missing = result['pdf'], 'application/pdf', [*(result.get('unprintable') or []), *dict.fromkeys(dropped)]
+    h.send_bytes(200, data, content_type, [('Content-Disposition', f'attachment; filename="{name}.{form}"'),
+                                           ('Cache-Control', 'no-store'), ('X-Square-Unprintable', ' '.join(missing))])
+    return Streamed
+
+
 def _review_download(h, id, output, content_type):
     """A literature review rendered for use outside the app: standalone Markdown or the BibTeX of its cited works."""
     name, data = store.research_review_download(h.server.hub.root, id, output)
@@ -2054,10 +2163,11 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def _api(self, method, path):
-        allowed = [(fn, match, auth) for m, pattern, fn, auth in ROUTES
+        routes = ROUTES if self.server.hub.desktop_command is None else ROUTES + DESKTOP_ROUTES
+        allowed = [(fn, match, auth) for m, pattern, fn, auth in routes
                    if m == method and (match := pattern.match(path))]
         if not allowed:
-            known = any(pattern.match(path) for _, pattern, _, _ in ROUTES)
+            known = any(pattern.match(path) for _, pattern, _, _ in routes)
             return self.error(405 if known else 404, 'Method not allowed' if known else 'Unknown endpoint')
         function, match, auth = allowed[0]
         if auth and not self._authorized():

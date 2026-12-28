@@ -9,14 +9,13 @@
 //!   buffer would fill, Python would block on its next print, and the interface would freeze.
 //! - A PID file lets the next launch stop a harness left behind by a crash or force-quit, which
 //!   would otherwise keep the port and the workspace lock.
-//! - The bundled child receives its API key once over an unnamed socket pair.
+//! - The API key is passed only through a per-launch private runtime file (mode 0600) that is
+//!   removed when the supervisor finishes.
 use crate::contract::LaunchContract;
 use crate::logfile::Log;
 use crate::secret::{self, RuntimeFile};
 use crate::settings::{Paths, Provider};
-use std::io::{BufRead, BufReader, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,13 +40,18 @@ pub enum Event {
     Stopped,
 }
 
+pub enum Catalog {
+    Mistral(String, Vec<serde_json::Value>),
+    Compatible(crate::compatible::Profile),
+}
+
 pub struct Launch {
     pub commands: Option<std::os::unix::net::UnixStream>,
     pub workspace: PathBuf,
     pub path_env: Arc<OnceLock<String>>,
     pub ssl_cert_file: Option<PathBuf>,
     pub provider: Provider,
-    pub catalog: Option<(String, Vec<serde_json::Value>)>,
+    pub catalog: Option<Catalog>,
     pub api_key: Option<String>,
     /// Port to pass to `--gui-port` (`None` uses `PREFERRED_PORT`; `Some(0)` picks any free port).
     pub port: Option<u16>,
@@ -144,16 +148,16 @@ impl Harness {
             return Event::Stopped;
         }
         let (arguments, key_env) = contract.profile(launch.provider);
-        let key_channel = match launch
-            .api_key
-            .as_ref()
-            .map(|_| UnixStream::pair())
-            .transpose()
-        {
-            Ok(channel) => channel,
-            Err(error) => {
-                return Event::Failed(format!("Cannot open the credential channel: {error}"))
-            }
+        let runtime_key = match launch.api_key.as_deref() {
+            Some(key) => match RuntimeFile::key(&self.paths, launch.provider, key) {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    return Event::Failed(format!(
+                        "Cannot write the private runtime key file: {error}"
+                    ));
+                }
+            },
+            None => None,
         };
         let port = launch.port.unwrap_or(PREFERRED_PORT);
         let mut command = Command::new(&interpreter);
@@ -174,8 +178,8 @@ impl Harness {
             .stderr(Stdio::piped());
         contract.scrub_environment(&mut command);
         let _catalog = match (launch.provider, launch.catalog) {
-            (Provider::Mistral, Some((model, models))) => {
-                let file = match RuntimeFile::catalog(&self.paths, &models) {
+            (Provider::Mistral, Some(Catalog::Mistral(model, models))) => {
+                let file = match RuntimeFile::catalog(&self.paths, launch.provider, &models) {
                     Ok(file) => file,
                     Err(error) => {
                         return Event::Failed(format!("Cannot write the model catalog: {error}"))
@@ -183,6 +187,17 @@ impl Harness {
                 };
                 command.arg(format!("--model={model}"));
                 command.env("MISTRAL_CATALOG_FILE", file.path());
+                Some(file)
+            }
+            (Provider::Compatible, Some(Catalog::Compatible(profile))) => {
+                let file = match RuntimeFile::catalog(&self.paths, launch.provider, &profile) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        return Event::Failed(format!("Cannot write the model profile: {error}"))
+                    }
+                };
+                command.arg(format!("--model={}", profile.model));
+                command.env("SQUARE_COMPATIBLE_FILE", file.path());
                 Some(file)
             }
             (Provider::OpenRouter, None) => None,
@@ -213,21 +228,14 @@ impl Harness {
         // Python Lab runs under the app's own sandbox helper (the contract selects the backend).
         command.env("SQUARE_SANDBOX_HELPER", self.paths.sandbox_helper());
         command.env("SQUARE_SANDBOX_ROOT", self.paths.sandbox_root());
-        let key_fd = key_channel.as_ref().map(|(reader, _)| reader.as_raw_fd());
-        if let Some(fd) = key_fd {
-            command.env(key_env, fd.to_string());
+        if let Some(ref key_file) = runtime_key {
+            command.env(key_env, key_file.path());
         }
         if let Some(file) = &launch.ssl_cert_file {
             command.env("SSL_CERT_FILE", file);
         }
         unsafe {
-            command.pre_exec(move || {
-                // Both sockets are close-on-exec in the parent.
-                if let Some(fd) = key_fd {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
+            command.pre_exec(|| {
                 // The launcher blocks termination signals to receive them on one thread; the
                 // child inherits that mask and must get them back, or SIGTERM would not stop it.
                 let mut set: libc::sigset_t = std::mem::zeroed();
@@ -253,19 +261,6 @@ impl Harness {
         };
         // Close the parent copy of the child's socket so a disconnect is observable.
         drop(command);
-        if let Some(((reader, mut writer), key)) = key_channel.zip(launch.api_key.as_deref()) {
-            drop(reader);
-            let result = writer
-                .set_write_timeout(Some(STARTUP_TIMEOUT))
-                .and_then(|()| writer.write_all(key.as_bytes()))
-                // Ends the child's read even if a process spawned at the same moment inherited a copy.
-                .and_then(|()| writer.shutdown(std::net::Shutdown::Write));
-            if let Err(error) = result {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Event::Failed(format!("Cannot deliver the session credential: {error}"));
-            }
-        }
         let pid = child.id() as i32;
         let _ =
             crate::settings::write_private(&self.paths.pid_file(), format!("{pid}\n").as_bytes());

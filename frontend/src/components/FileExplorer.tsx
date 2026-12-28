@@ -6,7 +6,7 @@ import { api, fileDownloadUrl, type FolderFiles, type WorkspaceFile, type Worksp
 import { ago, bytes, count, displayPath } from '../format'
 import { useApp, useTick } from '../store'
 import { closeFile, filesDeleted, openFile, useRoute } from '../router'
-import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, FileIcon, FolderIcon, TrashIcon } from './Icons'
+import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, FileIcon, FolderIcon, PaperclipIcon, TrashIcon } from './Icons'
 import { ErrorNote, Loading, Modal } from './common'
 import { dropDraft } from '../views/FileView'
 import { isImagePath } from './ImageAttachments'
@@ -451,8 +451,8 @@ export function AttachFromWorkspace({ attached, onAttach, onClose, startFolder, 
 }
 
 /** The composer's "Attach files" button: a menu to attach from this device (an upload) or from the workspace. */
-export function AttachMenu({ label, disabled, attached, onAttach, startFolder, projectId }: {
-  label: string; disabled?: boolean; attached: string[]; onAttach: (paths: string[]) => void; startFolder?: string
+export function AttachMenu({ label, compact, disabled, attached, onAttach, startFolder, projectId }: {
+  label: string; compact?: boolean; disabled?: boolean; attached: string[]; onAttach: (paths: string[]) => void; startFolder?: string
   projectId?: string | null
 }) {
   const [open, setOpen] = useState(false)
@@ -483,8 +483,11 @@ export function AttachMenu({ label, disabled, attached, onAttach, startFolder, p
   return (
     <div className="attach-menu" ref={box}>
       <button type="button" className="btn btn-quiet btn-small" disabled={disabled} aria-haspopup="menu" aria-expanded={open}
+        title={compact ? 'Attach files from your device or the Square workspace' : undefined}
         aria-controls={open ? menuId : undefined} aria-label={label} onClick={() => setOpen((on) => !on)}>
-        <FileIcon size={14} /><span className="composer-long-label"> {label}</span><span className="attach-chevron"><ChevronIcon size={13} /></span>
+        {compact ? <PaperclipIcon size={17} /> : <>
+          <FileIcon size={14} /><span className="composer-long-label"> {label}</span><span className="attach-chevron"><ChevronIcon size={13} /></span>
+        </>}
       </button>
       {open && <div className="attach-menu-list" id={menuId} role="menu" aria-label={label} onKeyDown={arrows}>
         <button type="button" role="menuitem" className="attach-menu-item" onClick={() => pick('device')}>

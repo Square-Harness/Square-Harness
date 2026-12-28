@@ -40,6 +40,9 @@ export const ChevronIcon = (p: IconProps) => <Icon {...p}><path d="M9 6l6 6-6 6"
 /** The Enter key (↵): sends the message. */
 export const EnterIcon = (p: IconProps) => <Icon {...p}><path d="M19 6v6a2 2 0 0 1-2 2H6" /><path d="M10 10l-4 4 4 4" /></Icon>
 export const FileIcon = (p: IconProps) => <Icon {...p}><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v4h4" /></Icon>
+export const PaperclipIcon = (p: IconProps) => <Icon {...p}>
+  <path d="m20 11-8.5 8.5a5.3 5.3 0 0 1-7.5-7.5l9-9a3.5 3.5 0 0 1 5 5l-9 9a1.77 1.77 0 0 1-2.5-2.5L15 6" />
+</Icon>
 export const PinIcon = (p: IconProps) => <Icon {...p}><path d="M9 4h6l-1 6 3 3H7l3-3z" /><path d="M12 13v7" /></Icon>
 export const CheckIcon = (p: IconProps) => <Icon {...p}><path d="M5 12.5l4.5 4.5L19 7" /></Icon>
 /** Two overlapping sheets: copy to the clipboard. */

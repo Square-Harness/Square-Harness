@@ -2,36 +2,39 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { createElement, startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
-import { api, ApiError, isFileQuote, type AskedQuestion, type CardAnswers, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
+import { flushSync } from 'react-dom'
+import { api, ApiError, isFileQuote, type AskedQuestion, type CardAnswers, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveStep, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { activeTasks, assistantStep, capacityFull, chatWork, commandActivity, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
 import { Collapse, CopyButton, ErrorNote, Loading, ModelWaitNote, Toggle, WorkProgressNote, useLoad } from '../components/common'
 import { ScrollThumb } from '../components/ScrollThumb'
+import { CodeCard, presentation } from '../components/CodeEvents'
 import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
-import { flushSync } from 'react-dom'
 import { ModeMessage } from '../components/ModeMessage'
 import { BlockFileChat } from '../components/BlockFile'
 import { QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
-import { dropNewQuotes, useDraftQuotes } from '../quoteDrafts'
+import { adoptNewQuotes, dropNewQuotes, useDraftQuotes } from '../quoteDrafts'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
 import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
-import { ReasoningMenu } from '../components/ReasoningMenu'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, NOTES_EXCLUDED, typedCall, updateCall, validCall, type ModeCall } from '../modeCalls'
-import { ProjectHero, ProjectLists, SkillShowcase, StartHero } from './StartPage'
+import { callName, callPayload, coverOf, NOTES_EXCLUDED, typedCall, updateCall, validCall, type ModeCall, workerName } from '../modeCalls'
+import { ProjectHero, ProjectLists, StartHero, TaskShowcase } from './StartPage'
+import { givesWay } from '../whatItCanDo'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
-import { workPreferences } from '../panels'
+import { showConversation, workPreferences } from '../panels'
+import { ConversationTicks, SendFromPage } from '../components/TickTables'
 import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
-import { Inline, Markdown, MathMacrosProvider, StreamingMarkdown } from '../components/Markdown'
+import { Inline, Markdown, MathMacrosProvider, ReportJobs, StreamingMarkdown } from '../components/Markdown'
 import { MemoryNotice } from '../components/Memory'
 import { proofLook, researchLook, Square, type Variant } from '../components/Square'
+import { WorkLine } from '../components/WorkLine'
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
-import { loadDraft, saveDraft } from '../drafts'
+import { ASK_AGAIN, joinDraft, loadDraft, saveDraft, type AskAgain } from '../drafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
@@ -39,22 +42,26 @@ import { ago, displayPath, elapsed } from '../format'
 import { MODES } from '../modes'
 import { FIXED_EFFORT } from '../review'
 import { WorkspaceSwitch } from '../components/Shell'
+import { FolderBrowser } from '../components/FolderBrowser'
 import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { go, goStart, href, openFile, openResult, openViewer, parse, useRoute, viewerHref, viewHref } from '../router'
+import { go, goStart, href, openFile, openResult, openViewer, pageKey, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
-import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick } from '../store'
-import { BusyNote, QUIET_TOOLS, Thinking, toolLine } from './shared'
+import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick, workKnown } from '../store'
+import { canFold, DesktopLine, isDesktopWork, NowLine, StepLine, ThoughtLine } from './DesktopWork'
+import { BusyNote, isResult, QUIET_TOOLS, savedFile, stepFound, Thinking, toolLine } from './shared'
 
-import { activeAgent, deriveAgents, groupsOf, type AgentLane } from '../agents'
-import { AgentGroup, FirstReading, ReviewOffer, SlidesAnswer, WaitingForResults } from '../components/AgentGroup'
+import { activeAgent, groupsOf, type AgentLane, workerNumber } from '../agents'
+import { AgentGroup, FirstReading, LaneLinks, ReviewOffer, SlidesAnswer, useLanes, WaitingForResults } from '../components/AgentGroup'
 import { AskedQuestions, GivenAnswers, QuestionCard } from '../components/QuestionCard'
 import { DocumentActions, JobDownloads } from '../components/JobDownloads'
 import { LaterRevisions, RevisionActions } from '../components/Changes'
 import { laterRevisions } from '../revisions'
-import { AttachMenu } from '../components/FileExplorer'
+import { KeepsPlace, useReadingPlace } from '../readingPlace'
+import { finishedWell } from '../workProgress'
+import { AttachMenu, FilesDialog } from '../components/FileExplorer'
 
 type ChatMode = 'critic' | 'explore' | 'free'
 /** A turn being written into the conversation (or just ended, until the saved transcript has it): the Task that
@@ -69,167 +76,18 @@ let carriedDraft: { destination: string | null; draft: string; attachments: stri
  * meanwhile hears how it ended, so that it neither offers the sent text again nor loses a failed message. */
 type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
 const SETTLED = 'square-message-settled'
-/** Desktop dictation (<square-dictation>, desktop/src-tauri/src/dictation.js) being written into a draft: the draft as
- * the dictation last left it, where its words are in it (`range`, empty before the first word) and the draft around
- * them. Words go to the end of `range`, wherever the user's own caret is. */
-type Piece = { before: string; after: string; shown: string; range: [number, number] }
-/** A recording, per conversation. The element sends everything said since the start; `taken` of it is in the draft as
- * the user left it (they edited those words), `piece` holds the rest. All of it is grey, corrections included, from
- * `start` to the end of the piece. `written`: the parts of the draft the dictation wrote, spaces included, in order:
- * Escape removes these and nothing the user typed or pasted. The model writes words in parts:
- * after such an edit, `glued` lets the next part join its word, or `corrected` leaves it out, the user having changed
- * that very word. Kept outside the view: when the conversation is closed while recording, the final text
- * goes into its saved draft. */
-type Dictating = { said: string; taken: number; glued: boolean; corrected: boolean; piece: Piece; start: number; written: [number, number][] }
-const dictating = new Map<string, Dictating>()
-const emptyPiece = (draft: string, at: number): Piece => ({ before: draft.slice(0, at), after: draft.slice(at), shown: draft, range: [at, at] })
-const newDictation = (draft: string, at: number): Dictating => ({ said: '', taken: 0, glued: false, corrected: false, piece: emptyPiece(draft, at), start: at, written: [] })
-const greyRange = ({ start, piece }: Dictating): [number, number] => [start, piece.range[1]]
-/** The parts of a text left once `from`..`to` of it is replaced by `length` characters that are not of those parts. */
-function cutOut(parts: [number, number][], from: number, to: number, length: number) {
-  const move = length - (to - from), left: [number, number][] = []
-  for (const [start, end] of parts) {
-    if (start < from) left.push([start, Math.min(end, from)])
-    if (end > to) left.push([Math.max(start, to) + move, end + move])
-  }
-  // Two parts that now touch are one: what stood between them is gone.
-  return left.reduce<[number, number][]>((all, [start, end]) => {
-    if (all.length && all[all.length - 1][1] === start) all[all.length - 1][1] = end
-    else all.push([start, end])
-    return all
-  }, [])
+/** `text` put into a draft at `at`, a space apart from the words around it. */
+function withDictated(draft: string, at: number, text: string) {
+  const left = draft.slice(0, at), right = draft.slice(at)
+  const before = left && left.trimEnd() === left ? ' ' : '', after = right && right.trimStart() === right ? ' ' : ''
+  return { draft: left + before + text + after + right, caret: left.length + before.length + text.length }
 }
-/** The draft without what the dictation wrote, and where a place in it goes. Words the user put between the dictated
- * ones stay apart from their neighbours. */
-function withoutWritten(draft: string, written: [number, number][]) {
-  let kept = '', last = 0
-  const cuts: { from: number; to: number; at: number }[] = []
-  for (const [start, end] of written) {
-    kept += draft.slice(last, start)
-    const apart = written.length > 1 && /\s/.test(draft.slice(start, end)) && /\S$/.test(kept) && /^\S/.test(draft.slice(end))
-    if (apart) kept += ' '
-    cuts.push({ from: start, to: end, at: kept.length })
-    last = end
-  }
-  const place = (at: number) => {
-    const cut = cuts.filter(({ from }) => from <= at).pop()
-    return cut ? cut.at + Math.max(0, at - cut.to) : at
-  }
-  return { draft: kept + draft.slice(last), place }
-}
-/** A recording ended after its conversation was closed, its words now in the saved draft: a view of it shows them. */
-const DICTATED = 'square-dictated'
-/** The word at this place of the text, in any language. Built when needed: a browser without it still runs the interface. */
-const wordAt = (text: string, at: number) => Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text).containing(at) : undefined
-/** Leave out the rest of a word the user corrected before the model had finished it. */
-function skipCorrected(session: Dictating, said: string) {
-  if (!session.corrected || said.length <= session.taken) return
-  const word = wordAt(said, session.taken)
-  if (word && word.index < session.taken) session.taken = word.index + word.segment.length
-  session.corrected = session.taken === said.length
-}
-/** The draft once `said` is written into it: where the words are and where a caret following them goes, after them, or
- * after the space that follows them when `space` (the key that stopped dictation). A space keeps them apart from the
- * words around them. */
-function withSaid({ taken, glued, piece: { before, after } }: Dictating, said: string, space = false) {
-  const rest = said.slice(taken), text = rest.trim(), at = before.length
-  if (!text) return { draft: before + (space ? ' ' : '') + after, range: [at, at] as [number, number], caret: at + (space ? 1 : 0) }
-  const joined = glued && rest.trimStart() === rest
-  const left = before && before.trimEnd() === before && !joined ? ' ' : ''
-  const right = (space || after) && after.trimStart() === after ? ' ' : ''
-  const start = at + left.length, end = start + text.length
-  return { draft: before + left + text + right + after, range: [start, end] as [number, number], caret: space ? end + 1 : end }
-}
-/** The text selected in the message field when an edit replaced it. */
-type Selected = { text: string; from: number; to: number }
-/** Bring a recording up to a draft the user has changed. An edit beside the model's words moves them; an edit of them, or
- * typing right after them, makes them the user's. The next words still go where the last ones ended.
- * `caret`, where the edit ended, and `replaced`, the text selected before it, tell apart edits that leave the same text. */
-function followEdit(session: Dictating, now: string, caret = 0, replaced?: Selected | null) {
-  const { before, after, shown, range: [start, end] } = session.piece
-  if (shown === now) return
-  const [first, last] = replaced?.text === shown ? [replaced.from, replaced.to] : [shown.length, 0]
-  let kept = 0, from = 0
-  while (kept < Math.min(shown.length - last, now.length - caret) && shown[shown.length - 1 - kept] === now[now.length - 1 - kept]) kept++
-  while (from < Math.min(first, Math.min(shown.length, now.length) - kept) && shown[from] === now[from]) from++
-  const to = shown.length - kept, move = now.length - shown.length
-  session.written = cutOut(session.written, from, to, to - from + move)
-  // Typed against the first of those words, it is part of that word.
-  const joined = to === start && end > start && !!now.slice(0, start + move).trim() && !/\s/.test(now[start + move - 1])
-  // What replaces words said together with text before them, or all that was said, is the user's own text, as what
-  // they type before those words.
-  if (to < session.start || (to === session.start && !(joined && from === to))) session.start += move
-  else if (from < session.start || (from === session.start && to >= end)) session.start = to + move
-  if (to <= start && !joined) {
-    // Typed after the last word, unless it goes on with the correction of that word.
-    if (start === end && from === to && to === start && !session.corrected) session.glued = false
-    session.piece = { before: now.slice(0, (to <= before.length ? before.length : start) + move), after, shown: now, range: [start + move, end + move] }
-  } else if (from > end || (from === end && to > from)) {
-    const rest = shown.length - after.length
-    session.piece = { before, after: now.slice(from >= rest ? rest : end), shown: now, range: [start, end] }
-  } else {
-    session.glued = from < end
-    session.corrected = from < end && to > start && to > (wordAt(shown.slice(0, end), end - 1)?.index ?? end)
-    session.taken = session.said.length
-    session.piece = emptyPiece(now, to <= end ? end + move : now.length - kept)
-  }
-}
+// Desktop dictation whose conversation was closed before its text was ready: the text goes into the saved draft.
 globalThis.document?.addEventListener('dictation', (event) => {
-  const { chat, text } = (event as CustomEvent<{ chat: string; text: string }>).detail
   if (event.target !== document) return
-  const saved = loadDraft(chat), session = dictating.get(chat) || newDictation(saved, saved.length)
-  dictating.delete(chat)
-  followEdit(session, saved) // edited or sent meanwhile
-  skipCorrected(session, text)
-  const next = withSaid(session, text).draft
-  if (next !== saved) saveDraft(chat, next)
-  window.dispatchEvent(new CustomEvent(DICTATED, { detail: chat }))
+  const { chat, text } = (event as CustomEvent<{ chat: string; text: string }>).detail, saved = loadDraft(chat)
+  saveDraft(chat, withDictated(saved, saved.length, text).draft)
 })
-/** Scroll the field to keep the words being dictated in view, as typing does. */
-function showSaid(box: HTMLTextAreaElement) {
-  const words = box.closest('.composer-field')?.querySelector<HTMLElement>('.dictation-ghost span')
-  if (!words) return
-  const bottom = words.offsetTop + words.offsetHeight + parseFloat(getComputedStyle(box).paddingBottom)
-  if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight
-}
-/** The message field's text drawn again over it, the words being dictated in light grey italics, and a mark where the
- * next ones go. A textarea cannot style part of its text: its own text is transparent meanwhile, its selection stays.
- * `data-dictating` holds the mark's position, which the microphone reads: with the caret there, Space and Enter stop
- * the dictation and the mark looks like that caret; with the caret elsewhere, they type as usual. Placed in the field's
- * box and kept on the textarea at each frame, so it follows resizing and scrolling. */
-function DictationGhost({ draft, grey }: { draft: string; grey: [number, number] }) {
-  const ghost = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const div = ghost.current, box = div?.parentElement?.querySelector('textarea')
-    if (!div || !box) return
-    box.dataset.dictating = String(grey[1])
-    div.scrollTop = box.scrollTop
-  }, [draft, grey])
-  useLayoutEffect(() => {
-    const div = ghost.current, holder = div?.parentElement, box = holder?.querySelector('textarea')
-    if (!div || !holder || !box) return
-    let frame = 0
-    const follow = () => {
-      const style = getComputedStyle(box), at = box.getBoundingClientRect(), origin = holder.getBoundingClientRect()
-      for (const name of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch', 'letterSpacing', 'wordSpacing',
-        'lineHeight', 'tabSize', 'textIndent', 'whiteSpace', 'overflowWrap', 'wordBreak', 'paddingTop', 'paddingRight',
-        'paddingBottom', 'paddingLeft'] as const) div.style[name] = style[name]
-      div.style.left = at.left - origin.left - holder.clientLeft + box.clientLeft + 'px'
-      div.style.top = at.top - origin.top - holder.clientTop + box.clientTop + 'px'
-      div.style.width = box.clientWidth + 'px'
-      div.style.height = box.clientHeight + 'px'
-      const mark = Number(box.dataset.dictating)
-      box.toggleAttribute('data-dictating-elsewhere', document.activeElement === box && (box.selectionStart !== mark || box.selectionEnd !== mark))
-      div.scrollTop = box.scrollTop
-      frame = requestAnimationFrame(follow)
-    }
-    follow()
-    return () => { cancelAnimationFrame(frame); delete box.dataset.dictating; box.removeAttribute('data-dictating-elsewhere') }
-  }, [])
-  return <div ref={ghost} className="dictation-ghost" aria-hidden="true">
-    {draft.slice(0, grey[0])}<span>{draft.slice(grey[0], grey[1])}</span><i className="dictation-caret" />{draft.slice(grey[1])}{'\n'}
-  </div>
-}
 /** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
 const unsent = (now: string, sent: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now)
 
@@ -261,23 +119,23 @@ type Kind = 'answer' | 'check' | 'prove' | 'literature' | 'referee' | 'detailed_
 // `cover` names the mark (components/Glyph.tsx) and its colour class.
 const KINDS: Record<Kind, { noun: string; label: string; cover: Cover }> = {
   answer: { noun: 'an answer', label: 'Answer', cover: 'free' },
-  check: { noun: 'a literature check', label: 'Literature Check', cover: 'check' },
-  web_research: { noun: 'a web search', label: 'Web research', cover: 'web_research' },
-  prove: { noun: 'a proof', label: 'Proof', cover: 'prove' },
-  literature: { noun: 'a literature review', label: 'Literature Review', cover: 'literature' },
-  referee: { noun: 'a review', label: 'Review', cover: 'referee' },
-  detailed_review: { noun: 'a review', label: 'Review', cover: 'referee' },
-  typo_check: { noun: 'a typo check', label: 'Typo', cover: 'typo' },
-  quick_review: { noun: 'a proof check', label: 'Proof Check', cover: 'proof_check' },
-  explain: { noun: 'an explanation', label: 'Explanation', cover: 'explain' },
-  writeup: { noun: 'a write-up', label: 'Write-Up', cover: 'writeup' },
-  summarize: { noun: 'a summary', label: 'Summary', cover: 'writeup' },
-  document: { noun: 'a document', label: 'Document', cover: 'document' },
-  revise: { noun: 'a revision', label: 'Revision', cover: 'revise' },
-  notes: { noun: 'a change to the notes', label: 'Notes', cover: 'revise' },
-  tikz: { noun: 'a TikZ figure', label: 'TikZ figure', cover: 'tikz' },
-  python_lab: { noun: 'a Python Lab run', label: 'Python Lab', cover: 'python_lab' },
-  sanity_check: { noun: 'a numerical sanity check', label: 'Numerical Sanity Check', cover: 'sanity_check' },
+  check: { noun: 'a literature check', label: workerName('check'), cover: 'check' },
+  web_research: { noun: 'a web search', label: workerName('web_research'), cover: 'web_research' },
+  prove: { noun: 'a proof', label: workerName('prove'), cover: 'prove' },
+  literature: { noun: 'a literature review', label: workerName('literature'), cover: 'literature' },
+  referee: { noun: 'a review', label: workerName('referee'), cover: 'referee' },
+  detailed_review: { noun: 'a review', label: workerName('detailed_review'), cover: 'referee' },
+  typo_check: { noun: 'a typo check', label: workerName('typo_check'), cover: 'typo' },
+  quick_review: { noun: 'a proof check', label: workerName('quick_review'), cover: 'proof_check' },
+  explain: { noun: 'an explanation', label: workerName('explain'), cover: 'explain' },
+  writeup: { noun: 'a write-up', label: workerName('writeup'), cover: 'writeup' },
+  summarize: { noun: 'a summary', label: workerName('summarize'), cover: 'writeup' },
+  document: { noun: 'a document', label: workerName('document'), cover: 'document' },
+  revise: { noun: 'a revision', label: workerName('revise'), cover: 'revise' },
+  notes: { noun: 'a change to the notes', label: workerName('notes'), cover: 'revise' },
+  tikz: { noun: 'a TikZ figure', label: workerName('tikz'), cover: 'tikz' },
+  python_lab: { noun: 'a Python Lab run', label: workerName('python_lab'), cover: 'python_lab' },
+  sanity_check: { noun: 'a numerical check', label: workerName('sanity_check'), cover: 'sanity_check' },
 }
 const kindOf = (mode: RouteMode | 'critic' | 'free'): Kind => (mode === 'critic' || mode === 'explore' || mode === 'free' || mode === 'investigate' ? 'answer' : mode)
 const effortKind = (mode: RouteMode): EffortKind | null =>
@@ -290,9 +148,8 @@ const paged = (mode: RouteMode | 'critic' | 'free'): mode is Paged =>
   && mode !== 'document' && mode !== 'revise' && mode !== 'notes' && mode !== 'tikz' && mode !== 'web_research'
 const pageOf = (mode: Paged) => (mode === 'quick_review' || mode === 'explain' || mode === 'detailed_review' || mode === 'typo_check' ? 'referee' : mode === 'summarize' ? 'writeup' : mode)
 const effortLabel = (effort?: string) => EFFORTS.find((item) => item.id === (isLevel(effort) ? effort : 'high'))!.label
-/** A skill's name on a card's line ("Starts after r5 Proof (running)"). */
-const skillLabel = (skill?: string | null) => !skill ? 'work' : skill === 'explore' ? 'Exploration'
-  : KINDS[kindOf(skill as RouteMode)]?.label || callName(skill as RouteMode)
+/** A skill's name on a card's line ("Starts after the Proof (running)"). */
+const skillLabel = (skill?: string | null) => skill ? workerName(skill) : 'work'
 const RUN_BUTTONS: Record<RunAction, { label: string; title: string }> = {
   start: { label: 'Start now', title: 'Start this work now' },
   start_after: { label: 'Start after the current work', title: 'Start it once the work under way has ended' },
@@ -321,8 +178,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const data = loaded ?? kept0
   // Revise cards whose file was written again later: only the latest change keeps its versions (revisions.prune).
   const later = useMemo(() => laterRevisions(data?.transcript), [data?.transcript])
-  const agentLanes = useMemo(() => data && data.id === id ? deriveAgents(data, app.proofs || [], app.research || []) : [],
-    [data, id, app.proofs, app.research])
+  const agentLanes = useLanes(data && data.id === id ? data : null)
   const work = chatWork(app.snapshot, id)
   const task = work.active?.task
   const ours = !!task
@@ -340,11 +196,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     : work.active?.live?.chat === id ? [work.active] : [])
     .map((entry) => ({ id: entry.task.id, live: entry.live!, own: !!own && entry.task.id === own.task.id, started: entry.task.started,
       waiting: !!entry.task.waiting_model_calls }))
-  // Keep a finished turn on screen until the saved transcript replaces it.
+  // Keep a finished turn on screen until the saved transcript replaces it, from the very drawing in which it ends: a
+  // page that lost it for an instant would lose the reader's place.
   const [lingering, setLingering] = useState<Streamed[]>([])
   const previous = useRef<Streamed[]>([])
+  const justEnded = previous.current.filter((turn) => !streaming.some((now) => now.id === turn.id))
   useEffect(() => {
-    const ended = previous.current.filter((turn) => !streaming.some((now) => now.id === turn.id))
+    const ended = justEnded
     previous.current = streaming
     if (!ended.length) return
     setLingering((kept) => [...kept.filter((turn) => !ended.some((gone) => gone.id === turn.id)), ...ended])
@@ -355,9 +213,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // render, by task: a later step of the same chain, or another worker, can still be writing.
   const savedStreams = useMemo(() => new Set(data?.transcript.map((item) => item.stream_task)), [data?.transcript])
   // A turn that just ended stays above the ones still written; the reply comes after a job's.
-  const lives = [...lingering.filter((turn) => !streaming.some((now) => now.id === turn.id)).map((turn) => ({ ...turn, running: false })),
-    ...streaming.map((turn) => ({ ...turn, running: true }))]
+  const lives = [...lingering.filter((turn) => ![...justEnded, ...streaming].some((now) => now.id === turn.id)), ...justEnded].map((turn) => ({ ...turn, running: false }))
+    .concat(streaming.map((turn) => ({ ...turn, running: true })))
     .filter((turn) => !savedStreams.has(turn.id)).sort((a, b) => Number(a.own) - Number(b.own))
+  // What a reply that is paused, waits for a command or ended without an answer did so far. One being written has its live turn.
+  const unsaved = (chain: string) => lives.some(({ live }) => live.chain === chain) ? undefined : data?.unsaved_replies?.[chain] || []
   const routing = work.routing
   const [kept] = useState(() => carriedDraft?.destination === id ? carriedDraft : null)
   useEffect(() => { if (kept === carriedDraft) carriedDraft = null }, [kept])
@@ -365,134 +225,27 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const [draft, setDraft] = useState(() => kept?.draft || loadDraft(id))
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
-  // Desktop dictation: the words being said go into the draft where the caret was when it started, in light grey until
-  // the recording stops. `grey` is where they are. The user can move the caret and edit meanwhile: corrections of what
-  // was said are grey too.
+  /** Only the desktop shell defines this element (desktop/src-tauri/src/dictation.js): it records and transcribes. */
   const dictation = globalThis.customElements?.get('square-dictation')
-  const [grey, setGrey] = useState<[number, number] | null>(null)
-  // The draft now, including a change made since the last render: words can arrive faster than renders.
-  const draftNow = useRef(draft)
-  draftNow.current = draft
-  /** The conversation the recording began in: a first message sent meanwhile gives this view another id. */
-  const recording = useRef(id || '')
-  /** Set while the user composes a character (a dead key, an input method) or selects with the mouse, which a new text
-   * would break: the words that come meanwhile wait here. */
-  const holding = useRef<{ said?: string } | null>(null)
-  const holdMouse = () => {
-    holding.current ||= {}
-    // A drag of selected text ends without a mouseup; so may a click whose button is released elsewhere.
-    const ends = ['mouseup', 'dragend', 'blur', 'mousemove']
-    const end = (event: Event) => {
-      if (event.type === 'mousemove' && (event as MouseEvent).buttons) return
-      for (const type of ends) window.removeEventListener(type, end, true)
-      setTimeout(release)
-    }
-    for (const type of ends) window.addEventListener(type, end, true)
-  }
-  const release = () => {
-    const said = holding.current?.said
-    holding.current = null
-    if (said !== undefined && dictating.has(recording.current)) writeSaid(said, false)
-  }
-  const field = () => composer.current?.querySelector('textarea') || null
-  /** The user's last edit of the field: the text selected before it, and the draft it left. */
-  const replaced = useRef<Selected | null>(null), typed = useRef<string | null>(null)
-  /** Follow what changed the draft since the dictation last wrote it. The caret tells where only an edit of the user's
-   * ended, not a change by the page (a message sent or recalled). */
-  const follow = (session: Dictating, now: string) => typed.current === now
-    ? followEdit(session, now, field()?.selectionEnd, replaced.current) : followEdit(session, now)
-  useEffect(() => {
-    const form = composer.current
-    if (!dictation || !form) return
-    const before = (event: Event) => {
-      const { target } = event
-      if (!(target instanceof HTMLTextAreaElement)) return
-      const { value: text, selectionStart: from, selectionEnd: to } = target
-      // An undo leaves the selection it finds.
-      const kind = (event as InputEvent).inputType
-      replaced.current = from < to && kind !== 'historyUndo' && kind !== 'historyRedo' ? { text, from, to } : null
-    }
-    const after = ({ target }: Event) => { if (target instanceof HTMLTextAreaElement) typed.current = target.value }
-    form.addEventListener('beforeinput', before)
-    form.addEventListener('input', after)
-    return () => { form.removeEventListener('beforeinput', before); form.removeEventListener('input', after) }
+  // The caret of a restored draft is at its start until the user clicks in it: dictated text goes to the end.
+  useLayoutEffect(() => {
+    const box = dictation && composer.current?.querySelector('textarea')
+    if (box && document.activeElement !== box) box.setSelectionRange(box.value.length, box.value.length)
   }, [dictation])
-  /** The draft as the dictation leaves it, drawn at once: words come faster than React may choose to render. The user's
-   * caret stays where it is in the text, or `follow`s the words. */
-  const showDictated = (mark: number, next: { draft: string; caret: number }, grey: [number, number] | null, place?: (at: number) => number) => {
-    const box = field(), now = draftNow.current, focused = !!box && document.activeElement === box
-    const from = box?.selectionStart ?? 0, to = box?.selectionEnd ?? 0, direction = box?.selectionDirection, top = box?.scrollTop ?? 0
-    const follow = !focused || (from === mark && to === mark)
-    const at = place || ((at: number) => at <= mark ? Math.min(at, next.caret) : next.draft.length - (now.length - at))
-    draftNow.current = next.draft
+  /** The text goes where the caret is now, or after a message being sent, which then leaves the box. Selected text
+   * stays, and the caret of another field is left alone. */
+  const writeDictated = (text: string) => {
+    const box = composer.current?.querySelector('textarea'), now = box ? box.value : draft
+    const next = withDictated(now, box && !sending ? box.selectionEnd : now.length, text)
     flushSync(() => {
       setDraft(next.draft)
       setSelectedCall((call) => updateCall(now, next.draft, call))
-      setGrey(grey)
     })
-    if (!box) return
-    if (!grey && !focused) box.focus()
-    if (document.activeElement === box) box.setSelectionRange(follow ? next.caret : at(from), follow ? next.caret : at(to), direction)
-    if (follow) showSaid(box)
-    else box.scrollTop = top
+    const active = document.activeElement
+    if (!box || active !== box && active?.matches('input, textarea, [contenteditable]')) return
+    box.focus()
+    box.setSelectionRange(next.caret, next.caret)
   }
-  /** What was said into the draft, where the last words ended. `last` when the recording has stopped: the text is plain. */
-  const writeSaid = (said: string, last: boolean, space = false) => {
-    if (holding.current && !last) { holding.current.said = said; return }
-    if (last) holding.current = null
-    const chat = recording.current, box = field(), now = draftNow.current
-    const session = dictating.get(chat) || newDictation(now, box ? box.selectionStart : now.length)
-    follow(session, now)
-    session.said = said
-    skipCorrected(session, said)
-    const piece = session.piece, next = withSaid(session, said, last && space)
-    if (last) dictating.delete(chat)
-    else {
-      dictating.set(chat, session)
-      session.piece = { ...piece, shown: next.draft, range: next.range }
-      if (session.start === piece.range[0]) session.start = next.range[0]
-      const from = piece.before.length, to = next.draft.length - piece.after.length
-      const others = cutOut(session.written, from, now.length - piece.after.length, to - from)
-      // Joined to a part it touches, so that a part ends only where the user's own text begins.
-      session.written = to > from ? cutOut([...others, [from, to] as [number, number]].sort((a, b) => a[0] - b[0]), 0, 0, 0) : others
-    }
-    showDictated(piece.range[1], next, last ? null : greyRange(session))
-  }
-  /** Escape: what the dictation wrote goes; what the user typed or pasted stays, corrections included. */
-  const dropSaid = () => {
-    const session = dictating.get(recording.current)
-    dictating.delete(recording.current)
-    holding.current = null
-    if (!session) return setGrey(null)
-    follow(session, draftNow.current)
-    if (!session.written.length) return setGrey(null)
-    const { draft, place } = withoutWritten(draftNow.current, session.written)
-    showDictated(session.piece.range[1], { draft, caret: place(session.piece.range[1]) }, null, place)
-  }
-  /** The box's text is being sent while its dictation goes on: the next words go after that text, which leaves the box,
-   * and Escape no longer takes back the words sent. */
-  const dictateAfterSent = () => {
-    const session = dictating.get(recording.current), now = draftNow.current
-    if (!session) return
-    follow(session, now)
-    Object.assign(session, { ...newDictation(now, now.length), said: session.said, taken: session.said.length })
-    setGrey(greyRange(session))
-  }
-  useLayoutEffect(() => {
-    const session = dictating.get(recording.current)
-    if (!session || session.piece.shown === draft) return
-    follow(session, draft)
-    setGrey(greyRange(session))
-  }, [draft, id])
-  useEffect(() => {
-    const written = (event: Event) => {
-      const chat = (event as CustomEvent<string>).detail
-      if (chat === recording.current) setGrey(null) // this view stayed, only its message field left the page
-      if (chat === (id || '')) setDraft(loadDraft(id))
-    }
-    window.addEventListener(DICTATED, written)
-    return () => window.removeEventListener(DICTATED, written)
-  }, [id])
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
   // Passages of replies, and of files in the viewer beside the conversation, quoted in the next message (Reply,
   // components/ReplyQuote.tsx, FileQuote.tsx), shared with the viewer (quoteDrafts.ts); the quote whose chip was
@@ -606,6 +359,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const [think, setThink] = useState<boolean>(app.status?.defaults.think ?? true)
   const scroller = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLFormElement>(null)
+  const toMessageBox = () => composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true })
   const column = useRef<HTMLDivElement>(null)
   // The parts this view draws itself and moves when a view arrives or leaves: the conversation's sheet, the field with
   // its buttons, the chips. The parts other components draw (the text box, the start page's) are found by their class.
@@ -613,11 +367,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const fieldBox = useRef<HTMLDivElement>(null)
   const sideButtons = useRef<HTMLDivElement>(null)
   const chipsRow = useRef<HTMLDivElement>(null)
-  const pinned = useRef(true)
-  // When the conversation was last drawn anew, and when the reader last scrolled by hand (wheel, touch, key, pointer).
-  const settling = useRef(0)
-  const lastMove = useRef(0)
-  const moved = () => { lastMove.current = performance.now() }
+  const { left, pinned, settling, moved, clicked, hold, open: openAt, follow, scrolled, inside, pageKeys } = useReadingPlace(id, data?.id === id ? data?.transcript.length ?? 0 : 0, scroller, sheet)
   // The first message: this view becomes the conversation (same message box), the start page gives way, the message
   // is the first bubble until the saved transcript has it, and the title fades in when it arrives.
   const [firstMessage, setFirstMessage] = useState('')
@@ -626,7 +376,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const depart = (chatId: string, content: string) => {
     const chat = column.current
     const field = composer.current?.querySelector('.composer-field > :first-child')
-    if (chat && field && !reducedMotion()) {
+    if (content && chat && field && !reducedMotion()) {
       const rect = field.getBoundingClientRect()
       departure.current = { field: rect.bottom, width: rect.width, focused: !!composer.current?.contains(document.activeElement) }
       ghostOut([[chat.querySelector('.start-hero'), HERO_OUT], [chat.querySelector('.start-below'), BELOW_OUT]])
@@ -713,18 +463,20 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     fadeWhenShown.current = false
     if (!reducedMotion()) glide(sheet.current, RISE, { duration: RISE_TIME })
   }, [drawn])
-  // A long conversation is drawn from its end: the last turns first (what the reader sees, at the bottom), the
-  // earlier ones right after that first paint, without a jump (the column is held at the bottom meanwhile).
+  // A long conversation is drawn from its end: the last turns first (what the reader sees), the earlier ones right
+  // after that first paint, without a jump (the view is held in place meanwhile).
   const transcriptItems = data?.transcript
   const tail = useMemo(() => tailStart(transcriptItems || []), [transcriptItems])
   const [whole, setWhole] = useState(false)
   useEffect(() => {
-    if (whole || !tail) return
+    if (whole || !drawn) return
+    // All of it is on the page already: it stays, however long the conversation grows.
+    if (!tail) { setWhole(true); return }
     let timer = 0
     const frame = requestAnimationFrame(() => { timer = window.setTimeout(() => startTransition(() => setWhole(true)), 0) })
     return () => { cancelAnimationFrame(frame); window.clearTimeout(timer) }
-  }, [whole, tail])
-  const from = whole ? 0 : tail
+  }, [whole, tail, drawn])
+  const from = whole || left && left.turn < tail ? 0 : tail
   // A view that is replaced remembers where its field is, for the view that follows. A start page that is replaced
   // (a conversation opened from the list) gives way as it does for a first message.
   const shownId = useRef(id)
@@ -759,7 +511,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     if (!window.matchMedia?.('(pointer: fine)').matches) return
     const active = document.activeElement
     if (active && active !== document.body && !active.closest('.sidebar, .composer')) return
-    composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true })
+    toMessageBox()
   }, [id])
   const sawBusy = useRef(false)
   useEffect(() => {
@@ -787,24 +539,35 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   useEffect(() => { if (data?.id === id) applyConversationState(data?.conversation_state) }, [data, id])
   const conversation = id && mode === 'free' ? app.conversationStates[id] || (data?.id === id ? data.conversation_state : undefined) : undefined
 
+  const liveSize = lives.reduce((sum, { live }) => sum + live.steps.reduce((n, step) => n + (step.type === 'call' ? step.text.length + step.thinking.length + (step.done?.length ?? 0) : 1), 0), 0)
+  const free = mode === 'free'
+  const paused = free && assistantResumable(data)
+  // Whether it is at rest: nothing at work, paused or asked in it, and it has an answer. Decided when the conversation is
+  // first drawn, then once more when the server has said what is in it and what is at work: the first drawing may be
+  // of a copy read before its answer was written.
+  const atRest = useRef(false)
+  const openedFrom = useRef('')
+  const source = !drawn ? '' : loaded && workKnown(app) ? 'server' : 'copy'
+  if (source !== openedFrom.current && openedFrom.current !== 'server') {
+    openedFrom.current = source
+    atRest.current = drawn && !atWork && !paused && !routing && openCard(data.transcript) === undefined
+      && !!data.transcript.length && data.transcript.at(-1)!.role !== 'user'
+  }
+  useLayoutEffect(() => { if (drawn) openAt(atRest.current, data.transcript.length) }, [openedFrom.current])
   // Follow new output while the reader is at the bottom; never yank them back up.
-  const liveSize = lives.reduce((sum, { live }) => sum + live.steps.reduce((n, step) => n + (step.type === 'call' ? step.text.length + step.thinking.length : 1), 0), 0)
-  useLayoutEffect(() => {
-    const element = scroller.current
-    if (element && pinned.current) element.scrollTop = element.scrollHeight
-  }, [data, liveSize, routing, from])
-  useLayoutEffect(() => { settling.current = performance.now() }, [id, drawn, from])
-  // And while what is already there settles: a long message put on the page section by section from its end
-  // (Markdown) grows upwards, and the reader at the bottom must stay there.
+  useLayoutEffect(follow, [data, liveSize, routing, from])
+  useLayoutEffect(() => { settling.current = performance.now() }, [id, drawn, from, openedFrom.current])
+  // And while what is already there settles: a long message is put on the page section by section (Markdown), what is
+  // under the view (the message box, a panel) takes more room or less, and the reader must stay where they are.
   useEffect(() => {
-    const element = scroller.current, inner = sheet.current
-    if (!element || !inner || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => { if (pinned.current) element.scrollTop = element.scrollHeight })
+    const el = scroller.current, inner = sheet.current
+    if (!el || !inner || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(hold)
     observer.observe(inner)
+    observer.observe(el)
     return () => observer.disconnect()
   }, [id])
 
-  const free = mode === 'free'
   // A new conversation is the start page until its first message is sent; in a project, the project's page.
   const start = !id
   const startProject = start ? app.projects?.find((item) => item.id === currentProject) : undefined
@@ -813,7 +576,6 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const missingProject = start && !!route.project && !!app.projects && !app.projects.some((item) => item.id === route.project)
   const awaitingProject = start && !!route.project && !missingProject && currentProject !== route.project
   const hasImages = attachments.some(isImagePath)
-  const paused = free && assistantResumable(data)
   const pausedInvestigation = paused && !!data?.investigation?.current
   const thinking = currentThinking(app)
   // An Assistant conversation's box is never blocked by work: a message is saved at once and read by the
@@ -831,7 +593,15 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const answerCard = async (answers: CardAnswers) => {
     if (!id) return 'This conversation is not saved yet.'
     try {
-      await api.answer(id, answers, { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined })
+      const settings = { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined }
+      const native = window as Window & {
+        squareDesktopAnswer?: (chat: string, answer: object) => Promise<string | undefined>
+        squareCodePending?: (answering: boolean) => string
+      }
+      const hold = native.squareCodePending?.(true)
+      if (hold) return hold
+      const receipt = await native.squareDesktopAnswer?.(id, { answers, ...settings }).catch(() => undefined)
+      await api.answer(id, answers, settings, receipt)
       pinned.current = true
       return null
     } catch (reason) {
@@ -875,9 +645,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     const fromBox = text === undefined
     // Capture only direct composer submissions while the trusted event is still active.
     // The launcher signs one submission before the server can start its first tool call.
-    const registerTurn = free && fromBox && !modeCall
-      ? (window as Window & { squareDesktopTurn?: (body: string) => ((id: string, message: object) => Promise<string | undefined>) | undefined }).squareDesktopTurn?.(body)
-      : undefined
+    const native = window as Window & {
+      squareDesktopTurn?: (body: string) => ((id: string, message: object) => Promise<string | undefined>) | undefined
+      squareCodePending?: () => string
+      squareCodeSent?: (receipt: string) => void
+    }
+    const code = free && native.squareCodePending?.()
+    const registerTurn = free && fromBox && !modeCall ? native.squareDesktopTurn?.(body) : undefined
     const submitted = new Set(fromBox || reply ? attachments : [])
     // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
     const sent = fromBox ? draft : ''
@@ -886,12 +660,12 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       return upload ? [upload] : []
     })
     inFlight.current = new Set(uploads)
-    if (fromBox) dictateAfterSent()
     setSending(true)
     setSendError('')
     setBusyError(false)
     let delivered = false
     try {
+      if (code && !registerTurn) throw new Error(code)
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
       // A file quoted (Reply in the viewer) goes with the message too, as an attachment, when it is in the open folder.
@@ -905,7 +679,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       if (free) {
         // An unavailable launcher falls back to manual review. Send the message only once.
         const submission = registerTurn ? await registerTurn(chatId, message).catch(() => undefined) : undefined
+        if (code && (!submission || !('desktop_inspection' in message))) {
+          throw new Error('The focus chosen for this message could not be checked. Choose it again from the folder, then send again.')
+        }
         await api.route(chatId, message, modeCall, submission)
+        if (code && submission) native.squareCodeSent?.(submission)
       } else await api.send(chatId, message)
       if ((text === undefined || reply) && typed.trim()) rememberMessage(typed)
       if (sentQuotes.length) setQuotes((now) => now.filter((quote) => !sentQuotes.includes(quote)))
@@ -949,6 +727,24 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     return delivered
   }
   const submit = (event: FormEvent) => { event.preventDefault(); send() }
+  const [browser, setBrowser] = useState<'files' | 'workspace' | null>(null)
+  // A checkout belongs to a real conversation, never to the shared start page.
+  // Adopt the new chat without sending, clearing the draft or moving uploads.
+  const prepareFolder = async (event: CustomEvent<(chat: string) => void>) => {
+    if (id || sending || resuming || projectSaving || uploading || workBlocks || !commands) return
+    setSending(true)
+    setSendError('')
+    try {
+      const target = createdChat.current || (await api.createChat(mode, think, newProject, app.selectedModel?.id)).id
+      if (departed.current) return
+      createdChat.current = target
+      adoptNewQuotes(target)
+      saveDraft(null, '')
+      event.detail(target)
+      depart(target, '')
+    } catch (reason) { setSendError((reason as Error).message) }
+    finally { setSending(false) }
+  }
   const changeProject = async (project: string | null) => {
     if (sending || resuming || projectSaving || work.blocked) return
     const chatId = id || createdChat.current
@@ -973,21 +769,41 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setThink(value)
     if (id) api.chatSettings(id, { think: value }).catch((reason: Error) => setSendError(reason.message))
   }
+  // The replies that have not ended, and the paused one that cannot be resumed, because it has read the linked folder.
+  const openChains = data?.conversation_state?.chains
+  const again = paused ? openChains?.find((chain) => chain.private) : undefined
+  // The message a reply answers can go back in the box, when it is empty, to be sent again: its words, files and passages.
+  // The answers to a card of questions go back on the card, which is open again (Transcript), not here.
+  // Stop and Resume may finish after another draft was started, sent or cleared.
+  // Invalidate the whole restore together on any edit or when leaving the conversation.
+  const draftVersion = useRef(0)
+  useLayoutEffect(() => () => { draftVersion.current++ }, [id, draft, selectedCall, attachments, quotes, uploading, sending])
+  const boxEmpty = !draft.trim() && !attachments.length && !quotes.length && !uploading && !sending
+  const messageOf = (chain: string) => !boxEmpty ? -1
+    : transcript.findIndex((item) => item.role === 'user' && !item.starts && !item.answers && item.chain === chain)
+  const putBack = (chain: string) => {
+    const at = messageOf(chain)
+    if (at < 0) return
+    const item = transcript[at], text = asTyped(transcript, at)
+    setDraft(text)
+    setSelectedCall(free ? typedCall(text, true) : null)
+    setAttachments((item.attached_files || []).filter((path) => !item.quote_only?.includes(path)))
+    setQuotes(item.quotes || [])
+  }
   // Pause, Resume and Stop beside the message box: Pause all, Resume all and Stop all of the conversation (the reply
   // being written and every job). A refusal brings the current state, and the buttons redraw from it. A first reply
-  // that had started nothing, stopped, gives its message back to an empty box.
+  // that had started nothing, stopped, gives its message back, and so does one that cannot be resumed.
   const control = async (action: 'pause' | 'resume' | 'stop') => {
     if (!id || acting) return
     setActing(action)
     setSendError('')
     const stopped = action === 'stop' && step?.live ? step : undefined
+    const version = draftVersion.current
     try {
       const result = await conversationAction(id, action, conversation?.version)
-      if (stopped?.kind === 'first' && stopped.chain && !result.state.chains?.some((chain) => chain.id === stopped.chain && chain.runs.length)) {
-        const message = transcript.find((item) => item.role === 'user' && !item.starts && item.chain === stopped.chain)
-        // The answers to a card of questions go back on the card, which is open again (Transcript), not here.
-        if (message?.content && !message.answers) setDraft((now) => now.trim() ? now : message.content)
-      }
+      if (version !== draftVersion.current) return
+      if (stopped?.kind === 'first' && stopped.chain && !result.state.chains?.some((chain) => chain.id === stopped.chain && chain.runs.length)) putBack(stopped.chain)
+      if (action === 'resume' && again) { putBack(again.id); toMessageBox() }
     } catch (reason) { setSendError((reason as Error).message) } finally { setActing(null) }
   }
   // Start the Proof offered under a reply that says the problem is open (the start of its proposed run): false when
@@ -1011,9 +827,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const transcript = data?.transcript || []
   // The chain of the Assistant's reply being written, and the messages sent meanwhile that wait for theirs.
   const liveChain = conversation?.step?.live ? conversation.step.chain : null
-  const queued = useMemo(() => free ? queuedMessages(transcript, liveChain) : [], [free, transcript, liveChain])
-  // While paused, the last pause notice is said once, in the line under the conversation, with its time.
-  const pauseNotice = paused && !ours ? transcript.map((item) => item.role === 'notice' && item.content.startsWith(PAUSE_NOTICE)).lastIndexOf(true) : -1
+  const waitingChains = conversation?.queued_messages
+  const queued = useMemo(() => free ? queuedMessages(transcript, liveChain, waitingChains) : [], [free, transcript, liveChain, waitingChains])
+  // While paused, the pause is said once, in the line under the conversation, with its time. That of a reply which has
+  // ended since, or was resumed and then cut by an error, stays where it happened.
+  const lastWord = paused && !ours ? transcript.map((item) => item.role === 'notice' && !item.memory
+    && (!item.chain || !openChains || openChains.some((chain) => chain.id === item.chain))).lastIndexOf(true) : -1
+  const pauseNotice = lastWord >= 0 && isPause(transcript[lastWord].content) ? lastWord : -1
   const pausedAt = pauseNotice >= 0 ? clock(transcript[pauseNotice].time || '') : ''
   // ↑ in an empty message box recalls what was sent: this conversation's messages, or this tab's in a new one.
   const sentHere = useMemo(() => sentMessages(data?.transcript || []), [data?.transcript])
@@ -1057,20 +877,67 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     window.addEventListener(QUOTE_SEND, heard)
     return () => window.removeEventListener(QUOTE_SEND, heard)
   }, [])
+  // Ask again, on the page of a worker that ended without its result: the message it came from, as it was typed.
+  const askAgain = useEffectEvent((event: Event) => {
+    const { chat, card } = (event as CustomEvent<AskAgain>).detail
+    if (chat !== id) return
+    // The message of the card's own chain: one sent while the reply was being written can stand between them.
+    const { chain } = transcript[card] || {}, typed = (item: TranscriptItem) => item.role === 'user' && !item.starts && !item.answers && !!item.content.trim()
+    let at = chain ? transcript.findIndex((item) => typed(item) && item.chain === chain) : -1
+    if (at < 0) at = transcript.slice(0, card).map(typed).lastIndexOf(true)
+    if (at < 0) return
+    const next = joinDraft(draft, asTyped(transcript, at))
+    setDraft(next)
+    setSelectedCall(free ? typedCall(next, true) : null)
+    showConversation(chat)
+    composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
+  })
+  useEffect(() => {
+    const heard = (event: Event) => askAgain(event)
+    window.addEventListener(ASK_AGAIN, heard)
+    return () => window.removeEventListener(ASK_AGAIN, heard)
+  }, [])
+  const tryExample = (example: string) => {
+    if (!givesWay(draft)) return
+    setDraft(example)
+    const field = composer.current?.querySelector<HTMLTextAreaElement>('textarea')
+    field?.focus()
+    // Its end, once the text is in the field: what follows is what changes it.
+    requestAnimationFrame(() => field?.setSelectionRange(example.length, example.length))
+  }
+  // A worker's page sends to this conversation (the corrections ticked on a typo check's). The same function on every
+  // render: a new one would render the page's whole report again.
+  const sender = useRef(send)
+  useEffect(() => { sender.current = send })
+  const sendFromPage = useCallback(async (text: string) => {
+    const sent = await sender.current(text)
+    if (sent && id) showConversation(id)
+    return !!sent
+  }, [id])
 
   const title = (data?.id === id && data?.title) || app.chats?.find((chat) => chat.id === id)?.title || ''
   const commands = free && (start || (data?.id === id && !data?.notes)) && globalThis.customElements?.get('square-commands')
+  const desktop = !!(commands && globalThis.customElements?.get('square-command-folder'))
   // The chips: above the field in a conversation; below it on the start page, with Send at the end of the line.
-  const chips = <div key="chips" className="composer-top" ref={chipsRow}>
-    <WorkspaceSwitch />
-    <ProjectSelector value={currentProject} onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />
-    <AttachMenu label="Attach files" disabled={sending || projectSaving || workBlocks}
+  const chips = <div key="chips" className={desktop ? 'composer-top desktop-tools' : 'composer-top'} ref={chipsRow}>
+    {desktop && <button type="button" className="composer-chip" title="Browse files in the Square workspace"
+      aria-haspopup="dialog" onClick={() => setBrowser('files')}><FileIcon size={16} /> Files</button>}
+    {desktop
+      ? createElement('square-command-folder', {
+          className: 'workspace-switch', chat: id || '', onnewfolder: prepareFolder,
+          onworkspace: () => setBrowser('workspace'), oncompose: toMessageBox,
+        })
+      : <WorkspaceSwitch />}
+    {browser === 'files' && <FilesDialog onClose={() => setBrowser(null)} />}
+    {browser === 'workspace' && <FolderBrowser onClose={() => setBrowser(null)} />}
+    {(!desktop || currentProject || !!app.projects?.length) && <ProjectSelector value={currentProject}
+      onChange={(project) => { void changeProject(project) }} disabled={sending || resuming || projectSaving || work.blocked || (!!id && !data)} />}
+    <AttachMenu label="Attach files" compact={desktop} disabled={sending || projectSaving || workBlocks}
       attached={attachments} onAttach={(paths) => setAttachments((items) => [...new Set([...items, ...paths])])}
       startFolder={app.projects?.find((item) => item.id === currentProject)?.folder} projectId={currentProject} />
     {!free && <Toggle label="Thinking" checked={think} onChange={changeThink} />}
     <span className="composer-top-space" />
     {commands && createElement('square-command-mode', { key: 'mode', chat: id || '' })}
-    {thinking && <ReasoningMenu level={thinking} allowed={app.selectedModel?.reasoning_efforts} />}
     {start && <button type="submit" className="btn btn-primary composer-send composer-send-start"
       disabled={blocked || sending || projectSaving || !!uploading || (!draft.trim() && !hasImages) || (hasImages && !app.status?.image_support)}>
       {uploading ? 'Uploading…' : 'Send'}</button>}
@@ -1080,6 +947,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   return (
     <MathMacrosProvider definitions={data?.math_macros}>
     <LaterRevisions.Provider value={later}>
+    <ConversationTicks transcript={data?.transcript} sendable={sendable}>
     <div className="chat-workspace">
     <div className={'chat' + (start ? ' chat-start' : '')} ref={column}>
       {/* The start page scrolls as a whole column: its thin bar is the column's, not the inner sheet's. */}
@@ -1090,14 +958,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         onEditEnd={endEdit}
         onQuote={(quote) => {
           setQuotes((now) => [...now, quote])
-          composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true })
+          toMessageBox()
         }}
         onSend={(quote, text) => { void send(text, undefined, quote) }} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
         {!start && (free ? <StatusPill {...assistantPill(conversation, routing ? own?.task.started ?? null : undefined,
-          paused, commandActivity(own?.live)?.text)} />
+          paused, commandActivity(own?.live))} />
           : <StatusPill started={ours || routing ? task?.started ?? null : undefined} paused={paused && !ours}
             queued={!!work.queued && !ours && !routing} />)}
         <span className="chat-titlebar-space" />
@@ -1107,25 +975,20 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         </div>
       </header>
       <div key="scroll" className="chat-scroll sheet paper" ref={scroller}
-        onWheel={moved} onTouchMove={moved} onPointerDown={moved} onKeyDown={moved}
-        onScroll={(event) => {
-          // While a conversation just drawn settles, only the reader's own scrolling takes them away from its end:
-          // the browser moving the view as content arrives above (Firefox does) must not.
-          const el = event.currentTarget, near = el.scrollHeight - el.scrollTop - el.clientHeight < 80, now = performance.now()
-          if (near || now - settling.current > 1500 || now - lastMove.current < 400) pinned.current = near
-        }}>
+        onWheel={moved} onTouchMove={moved} onPointerDown={moved} onPointerMove={(event) => { if (event.buttons) moved() }} onKeyDown={moved}
+        onClickCapture={clicked} onScroll={scrolled}>
         <ScrollThumb key="thumb" />
-        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')} ref={sheet}>
+        {start ? startProject ? <ProjectHero key={startProject.id} project={startProject} /> : awaitingProject ? null : <StartHero /> : <KeepsPlace of={scroller}><div className={'sheet-inner chat-inner' + (from ? ' chat-inner-tail' : '')} ref={sheet}>
           {error && <ErrorNote>{error}</ErrorNote>}
           {!data && !error && !firstMessage && <Loading />}
           {firstMessage && !transcript.some((item) => item.role === 'user') && !lives.some(({ live }) => live.user) &&
             <div className="turn"><UserMessage item={{ role: 'user', content: firstMessage, time: '' }} /></div>}
           {data && !transcript.length && !lives.length && !routing && !firstMessage && <Intro mode={mode} onPick={(text) => { setDraft(text); setSelectedCall(null) }} />}
-          {id && <Transcript items={transcript} from={from} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
+          {id && <Transcript items={transcript} from={from} fromStart={atRest.current} inside={inside} mode={mode} chatId={id} lanes={agentLanes} plan={data?.investigation} runStates={data?.run_states}
             waiting={data?.waiting_for_results} hiddenPause={pauseNotice} running={ours} office={data?.office_outputs}
             onAnswer={free && !sending ? async (text, button) => { await send(text, button) } : undefined}
             onCard={free ? answerCard : undefined}
-            onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain}
+            onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain} queued={waitingChains} unsaved={unsaved}
             onSend={free && !sending ? (text) => send(text) : undefined} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
           {routing && !lives.some((turn) => free ? turn.own : true) && (
@@ -1139,18 +1002,22 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           {lives.map((turn) => <LiveTurnView key={turn.id} live={turn.live} mode={mode} investigating={!turn.own && !!data?.investigation?.current}
             agentsWorking={!turn.own && agentLanes.some(activeAgent)} waitingForOutput={turn.waiting} running={turn.running} started={turn.started} />)}
           {commands && createElement('square-command-trace', { key: 'unclaimed', chat: id })}
-          {free && data?.assistant_progress && !agentLanes.some(activeAgent) && <div className="entry">
+          {/* While work runs, and afterwards only what it left unfinished: a count that is complete says nothing more. */}
+          {free && data?.assistant_progress && (ours || !finishedWell(data.assistant_progress, data.assistant_status || '')) && !agentLanes.some(activeAgent) && <div className="entry">
             <span className="in-margin" />
             <WorkProgressNote progress={data.assistant_progress} status={data.assistant_status || ''} running={ours} />
           </div>}
           {paused && !ours && (
             <div className="entry message message-model">
-              <ModelMark title={pausedInvestigation ? 'Investigation' : undefined} />
+              <ModelMark title={pausedInvestigation ? workerName('investigate') : undefined} />
               <div>
                 {/* One line: when it paused (the notice in the transcript is not repeated above) and what can be done. */}
                 <p className="notice">{pausedAt ? `Paused at ${pausedAt}. ` : ''}{pausedInvestigation
                   ? (pausedAt ? 'Resume the plan or finish with a report on the evidence collected so far.' : 'The investigation is paused. Resume the plan or finish with a report on the evidence collected so far.')
-                  : (pausedAt ? 'Resume continues its saved work and Stop ends it. A new message is answered meanwhile.' : 'The assistant is paused. Resume continues its saved work and Stop ends it. A new message is answered meanwhile.')}</p>
+                  : (pausedAt ? '' : 'The assistant is paused. ') + (again ? 'Its permission to read the folder has ended, so it cannot go on from here. '
+                      + (messageOf(again.id) < 0 ? 'Stop ends it. Send a new message to continue.' : 'Resume puts your message back in the box, to send again.')
+                    : 'Resume continues its saved work and Stop ends it. A new message is answered meanwhile.')}
+                  {pauseNotice >= 0 && transcript[pauseNotice].content.startsWith(COMMANDS_PAUSE) && ' A command that was already running goes on: stop it on its own line.'}</p>
                 {pausedInvestigation && <button type="button" className="btn btn-quiet btn-small" disabled={resuming || work.blocked}
                   onClick={stopInvestigation}>Stop and report</button>}
               </div>
@@ -1162,11 +1029,11 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             <UserMessage item={item} />
             <p className="message-queued-tag">Queued</p>
           </div>)}
-        </div>}
+        </div></KeepsPlace>}
       </div>
       {/* Only the desktop shell defines this element and handles command decisions. */}
       {commands && createElement('square-commands', { key: 'commands', chat: id || '' })}
-      <form key="composer" className="composer" ref={composer} onSubmit={submit}>
+      <form key="composer" className="composer" ref={composer} onSubmit={submit} onKeyDown={pageKeys}>
         {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
@@ -1186,9 +1053,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
         {/* While work runs, Enter still sends a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
-        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '') + (dictation ? ' composer-field-dictation' : '')} ref={fieldBox}
-          onCompositionStart={() => { holding.current ||= {} }} onCompositionEnd={() => setTimeout(release)}
-          onMouseDown={holdMouse}>
+        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '') + (dictation ? ' composer-field-dictation' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
               : free && (conversation?.busy || conversation?.step?.live) ? 'You can still chat with Square Harness while a process is running.' : undefined}
@@ -1227,23 +1092,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             </button>
           )}
           </div>}
-          {grey && <DictationGhost key="ghost" draft={draft} grey={grey} />}
-          {/* Only the desktop shell defines this element; it records and transcribes, the text is written here. */}
-          {dictation && createElement('square-dictation', {
-            key: 'dictation', chat: id || '',
-            ondictationstart: () => {
-              const box = field(), session = newDictation(draftNow.current, box?.selectionStart ?? draftNow.current.length)
-              // Text selected beforehand stays: left selected, the next key would replace it.
-              box?.setSelectionRange(box.selectionStart, box.selectionStart)
-              holding.current = null
-              recording.current = id || ''
-              dictating.set(recording.current, session)
-              setGrey(session.piece.range)
-            },
-            ondictationpartial: (event: CustomEvent<{ text: string }>) => writeSaid(event.detail.text, false),
-            ondictation: (event: CustomEvent<{ text: string; space?: boolean }>) => writeSaid(event.detail.text, true, !!event.detail.space),
-            ondictationcancel: () => dropSaid(),
-          })}
+          {dictation && createElement('square-dictation', { key: 'dictation', chat: id || '',
+            ondictation: (event: CustomEvent<{ text: string }>) => writeDictated(event.detail.text) })}
         </div>
         {start && chips}
         </div>
@@ -1253,14 +1103,15 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         {!blocked && capacityFull(app.snapshot, app.status) && <BusyNote queue />}
         <ErrorNote>{sendError || (!errorInChat && taskError)}</ErrorNote>
       </form>
-      {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <SkillShowcase key="below" paused={!!draft.trim()} />)}
+      {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <TaskShowcase key="below" paused={!!draft.trim()} onTry={tryExample} />)}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
-    {data ? <WorkPanel key={data.id} chat={data} /> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} />
+    {data ? <SendFromPage.Provider value={free && !data.notes ? sendFromPage : undefined}><WorkPanel key={data.id} chat={data} fresh={!!loaded} /></SendFromPage.Provider> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} />
       // The notebook's place is kept while the conversation is read, so that nothing changes width when it arrives.
       : id && route.panel && window.matchMedia(NOTEBOOK_BESIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
         style={{ width: clampPanel(workPreferences().width ?? 500) }} /> : null}
     </div>
+    </ConversationTicks>
     </LaterRevisions.Provider>
     </MathMacrosProvider>
   )
@@ -1268,8 +1119,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
 
 /** An Assistant conversation's title-bar state (7.5): "Answering" while a reply is being written, "Running" while
  * its runs work, else "Paused", else "Scheduled". `routed`: the start of a message being saved, before any state. */
-function assistantPill(state: ConversationState | undefined, routed: number | null | undefined, paused: boolean, command?: string) {
-  if (command) return { started: null, word: command, paused: false, queued: false }
+function assistantPill(state: ConversationState | undefined, routed: number | null | undefined, paused: boolean, command?: ReturnType<typeof commandActivity>) {
+  if (command) return { started: null, word: command.text, mark: command.variant, paused: false, queued: false }
   const at = (stamp?: string | null) => stamp ? Date.parse(stamp) / 1000 : null
   if (state?.step?.live) return { started: at(state.step.started_at) ?? routed ?? null, word: 'Answering', paused: false, queued: false }
   if (state?.busy) return { started: at(state.busy_since), word: 'Running', paused: false, queued: false }
@@ -1280,13 +1131,13 @@ function assistantPill(state: ConversationState | undefined, routed: number | nu
 }
 
 /** The conversation's state in its title bar: how long its work has run, or that it is paused or queued. */
-function StatusPill({ started, paused, queued, word = 'Running', scheduled = false }: { started?: number | null; paused: boolean
-  queued: boolean; word?: string; scheduled?: boolean }) {
+function StatusPill({ started, paused, queued, word = 'Running', mark = 'running', scheduled = false }: { started?: number | null; paused: boolean
+  queued: boolean; word?: string; mark?: Variant; scheduled?: boolean }) {
   const now = useNow()
   // Each state has its square, so that the chip still says it when a narrow title bar keeps only the mark.
   if (started !== undefined) {
     const text = word + (started ? ', ' + elapsed(now / 1000 - started) : '')
-    return <span className="status-pill" role="status" title={text}><Square variant="running" size={14} /><span className="status-pill-text">{text}</span></span>
+    return <span className="status-pill" role="status" title={text}><Square variant={mark} size={14} /><span className="status-pill-text">{text}</span></span>
   }
   if (paused) return <span className="status-pill status-pill-quiet" role="status" title="Paused"><Square variant="paused" size={14} /><span className="status-pill-text">Paused</span></span>
   if (queued) return <span className="status-pill status-pill-quiet" role="status" title="Queued"><Square variant="ready" size={14} /><span className="status-pill-text">Queued</span></span>
@@ -1303,7 +1154,7 @@ function Intro({ mode, onPick }: { mode: ChatMode; onPick: (text: string) => voi
         <h1 className="page-title">{intro.title}</h1>
         <p className="lede">{intro.text}</p>
         {mode === 'free' && <>
-          <p className="muted intro-about">See the <a href={href('about')}>About</a> page for the available skills.</p>
+          <p className="muted intro-about">See <a href={href('about')}>Tips</a> for examples and the workers.</p>
           <p className="muted small intro-feedback">Found an issue or have an idea? <button type="button" className="link-btn" onClick={() => window.dispatchEvent(new Event('square-feedback'))}>Send feedback</button>.</p>
         </>}
         {intro.examples.length > 0 && <div className="examples">
@@ -1321,13 +1172,23 @@ function Intro({ mode, onPick }: { mode: ChatMode; onPick: (text: string) => voi
 type Step = { item: TranscriptItem; index: number }
 type Turn = { start: number; user?: TranscriptItem; steps: Step[] }
 
+/** Whether a message sent while the Assistant was busy still waits for its turn (`queued`: the chains the server says
+ * wait; unknown before its first word). */
+const waits = (item: TranscriptItem, liveChain?: string | null, queued?: string[]) =>
+  !item.discarded && item.chain !== liveChain && (!queued || queued.includes(item.chain!))
+
 /** The order the transcript is drawn in. A message sent while another reply was being written (`during_step`) is saved
  * at once, before that reply's items: it is drawn where its own answer begins, after the reply that was in progress;
- * until its own reply starts it is not drawn here but at the bottom, marked Queued (queuedMessages). Indices stay
- * those of the transcript (cards and lanes find their items by them). */
-function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[] {
+ * until its own reply starts it is not drawn here but at the bottom, marked Queued (queuedMessages). One without a
+ * reply of its own (withdrawn, or handed over to a newer message, whose reply answers both) is drawn before the next
+ * message. Indices stay those of the transcript (cards and lanes find their items by them). */
+function displayOrder(items: TranscriptItem[], liveChain?: string | null, queued?: string[]): Step[] {
   const steps: Step[] = []
-  const last: Step[] = []
+  let alone: Step[] = []
+  const before = (index: number) => {
+    steps.push(...alone.filter((step) => step.index < index))
+    alone = alone.filter((step) => step.index > index)
+  }
   const pending = new Map<string, Step>()
   items.forEach((item, index) => {
     // The card shows the cancellation. A discarded start never launched a worker.
@@ -1335,24 +1196,25 @@ function displayOrder(items: TranscriptItem[], liveChain?: string | null): Step[
     const chain = item.chain
     if (item.role === 'user' && item.during_step && chain) {
       if (items.some((other, at) => at > index && other.chain === chain)) pending.set(chain, { item, index })
-      else if (liveChain === chain || item.discarded) last.push({ item, index })
+      else if (!waits(item, liveChain, queued)) alone.push({ item, index })
       return
     }
     const message = chain ? pending.get(chain) : undefined
     if (message) {
+      before(message.index)
       steps.push(message)
       pending.delete(chain!)
-    }
+    } else if (item.role === 'user') before(index)
     steps.push({ item, index })
   })
-  return [...steps, ...last]
+  return [...steps, ...alone]
 }
 
 /** The messages sent while the Assistant was busy whose own reply has not started (displayOrder leaves them out). */
-function queuedMessages(items: TranscriptItem[], liveChain?: string | null): TranscriptItem[] {
+function queuedMessages(items: TranscriptItem[], liveChain?: string | null, queued?: string[]): TranscriptItem[] {
   // Generated starts already show their status and Cancel on the job card.
-  return items.filter((item, index) => item.role === 'user' && !item.starts && item.during_step && !!item.chain && !item.discarded
-    && item.chain !== liveChain && !items.some((other, at) => at > index && other.chain === item.chain))
+  return items.filter((item, index) => item.role === 'user' && !item.starts && item.during_step && !!item.chain
+    && waits(item, liveChain, queued) && !items.some((other, at) => at > index && other.chain === item.chain))
 }
 
 function group(ordered: Step[]): Turn[] {
@@ -1379,8 +1241,12 @@ function tailStart(items: TranscriptItem[]) {
   return turn
 }
 
-function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onCard, onOffer, liveChain, onSend }: {
+function Transcript({ items, from = 0, fromStart, inside, mode, chatId, lanes, plan, runStates, waiting, hiddenPause, running, office, onAnswer, onCard, onOffer, liveChain, queued, unsaved, onSend }: {
   items: TranscriptItem[]; from?: number; mode: ChatMode; chatId: string; lanes: AgentLane[]; plan?: Chat['investigation']
+  /** The conversation opened at the start of its last answer: that answer is put on the page from its start. */
+  fromStart?: boolean
+  /** Whether the reader is inside the reply whose saved text comes (useReadingPlace). */
+  inside?: () => boolean
   /** Sends what the user gave on the open card of questions; resolves to an error to show, or to null. */
   onCard?: (answers: CardAnswers) => Promise<string | null>
   runStates?: Chat['run_states']
@@ -1391,10 +1257,14 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   onOffer?: (run: string) => Promise<boolean>
   /** The chain of the Assistant's reply being written, if any: a message sent during it waits, undrawn, for it. */
   liveChain?: string | null
+  /** The chains of the messages whose turn has not come. */
+  queued?: string[]
+  /** What the reply to a message did so far and has not saved. Undefined while it is being written: its live turn says it. */
+  unsaved: (chain: string) => LiveStep[] | undefined
   /** Sends a message for the user from any reply (a typo check's ticked corrections). Absent while a message is being sent. */
   onSend?: (text: string) => Promise<boolean>
 }) {
-  const turns = group(displayOrder(items, liveChain))
+  const turns = group(displayOrder(items, liveChain, queued))
   const open = openCard(items)
   // The last discarded send returns its answers to the open card.
   const returned = open === undefined ? undefined : items.filter((item) => item.role === 'user' && item.discarded && item.answers?.reply === open).at(-1)
@@ -1415,6 +1285,8 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
       if (at !== undefined) reviewOffers.set(at, [...(reviewOffers.get(at) || []), ...jobs])
     }
   }
+  const delivered = deliveredFiles(turns)
+  const behind = workersBehind(turns, plan ? [] : lanes)
   // Which message a card or reply answers (7.6 of the stage-3 specification): its chain's user item.
   const users = new Map<string, TranscriptItem>()
   for (const item of items) if (item.role === 'user' && item.chain) users.set(item.chain, item)
@@ -1422,7 +1294,7 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
     const user = users.get(chain)
     if (!user) return ''
     if (user.starts) return 'For the card you started'
-    const words = (user.content || '').replace(/\s+/g, ' ').trim()
+    const words = (user.bare_call ? asTyped(items, items.indexOf(user)) : user.content || '').replace(/\s+/g, ' ').trim()
     return `For your message “${words.length > 80 ? words.slice(0, 80) + '…' : words}”`
   }
   const officeByTurn = new Map<number, OfficeOutput[]>()
@@ -1466,39 +1338,63 @@ function Transcript({ items, from = 0, mode, chatId, lanes, plan, runStates, wai
   }
   return (
     <>
-      {turns.map((turn, index) => index < from ? null : (
-        <div key={index} className="turn">
+      {turns.map((turn, index) => {
+        if (index < from) return null
+        const chain = turn.user?.chain, kept = chain ? unsaved(chain) : undefined
+        // What a reply that is not saved did comes before how it ended: an answer cut short, an error, a stop.
+        const end = !kept?.length ? turn.steps.length
+          : turn.steps.map(({ item }) => !item.discarded && (item.role !== 'notice' || !!item.memory || isPause(item.content))).lastIndexOf(true) + 1
+        const saved = (steps: Step[], office?: OfficeOutput[]) => <ModelSteps steps={steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
+          turnChain={chain} unsaved={kept && !kept.length} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers} delivered={delivered} behind={behind}
+          hiddenPause={hiddenPause} running={running && index === turns.length - 1} last={index === turns.length - 1} fromStart={fromStart && index === turns.length - 1} atOnce={inside} office={office}
+          onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend}
+          openCard={open} returned={returned} onCard={onCard} />
+        return <div key={index} className="turn" data-turn={index}>
           {turn.user && (turn.user.starts ? <StartLine item={turn.user} />
             : <UserMessage item={turn.user} card={turn.user.answers ? items[turn.user.answers.reply]?.questions : undefined}
                 call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
-          <ModelSteps steps={turn.steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
-            turnChain={turn.user?.chain} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers}
-            hiddenPause={hiddenPause} running={running && index === turns.length - 1} office={officeByTurn.get(turn.start)}
-            onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend}
-            openCard={open} returned={returned} onCard={onCard} />
+          {saved(turn.steps.slice(0, end), officeByTurn.get(turn.start))}
+          {chain && !!kept?.length && <UnsavedReply chatId={chatId} chain={chain} steps={kept} />}
+          {end < turn.steps.length && saved(turn.steps.slice(end))}
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
           {plan && index === planTurn && finalTurn < 0 && <WorkingAnswer plan={plan} chatId={chatId} />}
         </div>
-      ))}
+      })}
     </>
   )
 }
 
-// The route card the harness saves for a skill the person picked with @ (mode_calls.py).
+// The route card the harness saves for a skill the person picked with @ (mode_calls.py): the only trace of it on a
+// message saved before messages kept it themselves (`required_mode`).
 const EXPLICIT_CALL = 'User explicitly selected @'
 
-/** The messages sent in a conversation, oldest first, as they were typed: a skill picked with @ leads its message again. */
+/** The skill the person picked with @ for a message, under the handle they typed, and its effort. A bare @writeup is
+ * saved as the summary it asks for (mode_calls.py, validated_mode_call); a summary has no handle of its own. */
+function pickedFor(item: TranscriptItem, card?: TranscriptItem) {
+  const mode = item.required_mode || (card?.mode !== 'clarify' && card?.mode)
+  if (!mode) return null
+  return { mode: mode as RouteMode, handle: callName(mode === 'summarize' ? 'writeup' : mode), effort: item.required_mode ? item.required_effort : card?.effort }
+}
+
+/** The message at `index` as it was typed: a skill picked with @ leads it again, and a handle sent alone is that handle. */
+function asTyped(transcript: TranscriptItem[], index: number) {
+  const item = transcript[index]
+  let call: TranscriptItem | undefined
+  for (let next = index + 1; next < transcript.length && transcript[next].role !== 'user' && !call; next++) {
+    if (transcript[next].role === 'route' && transcript[next].reason?.startsWith(EXPLICIT_CALL)) call = transcript[next]
+  }
+  const picked = pickedFor(item, call)
+  return !picked ? item.content : item.bare_call ? '@' + picked.handle : `@${picked.handle} ${item.content}`
+}
+
+/** The messages sent in a conversation, oldest first, as they were typed. */
 function sentMessages(transcript: TranscriptItem[]) {
   const sent: string[] = []
   transcript.forEach((item, index) => {
     if (item.role !== 'user' || item.starts || !item.content.trim()) return
-    let call: TranscriptItem | undefined
-    for (let next = index + 1; next < transcript.length && transcript[next].role !== 'user' && !call; next++) {
-      if (transcript[next].role === 'route' && transcript[next].reason?.startsWith(EXPLICIT_CALL)) call = transcript[next]
-    }
-    const text = call?.mode && call.mode !== 'clarify' ? `@${callName(call.mode)} ${item.content}` : item.content
+    const text = asTyped(transcript, index)
     if (sent.at(-1) !== text) sent.push(text)
   })
   return sent
@@ -1537,19 +1433,19 @@ function UserMessage({ item, call, card }: { item: TranscriptItem; call?: Transc
   const files = (item.files || []).filter(path => !item.images?.length || !isImagePath(path))
   const attached = files.filter(path => item.attached_files?.includes(path))
   const available = files.filter(path => !item.attached_files?.includes(path))
-  const picked = call?.mode && call.mode !== 'clarify' ? call.mode : null
-  const cover = picked && picked !== 'critic' && picked !== 'free' ? KINDS[kindOf(picked)].cover : null
+  const picked = pickedFor(item, call)
+  const cover = picked && coverOf(picked.mode)
   return (
     <section className={'message message-user' + (item.discarded ? ' message-discarded' : '')} aria-label="Your message"
       title={item.time ? 'Sent ' + ago(item.time) : undefined}>
-      {item.content && <CopyButton className="message-user-copy" label="Copy" title="Copy your message" text={item.content} />}
+      {item.content && !item.bare_call && <CopyButton className="message-user-copy" label="Copy" title="Copy your message" text={item.content} />}
       <div className="message-body bubble">
         {picked && <p className="message-call" title="You selected this skill for the message">
           {cover && <span className={`route-cover mode-${cover}`} aria-hidden="true"><Glyph mode={cover} /></span>}
-          <strong>@{callName(picked)}</strong>{call?.effort && effortKind(picked as RouteMode) ? <span> · {effortLabel(call.effort)} effort</span> : null}
+          <strong>@{picked.handle}</strong>{picked.effort && picked.effort !== 'high' && <span> · {effortLabel(picked.effort)} effort</span>}
         </p>}
         {!!item.quotes?.length && <QuotedPassages quotes={item.quotes} />}
-        {item.answers && card ? <GivenAnswers questions={card} answers={item.answers} />
+        {item.bare_call ? null : item.answers && card ? <GivenAnswers questions={card} answers={item.answers} />
           : <Markdown quiet>{literalUnderscores(item.content)}</Markdown>}
         {item.notes && <NotesPlace notes={item.notes} />}
         {attached.length > 0 && (
@@ -1567,7 +1463,9 @@ function UserMessage({ item, call, card }: { item: TranscriptItem; call?: Transc
   )
 }
 
-const PAUSE_NOTICE = 'Assistant paused.'
+// The Assistant's own pause, an investigation's, and one that left a desktop command running (hub.py).
+const COMMANDS_PAUSE = 'Work paused.'
+const isPause = (text: string) => ['Assistant paused.', 'Investigation paused.', COMMANDS_PAUSE].some((start) => text.startsWith(start))
 const clock = (time: string) => { const date = new Date(time); return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }
 
 /** The Proof of a famous open problem, offered under the reply that says so: one button, the start of its proposed
@@ -1634,63 +1532,35 @@ function pairTools(calls: NonNullable<TranscriptItem['tool_calls']>, results: Tr
   return { paired, unused }
 }
 
-// Saved tool results are display-only. A current native job takes the place of this
-// fallback, including when a background process outlives the reply that started it.
-function DesktopCommand({ chat, turn, call, result }: {
-  chat: string; turn?: string; call: NonNullable<TranscriptItem['tool_calls']>[number]; result?: TranscriptItem
-}) {
-  const record = (input: unknown): Record<string, unknown> => {
-    try {
-      const value = typeof input === 'string' ? JSON.parse(input) : input
-      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-    } catch { return {} }
-  }
-  const args = record(call.function.arguments)
-  const job = record(record(result?.content).output)
-  const github = call.function.name === 'github_read'
-  const text = github ? toolLine(call) : typeof args.command === 'string' ? args.command : 'Desktop command'
-  const filter = typeof job.state_filter === 'string' && job.state_filter !== 'all' ? job.state_filter : ''
-  const scope = job.complete && typeof job.total === 'number' ? job.total + (filter ? ' matching' : ' total')
-    : job.complete === false && typeof job.returned_count === 'number' ? job.returned_count + ' returned · Partial results' : ''
-  const counts = github ? Object.entries(record(job.state_counts))
-    .filter(([, count]) => typeof count === 'number' && (count > 0 || (job.complete && !filter)))
-    .map(([state, count]) => count + ' ' + state.toLowerCase()) : []
-  const output = typeof job.output === 'string' ? job.output || 'No output.'
-    : github && typeof job.complete === 'boolean' ? [
-      [scope, filter && 'Filtered to ' + filter].filter(Boolean).join(' · '),
-      counts.join(' · '), typeof job.message === 'string' ? job.message : '',
-      JSON.stringify(job.items ?? job.item, null, 2),
-    ].filter(Boolean).join('\n') || 'No output.'
-    : result?.content || 'No matching result was recorded.'
-  const label = job.status === 'finished' ? 'Finished' : job.status === 'failed' ? 'Failed'
-    : job.status === 'denied' ? 'Denied' : job.status === 'cancelled' ? 'Stopped'
-    : job.status === 'running' && job.background ? 'Started in background · Final status unavailable' : 'No final status'
-  const elapsed = typeof job.elapsed_ms === 'number' && job.elapsed_ms >= 0 ? ' · ' + (job.elapsed_ms / 1000).toFixed(1) + ' s' : ''
-  return createElement('square-command-trace', {
-    chat, turn, call: call.id || '', job: typeof job.job_id === 'string' ? job.job_id : '',
-  }, <Collapse className="tool-step command-record" summary={<>
-    <span className="tool-line" dir="ltr">{text}</span>
-    <span className="muted">{label}{elapsed}</span>
-  </>}>
-    <pre className="plain" dir="ltr">{text}</pre>
-    {typeof job.workdir === 'string' && <p className="notice">{job.workdir}</p>}
-    {typeof job.policy_reason === 'string' && <p className="notice">{job.policy_reason}</p>}
-    {typeof job.exit_code === 'number' && <p className="notice">Exit code {job.exit_code}</p>}
-    {job.truncated === true && <p className="notice">Earlier output was truncated.</p>}
-    <pre className="plain">{output}</pre>
-  </Collapse>)
-}
+/** The name of a part of a reply that opens: the same while the reply is written and once it is saved, so that what the
+ * reader opened stays open (`wasOpen`). A step is named by its call, a thought by its place among those of the reply. */
+const partName = (chain: string | undefined, part: string | number | undefined) => chain && part ? chain + ':' + part : undefined
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, office, onAnswer, onOffer, onSend, turnChain, forMessage, reviewOffers, openCard, returned, onCard }: {
-  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
+/** Thoughts to read as one, and their names. */
+type Thoughts = { texts: string[]; names: string[] }
+const NO_THOUGHTS: Thoughts = { texts: [], names: [] }
+const withThought = ({ texts, names }: Thoughts, text: string, name?: string): Thoughts => ({ texts: [...texts, text], names: name ? [...names, name] : names })
+
+/** The desktop app draws these as cards (CodeEvents.tsx). */
+const CARD_TOOLS = new Set(['update_plan', 'present_plan', 'report_code_findings'])
+
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, last, fromStart, atOnce, office, onAnswer, onOffer, onSend, turnChain, unsaved, forMessage, reviewOffers, delivered, behind, openCard, returned, onCard, live }: {
+  steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; last: boolean; fromStart?: boolean; atOnce?: () => boolean; office?: OfficeOutput[]
   /** The transcript index of the reply whose card of questions is open, if any, and what sends its answers. */
   openCard?: number; returned?: TranscriptItem; onCard?: (answers: CardAnswers) => Promise<string | null>
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
   onSend?: (text: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
   turnChain?: string; forMessage?: (chain: string) => string
+  /** The page has no more steps of the turn's reply than these, and it is not being written. */
+  unsaved?: boolean
   /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
   reviewOffers?: Map<number, string[]>
+  /** The files offered under the reply at a transcript index (deliveredFiles). */
+  delivered?: ReturnType<typeof deliveredFiles>
+  behind?: ReturnType<typeof workersBehind>
+  /** A reply that is not saved yet (UnsavedReply): what goes on in it, besides its text. */
+  live?: Unsaved
 }) {
   // The last reply of a turn whose reading designed a talk (or planned a poster), with nothing written yet, asks
   // whether to write it.
@@ -1702,8 +1572,33 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   // A fast failure can reopen the card before the browser ever draws it closed. Give the retry its own
   // component and draft, so a late acknowledgement of the first send cannot erase the new answers.
   const cardDraft = chatId + ':' + openCard + (returned?.chain ? ':' + returned.chain : '')
+  const desktop = mode === 'free' && globalThis.customElements?.get('square-command-trace')
+  // Its steps are lines of work in the desktop app, and wherever a conversation that worked in a folder is opened.
+  const lines = desktop || mode === 'free' && steps.some(({ item }) => item.tool_calls?.some(isDesktopWork))
+  const progress = new Map<string | undefined, TranscriptItem>()
+  if (desktop) for (const { item } of steps) {
+    if (item.tool_name === 'update_plan' && presentation(item.code_event)?.kind === 'update_plan')
+      progress.set(item.chain, item)
+  }
+  // The model call under way in such a reply: its words and thoughts are still coming.
+  const latest = live && steps.filter(({ item }) => item.role === 'assistant').at(-1)?.item
+  const current = latest && !latest.tool_calls?.length ? latest : undefined
   const out: ReactElement[] = []
   let blocks: ReactElement[] = []
+  // Neighbouring lines form a run. In it, readings and commands form a group, which the desktop app folds under its
+  // count. A folded line stays mounted: a command can still run after its receipt arrives, with a live Stop button.
+  let run: ReactElement[] = []
+  let group: ReactElement[] = []
+  const closeGroup = () => {
+    if (desktop && group.length) run.push(createElement('square-command-group', { key: 'group' + group[0].key, chat: chatId }, group))
+    else run.push(...group)
+    group = []
+  }
+  const closeRun = () => {
+    closeGroup()
+    if (run.length) blocks.push(<div key={run[0].key} className="work-run">{run}</div>)
+    run = []
+  }
   const placed = placedArtifacts(steps.map(({ item }) => item.role === 'assistant' ? item.content || '' : '').join('\n'))
   const officeCard = office?.length ? <OfficeOutputCards key="office" outputs={office} /> : null
   const officeIndex = officeCard ? steps.filter(({ item }) => isReply(item) && !item.discarded).at(-1)?.index : undefined
@@ -1713,11 +1608,13 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   let mark: ChatMode | 'check' | 'investigate' = mode
   // The wrapper is keyed by its first step, which does not change as later steps arrive: a key taken from the
   // step that closes it remounted every block, and lost a memory notice's open dialog, when a route card came.
+  // A reply that is not saved yet has a single one, whose first block can move: the Assistant's list of steps.
   const flush = () => {
+    closeRun()
     if (!blocks.length) return
     out.push(
-      <div key={'answer' + String(blocks[0].key)} className="entry message message-model">
-        <ModelMark title={mark === 'investigate' ? 'Investigation' : mark === 'check' ? 'Literature Check' : mark === 'free' ? undefined : MODES[mark].label} />
+      <div key={'answer' + (live?.chain ?? String(blocks[0].key))} className={'entry message message-model' + (live ? ' message-unsaved' : '')}>
+        <ModelMark thinking={!!live?.thinking} title={mark === 'investigate' || mark === 'check' ? workerName(mark) : mark === 'free' ? undefined : MODES[mark].label} />
         <div className="message-body">{blocks}</div>
       </div>,
     )
@@ -1726,8 +1623,16 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   const markFor = (item: TranscriptItem): ChatMode | 'check' | 'investigate' =>
     item.investigation_id ? 'investigate' : item.mode === 'check' ? 'check' : item.mode === 'free' ? 'free' : mode
   let labelled: string | null = null
+  // How many thoughts each reply had, and those not drawn yet: with nothing to show between them, they are one.
+  const thoughts = new Map<string | undefined, number>()
+  let thought: Thoughts = NO_THOUGHTS
+  // The line of a thought still to come follows the last step.
+  const awaited = !!live?.thinking && !live.now && !current?.thinking
+  // The files whose cards stand just above, with nothing drawn since.
+  const above = new Set<string>()
   for (let i = 0; i < steps.length; i++) {
     const { item, index } = steps[i]
+    if (item.role !== 'assistant') closeRun()
     // A card or reply of another message's chain, placed in this turn by the append-only transcript, says which
     // message it answers (7.6); none when the chains match or either is unknown (older conversations).
     const owner = item.chain
@@ -1742,6 +1647,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
     }
     if (item.role === 'route') {
       flush()
+      if (item.outputs?.document) above.add(item.outputs.document)
       const batch = mode === 'free' && item.orchestrated ? groups.get(index) : undefined
       if (!batch) out.push(<RouteCard key={'route' + index} chatId={chatId} chatMode={mode} index={index} item={item}
         run={item.run ? runStates?.[item.run] : undefined} />)
@@ -1755,52 +1661,112 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       // A step that only started work draws nothing (its card says it): no empty Assistant mark under the card.
       // The call that put questions under this reply is drawn as its card, below. One the harness refused (the
       // Assistant corrects it in its next step) draws nothing: its questions were never put to the user.
-      const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number]) => groups.size > 0 && call.function?.name === 'delegate'
-        || call.function?.name === 'ask_user'
-      if (!item.thinking && !item.content && !item.questions && calls.length && calls.every(hidden) && !unused.size
-          && !(item.run && runStates?.[item.run]?.offer)) continue
-      const final = isReply(item)
+      // A result coming back draws nothing either: its card says it. Nor does a step that has no line (toolLine).
+      const hidden = (call: NonNullable<TranscriptItem['tool_calls']>[number], n: number) => (live || groups.size > 0) && call.function?.name === 'delegate'
+        || call.function?.name === 'ask_user' || mode === 'free' && isResult(call, results[n]?.content) || !toolLine(call, results[n]?.content)
+      const offered = item.run && runStates?.[item.run]?.offer
+      if (!item.thinking && !item.content && !item.questions && calls.length && calls.every(hidden) && !unused.size && !offered) continue
+      const final = isReply(item) && !live
+      const said = item.content && (() => {
+        const kind = final || item === current ? 'answer' : 'interim'
+        // The same elements from its first word until the reply is saved: what the reader opened or selected in it stays.
+        if (live?.writing) return <StreamingMarkdown text={item.content} className={kind} />
+        const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
+          : <ReportJobs.Provider value={reportedIn(item, behind?.get(index))}><Markdown className={kind} fromEnd={!(fromStart && final)} atOnce={atOnce} ticks={!!item.typo_rows} tickRows={item.typo_rows} onSendTicked={final && !item.discarded ? onSend : undefined}>{item.content}</Markdown></ReportJobs.Provider>
+        return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
+      })()
+      const length = final && item.stats?.done_reason === 'length'
+      const under = !!item.questions || index === officeIndex || !!offered || length
+      const eventOf = (n: number) => desktop ? presentation(results[n]?.code_event) : null
+      // The list of steps shows once, where it was last brought up to date.
+      const movedOn = (call: (typeof calls)[number], n: number) => call.function?.name === 'update_plan' && eventOf(n)?.kind === 'update_plan' && results[n] !== progress.get(item.chain)
+      const reported = desktop && presentation(item.code_event)
+      const review = reported && reported.kind === 'report_code_findings' && reported.independent ? reported : null
+      if (item.thinking) {
+        thoughts.set(item.chain, (thoughts.get(item.chain) || 0) + 1)
+        thought = withThought(thought, item.thinking, partName(item.chain, thoughts.get(item.chain)))
+        const next = steps[i + 1]?.item
+        const joins = next ? next.role === 'assistant' && next.chain === item.chain && markFor(next) === mark && (!!next.thinking || awaited && next === current && !next.content) : awaited
+        if (joins && !said && !under && !review && !unused.size && calls.every((call, n) => hidden(call, n) || movedOn(call, n))) {
+          // The lines around a place the list left stay as they are, with what the reader opened there.
+          if (calls.some(movedOn)) closeRun()
+          continue
+        }
+      }
+      // What the step thought, said and did: in the block of the step, or each in its place among the lines of work.
+      const step: ReactElement[] = []
+      const place = (element: ReactElement, kind: 'block' | 'line' | 'fold' = 'block') => {
+        if (!lines) step.push(element)
+        else if (kind === 'fold') group.push(element)
+        else if (kind === 'line') { closeGroup(); run.push(element) }
+        else { closeRun(); blocks.push(element) }
+      }
+      if (item.thinking) {
+        if (lines) (group.length ? group : run).push(<ThoughtLine key={'thought' + index} line={thought.names} texts={thought.texts}
+          since={item === current ? live?.thinking?.since : undefined} />)
+        else step.push(<Thinking key="thinking" name={thought.names} text={thought.texts} />)
+        thought = NO_THOUGHTS
+      }
+      if (lines && said && !final) place(<div key={'said' + index} className="step">{said}</div>)
+      if (review) place(<CodeCard key={'review' + index} name={partName(item.chain, 'review')} event={review} />)
+      calls.forEach((call, n) => {
+        const name = call.function?.name ?? '', result = results[n], key = index + ':' + n, part = partName(item.chain, call.id)
+        const event = eventOf(n)
+        if (event && event.kind === name) {
+          if (event.kind !== 'update_plan') place(<CodeCard key={key} name={part} event={event} />)
+          else if (!movedOn(call, n)) place(<CodeCard key={'steps' + item.chain} event={event} live={!!live?.writing} open={!!live} />)
+          else closeRun()
+          return
+        }
+        if (hidden(call, n)) return
+        if (lines && isDesktopWork(call)) {
+          place(<DesktopLine key={key} chat={chatId} turn={item.chain} line={part} call={call} result={result} />, canFold(call) ? 'fold' : 'line')
+          return
+        }
+        // Each step in words; what it found is folded under it only when it reads as text. A card of the desktop app is
+        // drawn from its checked record only, never from the call's arguments.
+        const note = !desktop && CARD_TOOLS.has(name) ? 'Shown in the desktop app' : ''
+        if (lines) {
+          place(<StepLine key={key} line={part} call={call} result={result} note={note} />, 'line')
+          return
+        }
+        const line = [toolLine(call, result?.content), note].filter(Boolean).join(' · '), found = stepFound(call, result?.content)
+        step.push(found ? <Collapse key={key} name={part} className="tool-step" summary={<span className="tool-line">{line}</span>}>
+          {found.markdown ? <Markdown>{found.markdown}</Markdown> : <pre className="plain">{found.output}</pre>}
+        </Collapse> : <p key={key} className="tool-step tool-line">{line}</p>)
+      })
+      ;[...unused].forEach((result, n) => {
+        if (QUIET_TOOLS.has(result.tool_name || '')) return
+        const words = (result.tool_name || 'Tool') + ' result · Unmatched', body = <pre className="plain">{result.content}</pre>
+        place(lines ? <WorkLine key={'unmatched' + index + ':' + n} mark={<Square variant="uncertain" />} purpose={words}>{body}</WorkLine>
+          : <Collapse key={'unmatched' + n} className="tool-step" summary={<span className="tool-line">{words}</span>}>{body}</Collapse>, 'line')
+      })
+      const files = [...(delivered?.get(index)?.values() || [])].filter(outputs => !above.has(outputs.document!))
+      above.clear()
+      if (lines && !(final && said) && !under) continue
+      closeRun()
       blocks.push(
         <div key={index} className="step">
-          <Thinking text={item.thinking || ''} />
-          {calls.map((call, n) => hidden(call) ? null :
-            mode === 'free' && (call.function?.name === 'run_shell' || call.function?.name === 'github_read')
-              && globalThis.customElements?.get('square-command-trace')
-              ? <DesktopCommand key={n} chat={chatId} turn={item.chain} call={call} result={results[n]} />
-            : QUIET_TOOLS.has(call.function?.name || '') ? <p key={n} className="tool-step tool-line">{results[n]
-              ? toolLine(call, results[n]?.content) : (call.function.name + ' · No matching result')}</p> : (
-            <Collapse key={n} className="tool-step" summary={<span className="tool-line">{toolLine(call)}</span>}>
-              <pre className="plain">{results[n]?.content ?? 'No matching result was recorded.'}</pre>
-            </Collapse>
-          ))}
-          {[...unused].map((result, n) => QUIET_TOOLS.has(result.tool_name || '') ? null : <Collapse key={'unmatched' + n} className="tool-step"
-            summary={<span className="tool-line">{result.tool_name || 'Tool'} result · Unmatched</span>}>
-            <pre className="plain">{result.content}</pre>
-          </Collapse>)}
-          {item.content && (() => {
-            const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
-              : <Markdown className={final ? 'answer' : 'interim'} fromEnd ticks={!!item.typo_rows} tickRows={item.typo_rows} onSendTicked={final && !item.discarded ? onSend : undefined}>{item.content}</Markdown>
-            return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
-          })()}
+          {step}
+          {(final || !lines) && said}
           {item.questions && (index === openCard && onCard && !item.discarded
             ? <QuestionCard key={cardDraft} draft={cardDraft} reply={index} questions={item.questions} returned={returned?.answers?.items} onSend={onCard} />
             : <AskedQuestions questions={item.questions} />)}
           {index === officeIndex && officeCard}
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
             && step.item.job_id && !step.item.chain).map(step => step.item.job_id!), ...(reviewOffers?.get(index) || [])])]
-            .map(job => <ReviewOffer key={job} job={job} />)}
-          {final && item.content && deliveredFiles(steps).map(outputs => <div key={outputs.document} className="message-actions delivered-file">
+            .map(job => <ReviewOffer key={job} job={job} past={!last} />)}
+          {files.map(outputs => <div key={outputs.document} className="message-actions delivered-file">
             <span className="muted small">{outputs.document!.split('/').pop()}</span><RevisionActions outputs={outputs} /></div>)}
           {designed && onAnswer && index === lastReply && <SlidesAnswer kind={designKind}
             onYes={(label) => onAnswer(label, designKind === 'poster' ? 'write_poster' : 'write_slides')} />}
-          {item.run && runStates?.[item.run]?.offer && runStates[item.run].actions?.includes('start') && onOffer &&
+          {offered && runStates![item.run!].actions?.includes('start') && onOffer &&
             <ProofOffer onStart={() => onOffer(item.run!)} />}
           {final && item.content && <div className="message-actions">
             <CopyButton label="Copy" title="Copy this answer as Markdown, with its LaTeX source" text={item.content} />
+            {behind?.has(index) && <LaneLinks lanes={behind.get(index)!} />}
           </div>}
-          {final && item.stats?.done_reason === 'length' && (
-            <span className="message-time">The answer reached its length limit.</span>
-          )}
+          {length && <span className="message-time">The answer reached its length limit.</span>}
         </div>,
       )
     } else if (item.role === 'review') {
@@ -1816,12 +1782,12 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       // Older saved turns repeat a paused worker's card as a discarded message.
       if (item.discarded && steps.some(({ item: card }) => card.role === 'route' && card.orchestrated &&
           (card.status === 'stopped' || card.status === 'paused') && card.error && item.content === 'Not added to the conversation: ' + card.error)) continue
-      if (item.content.startsWith(PAUSE_NOTICE)) {
+      if (isPause(item.content)) {
         // While paused, the line under the conversation says it once, with this time; afterwards this is history.
         if (index === hiddenPause) continue
         // Once the turn went on (later steps, or it runs again now), the pause is past: say it was resumed.
         // A later pause means this one was resumed in between.
-        const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role !== 'notice' || next.content.startsWith(PAUSE_NOTICE))
+        const resumed = running || steps.slice(i + 1).some(({ item: next }) => next.role !== 'notice' || isPause(next.content))
         blocks.push(<p key={index} className="notice notice-history">Paused{item.time && clock(item.time) ? ` at ${clock(item.time)}` : ''}{resumed ? ', then resumed' : ''}.</p>)
         continue
       }
@@ -1836,18 +1802,60 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       blocks.push(<ExperimentFigures key={index} item={item} placed={placed} />)
     }
   }
+  if (live) {
+    closeGroup()
+    if (live.now) run.push(<NowLine key="now" {...live.now} />)
+    if (live.thinking && !current?.thinking) run.push(<ThoughtLine key="thinking" line={thought.names} texts={thought.texts} {...live.thinking} />)
+  }
+  closeRun()
+  // The app's own lines: for what still waits or runs, in place while the lines above them grow, and for what a reply
+  // that ended without being saved ran and changed, under the notice that says so.
+  const native = live ? live.chain : desktop && unsaved && lastReply === undefined && blocks.length ? turnChain : undefined
+  if (native) blocks.push(createElement('square-command-trace', { key: 'native', chat: chatId, turn: native }))
   if (officeCard && officeIndex === undefined) blocks.push(officeCard)
   flush()
   // The code blocks of these replies can be saved as files of the conversation's folder (Create file).
   return <BlockFileChat.Provider value={chatId}>{out}</BlockFileChat.Provider>
 }
 
-/** The files the Document and Revise workers of this turn wrote, once each (the last version), to offer them again
- * under the final answer, where the reader is. */
-function deliveredFiles(steps: { item: TranscriptItem }[]) {
-  const files = new Map<string, NonNullable<TranscriptItem['outputs']>>()
-  for (const { item } of steps) if (item.role === 'route' && item.outputs?.document) files.set(item.outputs.document, item.outputs)
-  return [...files.values()]
+/** The workers whose results a reply gives, by the transcript index of that reply: the message that shows one's result
+ * as written, else the first reply to the same message once the result was there (its card can be far above). */
+function workersBehind(turns: Turn[], lanes: AgentLane[]) {
+  const behind = new Map<number, { lane: AgentLane; name: string }[]>()
+  const steps = turns.flatMap((turn) => turn.steps.map((step) => ({ ...step, turn })))
+  const replies = steps.filter(({ item }) => isReply(item) && item.content && !item.discarded)
+  for (const lane of lanes) {
+    if (lane.status !== 'finished' && lane.status !== 'failed') continue
+    const card = steps.find(({ item, index }) => lane.card_index == null ? item.role === 'route' && item.child_id === lane.id : index === lane.card_index)
+    if (!card) continue
+    const back = steps.filter(({ item }) => !!lane.run && item.work_update === lane.run.id).at(-1) || card
+    const later = replies.filter((reply) => reply.index > back.index && !reply.item.worker && (card.item.chain ? reply.item.chain === card.item.chain : reply.turn === card.turn))
+    const at = (replies.find((reply) => reply.item.worker === lane.id) || later[0])?.index
+    if (at === undefined) continue
+    const others = (behind.get(at) || []).filter((other) => pageKey(other.lane.page) !== pageKey(lane.page)), number = workerNumber(lanes, lane)
+    behind.set(at, [...others, { lane, name: workerName(lane.mode) + (number ? ' ' + number : '') }])
+  }
+  return behind
+}
+
+/** The files written in this conversation, once each (the last version), by the transcript index of the reply that
+ * offers them, where the reader is. For a worker's: the last reply to the message it was written for, which often comes
+ * after other messages (its card shows it too). One the Assistant saved itself has no card: the first reply after it.
+ * When that message has no reply after them (it was handed over to a newer one, or saved before chains), those of
+ * their turn count instead. */
+function deliveredFiles(turns: Turn[]) {
+  const files = new Map<number, Map<string, NonNullable<TranscriptItem['outputs']>>>()
+  const replies = turns.flatMap((turn) => turn.steps.filter(({ item }) => isReply(item) && item.content && !item.discarded).map((step) => ({ ...step, turn })))
+  for (const turn of turns) for (const { item, index } of turn.steps) {
+    const saved = item.role === 'tool' && item.tool_name === 'write_file'
+    const outputs = item.role === 'route' ? item.outputs : saved ? savedFile(item.content) : null
+    if (!outputs?.document) continue
+    const later = replies.filter((reply) => reply.index > index), own = later.filter((reply) => item.chain && reply.item.chain === item.chain)
+    const among = own.length ? own : later.filter((reply) => reply.turn === turn)
+    const at = (saved ? among[0] : among.at(-1))?.index
+    if (at !== undefined) files.set(at, (files.get(at) || new Map()).set(outputs.document, outputs))
+  }
+  return files
 }
 
 /** What the model started for a message, at which effort, with a way to cancel it. */
@@ -1874,11 +1882,12 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   const mode = item.mode
   const kind = kindOf(mode)
   const info = mode === 'critic'
-    ? { noun: 'a critique', label: 'Critique', cover: 'critic' as const }
+    ? { noun: 'a critique', label: workerName('critic'), cover: 'critic' as const }
     : item.orchestrated && mode === 'explore'
-      ? { noun: 'an exploration', label: 'Exploration', cover: 'explore' as const }
+      ? { noun: 'an exploration', label: workerName('explore'), cover: 'explore' as const }
       : KINDS[kind]
-  const effort = kind === 'answer' || FIXED_EFFORT[mode as RouteMode] ? '' : `${effortLabel(item.effort)} effort`
+  // New work always uses High: only an earlier card at another effort says which.
+  const effort = kind === 'answer' || FIXED_EFFORT[mode as RouteMode] || !isLevel(item.effort) || item.effort === 'high' ? '' : `${effortLabel(item.effort)} effort`
   const act = async (action: () => Promise<unknown>) => {
     setActing(true)
     setError('')
@@ -1918,16 +1927,16 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   const inputs = run?.after || []
   const waiting = inputs.filter(other => !['finished', 'failed', 'stopped', 'cancelled'].includes(other.state))
   const stopped = inputs.filter(other => other.state === 'stopped' || other.state === 'cancelled')
-    .map(other => `${other.id} ${skillLabel(other.skill)}`)
-  const missing = inputs.filter(other => other.missing).map(other => `${other.id} ${skillLabel(other.skill)}`)
-  const names = [...waiting, ...(run?.wait_only || [])].map(other => `${other.id} ${skillLabel(other.skill)} (${other.state})`)
+    .map(other => 'the ' + skillLabel(other.skill))
+  const missing = inputs.filter(other => other.missing).map(other => 'the ' + skillLabel(other.skill))
+  const names = [...waiting, ...(run?.wait_only || [])].map(other => `the ${skillLabel(other.skill)} (${other.state})`)
   const buttons = run?.state === 'proposed' && (waiting.length || stopped.length) ? APPROVAL_BUTTONS : RUN_BUTTONS
   let headline: string
   if (run?.state === 'proposed') {
     headline = `${info.label} suggested`
     variant = missing.length ? 'paused' : 'ready'
-    if (missing.length) status = `Blocked. ${missing.join(' and ')} did not provide the required evidence.`
-    else if (stopped.length) status = `${stopped.join(' and ')} stopped. Approval keeps this work on hold.`
+    if (missing.length) status = `Blocked: ${missing.join(' and ')} did not provide the required evidence.`
+    else if (stopped.length) status = `On hold even once approved: ${stopped.join(' and ')} stopped.`
     else status = names.length ? `Needs approval. Waits for ${names.join(' and ')}` : 'Not started'
   }
   else if (run?.state === 'scheduled') {
@@ -1936,18 +1945,19 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
       status = `Waiting for you: ${stopped.join(' and ') || 'the work it waited for'}, which it waited for, was stopped.`
       variant = 'paused'
     } else if (run.reason === 'prerequisite_failed') {
-      status = `Blocked. ${missing.join(' and ') || 'Earlier work'} did not provide the required evidence.`
+      status = `Blocked: ${missing.join(' and ') || 'earlier work'} did not provide the required evidence.`
       variant = 'paused'
     } else if (run.reason === 'proof_not_accepted') {
       // The proof guard: the edit waits for the user's decision, and Run now writes what was found, marked as such.
       status = 'Waiting for you: the proof it waited for was not validated by its review. The file is unchanged.'
       variant = 'paused'
-    } else if (run.reason === 'due') status = (run.actions || []).includes('run_now') ? 'Due; not started' : 'Starting…'
+    } else if (run.reason === 'due') status = (run.actions || []).includes('run_now') ? 'Ready to start' : 'Starting…'
     else status = names.length ? `Starts after ${names.join(' and ')}` : 'Starts after the current work'
   }
   else if (run?.state === 'cancelled') {
-    headline = `${info.label} cancelled`; variant = 'spent'
-    status = run.reason === 'expired' ? 'No longer offered: you moved on.' : 'Cancelled'
+    // `skipped`: what came before it left nothing for it to do. Nobody cancelled it.
+    headline = `${info.label} ${run.reason === 'skipped' ? 'no longer needed' : 'cancelled'}`; variant = 'spent'
+    status = run.reason === 'expired' ? 'No longer offered: you moved on.' : run.reason === 'skipped' ? 'Not started' : 'Cancelled'
   }
   else if (mode === 'critic' && item.status !== 'done' && !queued && !running) { headline = 'Critique retired'; status = ''; variant = 'spent' }
   else if (item.status === 'proposed') { headline = `${info.label} suggested`; status = 'Not started'; variant = 'ready' }
@@ -1956,7 +1966,7 @@ function RouteCard({ chatId, chatMode, index, item, run }: { chatId: string; cha
   else if (queued) {
     headline = `${info.label} queued`; variant = 'ready'
     const target = run?.reason === 'file' ? run.target : undefined
-    status = target ? `Waits for ${(target.holder_skill && KINDS[kindOf(target.holder_skill as RouteMode)]?.label) || 'another job'}${target.holder ? ` (${target.holder})` : ''} to finish writing ${target.path ? displayPath(target.path) : 'its file'}`
+    status = target ? `Waits for ${target.holder_skill ? 'the ' + skillLabel(target.holder_skill) : 'another job'} to finish writing ${target.path ? displayPath(target.path) : 'its file'}`
       : 'Starts when a chat slot opens'
   }
   else if (run?.state === 'pausing') { headline = `Pausing ${info.noun}`; status = 'At the next checkpoint'; variant = 'running' }
@@ -2105,49 +2115,94 @@ export function ArtifactView({ artifact, purpose }: { artifact: Artifact; purpos
  * `agentsWorking`: a turn that waits for agents (an investigation's) leaves its thinking to their cards meanwhile; the
  * Assistant's own reply never waits for its jobs and gets false. */
 function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutput, running, started }: {
-  live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean; running: boolean; started?: number | null
+  live: LiveTurn; mode: ChatMode; investigating: boolean; agentsWorking: boolean; waitingForOutput: boolean; running: boolean; started: number
 }) {
   const glyph = investigating ? 'investigate' : live.mode ?? mode
   const steps = agentsWorking ? live.steps.filter(step => !('progress' in step && step.progress)) : live.steps
   if (agentsWorking && !steps.length && !live.user && live.kind !== 'review') return null
   const last = steps.at(-1)
-  const writing = last?.type === 'call' && !!last.text
-  const thinking = running && !agentsWorking && !writing && !commandActivity(live)
-  // The thinking line stands alone when nothing else says what is happening (no visible thoughts streaming).
-  const quiet = thinking && !(last?.type === 'call' && last.thinking)
-  const trace = mode === 'free' && live.chain && globalThis.customElements?.get('square-command-trace')
+  const current = last?.type === 'call' && !last.done ? last : null
+  const thinking = running && !agentsWorking && !current?.text && !commandActivity(live)
+  const word = waitingForOutput && !steps.length ? 'Waiting for the model' : 'Thinking'
+  const user = live.kind === 'message' && live.user && <UserMessage item={{ role: 'user', content: live.user, time: '' }} />
+  if (mode === 'free' && live.chain && !investigating && globalThis.customElements?.get('square-command-trace')) {
+    // The app's own line stands for a command or an edit from the moment it exists.
+    const now = last?.type === 'notice' && last.progress && !last.command_phase ? last : undefined
+    return <div className="turn turn-live">
+      {user}
+      <UnsavedReply chatId={live.chat} chain={live.chain} steps={steps} writing thinking={thinking ? { since: started, word } : undefined} now={now} />
+    </div>
+  }
+  // The time shows beside the thoughts while they stream, and on a line of its own when there are none to show.
+  const thoughts = thinking && current?.thinking ? current : null
+  // The agents block above already shows each delegated task with its own state.
+  const shows = (step: LiveStep) => step.type === 'call' ? !!(step.thinking || step.text) : step.type !== 'tool' || !step.text.startsWith('Delegating a mathematical task')
+  // Thoughts with nothing to show between them are one, in the place of the last (as in ModelSteps).
+  let thought = NO_THOUGHTS, counted = 0
+  const read = steps.map((step, index) => {
+    if (step.type !== 'call' || !step.thinking) return NO_THOUGHTS
+    const all = withThought(thought, step.thinking, partName(live.chain, ++counted)), next = steps.slice(index + 1).find(shows)
+    const joins = !step.text && next?.type === 'call' && !!next.thinking
+    thought = joins ? all : NO_THOUGHTS
+    return joins ? NO_THOUGHTS : all
+  })
   return (
     <div className="turn turn-live">
-      {live.kind === 'message' && live.user && <UserMessage item={{ role: 'user', content: live.user, time: '' }} />}
+      {user}
       <div className="entry message message-model">
-        <ModelMark thinking={thinking} title={glyph === 'investigate' ? 'Investigation' : glyph === 'check' ? 'Literature Check' : undefined} />
+        <ModelMark thinking={thinking} title={glyph === 'investigate' || glyph === 'check' ? workerName(glyph) : undefined} />
         <div className="message-body">
           {live.kind === 'review' && <p className="review-label">Fresh-context review in progress</p>}
-          {steps.map((step, index) => step.type === 'call' ? (!step.thinking && !step.text ? null :
+          {steps.map((step, index) => !shows(step) ? null : step.type === 'call' ? (!read[index].texts.length && !step.text ? null :
             <div key={index} className="step">
-              <Thinking text={step.thinking} live={!step.text} />
+              <Thinking name={read[index].names} text={read[index].texts} live={step === thoughts} since={step === thoughts ? started : undefined} />
               {step.text && <StreamingMarkdown text={step.text} className="answer" />}
             </div>
           ) : step.type === 'tool' ? (
-            // The agents block above already shows each delegated task with its own state.
-            step.text.startsWith('Delegating a mathematical task') ? null :
             <p key={index} className="tool-line tool-live">{step.text}</p>
           ) : step.type === 'result' ? (
             <p key={index} className="tool-result-live">{step.text}</p>
           ) : step.type === 'experiment' ? (
             <ExperimentFigures key={index} item={step.item} />
           ) : (
-            trace && step.command_phase ? null : <p key={index} className="notice">{step.text}</p>
+            <p key={index} className="notice">{step.text}</p>
           ))}
-          {quiet && <ThinkingLine word={waitingForOutput && !steps.length ? 'Waiting for the model' : 'Thinking'} since={started} />}
-          {trace && createElement('square-command-trace', { chat: live.chat, turn: live.chain })}
+          {thinking && !thoughts && <ThinkingLine word={word} since={started} />}
         </div>
       </div>
     </div>
   )
 }
 
-/** An attached file (path relative to the open folder): a double click opens it in the viewer, beside the conversation. */
+/** What goes on in a reply that is not saved yet: whether it is being written (until its saved text takes its place), its
+ * thinking, since when, and the step under way. */
+type Unsaved = { chain: string; writing?: boolean; thinking?: { since: number; word: string }; now?: { text: string; reading?: Record<string, unknown> } }
+const NO_CARDS = new Map<number, AgentLane[]>()
+const NO_JOBS: string[] = []
+
+/** The job whose report a message shows as it was written. The Assistant's own words speak of the files as they are. */
+function reportedIn(item: TranscriptItem, behind?: { lane: AgentLane }[]) {
+  const lane = item.worker ? behind?.find(({ lane }) => lane.id === item.worker)?.lane : undefined
+  return lane?.job_id ? [lane.job_id] : NO_JOBS
+}
+/** The text of such a reply was on the page whole while it was written: it is not drawn in pieces when it stops there. */
+const whole = () => true
+
+/** A reply of the desktop app that is not saved, in the lines its conversation will keep: it is being written, is paused,
+ * waits for a command, or ended without an answer. */
+function UnsavedReply({ chatId, steps, ...live }: Unsaved & { chatId: string; steps: LiveStep[] }) {
+  const { chain } = live
+  const items = steps.flatMap((step): TranscriptItem[] => {
+    if (step.type === 'experiment') return [step.item]
+    if (step.type === 'call') return [{ role: 'assistant', content: step.text, thinking: step.thinking, tool_calls: step.done?.map(({ call }) => call),
+      mode: 'free', chain, time: '' }, ...(step.done || []).map(({ result }) => result)]
+    return step.type === 'notice' && !step.progress ? [{ role: 'notice', content: step.text, chain, time: '' }] : []
+  })
+  return <ModelSteps steps={items.map((item, index) => ({ item, index }))} mode="free" chatId={chatId} groups={NO_CARDS} hiddenPause={-1} running last atOnce={whole} live={live} />
+}
+
+/** An attached file (path relative to the open folder): a click opens it in the viewer, beside the conversation; in the
+ * message box, where a chip can also be removed (`children`), a double click does. */
 function AttachedChip({ path, size = 13, upload, children }: { path: string; size?: number; upload?: string; children?: ReactNode }) {
   const { status } = useApp()
   const route = useRoute()
@@ -2155,8 +2210,13 @@ function AttachedChip({ path, size = 13, upload, children }: { path: string; siz
   const preview = upload ? api.pendingUploadUrl(upload) : viewHref(route, fromRoot)
   const downloadDraft = !!upload && /\.(docx|xlsx)$/i.test(path)
   const label = downloadDraft ? 'Download draft attachment' : 'View'
+  if (!children) return <a className="chip chip-viewable chip-static" href={preview} title={'Open ' + path} onClick={(event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    openFile(fromRoot)
+  }}><FileIcon size={size} /><span>{displayPath(path)}</span></a>
   return (
-    <span className={'chip chip-viewable' + (children ? '' : ' chip-static')} title={`${path} (double-click to ${downloadDraft ? 'download' : 'view'})`}
+    <span className="chip chip-viewable" title={`${path} (double-click to ${downloadDraft ? 'download' : 'view'})`}
       onDoubleClick={() => {
         if (downloadDraft) {
           const anchor = document.createElement('a')

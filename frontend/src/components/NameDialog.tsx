@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, ApiError, type FileUpload } from '../api'
+import { api, ApiError, type Uploaded } from '../api'
 import { ErrorNote, Modal } from './common'
 
 type Ask = {
@@ -10,21 +10,21 @@ type Ask = {
   original: string
   reason: string
   suggestion: string
-  attempt: (name: string) => Promise<FileUpload>
-  resolve: (saved: FileUpload | null) => void
+  attempt: (name: string) => Promise<Uploaded>
+  resolve: (saved: Uploaded | null) => void
 }
 let nextId = 0
 let open: ((ask: Ask) => void) | null = null
 
 /** Upload a dropped or chosen file. When the server refuses its name (code invalid_name), the user types another
  * one, starting from the name it offers; the server checks every name, typed or pasted, by the same rule. */
-export async function uploadAsking(file: File, project_id?: string | null, pending = false): Promise<FileUpload> {
+export async function uploadAsking(file: File, project_id?: string | null, pending = false): Promise<Uploaded> {
   try {
     return await api.upload(file, project_id, pending)
   } catch (reason) {
     if (!(reason instanceof ApiError) || reason.data?.code !== 'invalid_name') throw reason
     const suggestion = reason.data.suggestion
-    const saved = await new Promise<FileUpload | null>((resolve) => {
+    const saved = await new Promise<Uploaded | null>((resolve) => {
       if (!open) return resolve(null)
       open({
         id: ++nextId, original: file.name, reason: reason.message,
@@ -46,7 +46,7 @@ export function NameDialogHost() {
   }, [])
   const ask = queue[0]
   if (!ask) return null
-  const done = (saved: FileUpload | null) => {
+  const done = (saved: Uploaded | null) => {
     ask.resolve(saved)
     setQueue((items) => items.filter((item) => item !== ask))
   }

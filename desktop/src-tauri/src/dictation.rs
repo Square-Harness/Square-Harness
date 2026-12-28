@@ -3,8 +3,8 @@
 //! Offline dictation. A Python worker of the bundled runtime (`dictation.py`) owns the
 //! microphone and the model; the chat page only receives text, through the
 //! `<square-dictation>` element of `dictation.js`. The worker answers one JSON line per
-//! request. Requests run one at a time, off the async runtime; a cancel that arrives
-//! during a long request (download, loading, transcription) stops the worker instead.
+//! request. Requests run one at a time, off the async runtime. A cancel stops the worker, and so does
+//! the end of a recording: the model keeps no memory between two dictations.
 use ring::hmac;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -140,10 +140,8 @@ fn run(window: &WebviewWindow<Wry>, signed: &Request) -> Result<Value, String> {
             received.cancelled = received.cancelled.max(signed.count);
         }
         drop(received);
-        if state.pipes.try_lock().is_err() {
-            state.worker.lock().unwrap().take();
-            return Ok(Value::Null);
-        }
+        state.worker.lock().unwrap().take();
+        return Ok(Value::Null);
     }
     let mut request = json!({ "action": action });
     if action == "folder" || action == "destination" {
@@ -235,6 +233,11 @@ fn exchange(
         state.worker.lock().unwrap().take();
         return Err("Dictation stopped.".into());
     };
+    let failed = !reply["error"].is_null();
+    if signed.action == "stop" || signed.action == "record" && failed {
+        *pipes = None;
+        state.worker.lock().unwrap().take();
+    }
     match reply["error"].as_str() {
         Some(error) => Err(error.to_owned()),
         None => Ok(reply),

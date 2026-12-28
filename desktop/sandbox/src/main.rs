@@ -8,6 +8,7 @@
 //!                 [--cpus F] [--cpu-seconds N] [--wall-seconds N] -- PROGRAM [ARGUMENT]...
 //! sqh-sandbox probe --scratch DIR [--read PATH]...
 //! sqh-sandbox command --scratch DIR [--read RUNTIME]... -- PROGRAM [ARGUMENT]...
+//! sqh-sandbox offline -- PROGRAM [ARGUMENT]...
 //! The desktop command profile starts in the filtered copy DIR/work, with no CPU or wall deadline.
 //! ```
 //!
@@ -25,6 +26,9 @@
 //! `sqh-sandbox: {"stopped": "memory"|"processes"|"disk"|"deadline", "limit": N}`.
 //! When the confinement cannot be put in place the helper exits with 78 (EX_CONFIG) after
 //! `sqh-sandbox: unavailable: <reason>`; nothing has run then.
+//!
+//! `offline` (Linux) is no confinement: PROGRAM replaces the helper and keeps every right of the
+//! user but the network. The launcher uses it in Full access when a message rules the network out.
 //!
 //! `probe` checks the confinement on this computer for real: a child is confined to a scratch
 //! folder and tries to read a file outside it, list and write outside it, open a network socket,
@@ -598,6 +602,17 @@ fn main() {
             let ok = report.get("ok").and_then(|v| v.as_bool()) == Some(true);
             println!("{report}");
             std::process::exit(if ok { 0 } else { UNAVAILABLE })
+        }
+        #[cfg(target_os = "linux")]
+        Some("offline") => {
+            if args.next().is_none_or(|arg| arg != "--") {
+                usage()
+            }
+            let program = args.next().unwrap_or_else(|| usage());
+            platform::refuse_network().unwrap_or_else(|e| unavailable(&e));
+            use std::os::unix::process::CommandExt;
+            let error = std::process::Command::new(&program).args(args).exec();
+            unavailable(&format!("cannot start {}: {error}", program.display()))
         }
         #[cfg(target_os = "macos")]
         Some("profile") => {

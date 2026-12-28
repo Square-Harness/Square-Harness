@@ -2,15 +2,610 @@
 
 ## Unreleased
 
-- Square Desktop passes OpenRouter and Mistral credentials to its backend in memory.
-  On macOS, the app accesses the system Keychain directly, once per launch.
 - The desktop app can dictate a message: click the microphone in the message field (or press ⌘D, Ctrl+D on Linux),
-  and speak: the words appear at the cursor in light grey italics as you say them (bars beside the microphone show the
-  volume it hears), and Space or Enter ends the dictation, leaving the text plain and unsent. You can
-  click elsewhere in the message and correct it while you speak; Escape removes the dictated words only. Speech is
-  transcribed on the computer, offline, by NVIDIA's Nemotron 3.5 ASR Streaming model (680 MB, downloaded once when you agree)
-  or by a copy you already have. Personalization shows the model in use and its folder, and lets you
-  change, install or delete it (Square only deletes a copy it installed). Not available on Intel Macs.
+  speak, then press Space or Enter. The text appears at the cursor and is not sent; Escape cancels. Speech is transcribed
+  on the computer, offline, by NVIDIA's Parakeet TDT 0.6B V3 model (660 MB, downloaded once when you agree) or by a copy
+  you already have, and the model leaves memory after each dictation. Personalization shows the model in use and its
+  folder, and lets you change, install or delete it (Square only deletes a copy it installed). Not available on Intel Macs.
+
+## 1.6.0 — 2026-12-26
+
+- A review shows when proofs were left unchecked. In Square Code, command
+  approvals include the model and the size of the command. The changes panel
+  distinguishes a clean folder from a folder whose Git status is unavailable.
+- The desktop beta has its own update channel. The download page can offer
+  a beta before the first stable desktop release.
+
+- The interface shows what Square Harness can do. The start page lists eight
+  tasks (proofs, reviews, the literature, writing, your files, code,
+  administrative work, memory and style) with an example of each; **About**
+  becomes **Tips**, which lists the example requests of every task,
+  with a search and **Try**, which puts an example into a new conversation's
+  message box, and what each small square means. A task of the start page puts
+  its example in the message box. What is new is shown since your last visit.
+- Every worker has one name everywhere: its card, its notebook tab, the task
+  list, the `@` menu and exports (Proof, Proof Check, Review, Typo Check,
+  Explanation, Exploration, Literature Review, Literature Check, Write-Up,
+  Revision, TikZ Figure, …). The `@` commands are unchanged.
+- Every worker's page has the same layout. Its head says who works, its state and,
+  in one sentence, what it is doing now or how it ended and what that is worth.
+  While it works, its steps stand in three lists, **Done**, **Now** and **Still to
+  do**, with what it has saved so far. Once it has ended, what is left for you and
+  the result come first, and the steps are folded. Models, tokens and records are
+  in **Details** only; a proof has **Attempts** in place of Steps and Checks.
+  A proof that refutes the statement says so, and an unfinished report, a check
+  that did not run or a sandbox that could not start is named as such.
+- A worker's page can do more: **Ask again** puts a stopped or failed request back
+  in the message box, the corrections of a typo check are ticked and sent from its
+  page, and a Web Search lists the pages it opened. Several workers of one kind are
+  numbered, and on a phone **‹ Conversation** leaves the notebook.
+- The ticked corrections of a typo check are the same in the reply and on the
+  check's page, the button that sends them stays in sight, and those already
+  asked for are marked. A finished TikZ figure is seen on its card. The report of
+  an investigation starts with its answer.
+- The notebook can be used from the keyboard: opening a page moves to it, closing
+  it returns to the card, and Escape closes it. The search opens the first
+  conversation found with Enter and goes through them with the arrows, and Ctrl+K
+  brings the list back when it is folded. A wide formula shrinks to fit its
+  column, then breaks over lines at its relations; only what cannot be broken
+  scrolls, with **more ›** under it.
+- A finished conversation opens at the start of its last answer, and one you left
+  in the middle opens where you were. Its notebook comes back on the page that was
+  in front, where you left it, files and PDFs included. When a reply you are reading
+  goes on or ends, the line you were on stays where it is, and what you opened in it
+  stays open.
+- What a second reader (the same model) found in a proof is said in the same
+  words, with the same square, on its card, its page, in Contents and in Findings.
+  The card of a finished worker says what its result is worth, as its page does (“The
+  second reader is the same model… This is not a formal proof.”).
+- Two open pages or more have a line of their own in a narrow notebook, and a
+  document a worker made is named by its work (“Write-Up · PDF”). A click on a file
+  in one of your messages opens it. A search shows the words it found.
+- In a narrow panel a PDF is fitted by its lines, so that it can be read beside a
+  conversation or on a phone. A figure or a PDF older than its source says so,
+  and a PDF open in the notebook says when its file is no longer in your folder.
+- The table of a typo check marks the words that change, and its button says how
+  many corrections it applies and to which file. A revision partly put back can be
+  reverted as a whole without a warning about edits you never made; the panel and
+  the card say that part was put back, and the panel says when it can no longer be
+  reverted. A correction put back, alone or with the whole revision, is marked
+  **reverted** and can be ticked and sent again; the card of a reverted revision no
+  longer offers a PDF that went with it.
+- A Python Lab that could not start gives the command that repairs the sandbox.
+- A worker's time leaves out the time it was paused.
+- A card says when the Assistant replaced a worker by another way of doing the
+  work, when planned work is no longer needed, and when a file was not written
+  because its condition is not met. A worker of an investigation that you stopped
+  is no longer said to have stopped by an error, and the page of a Write-Up says
+  under which name it is in your folder.
+- A message that the Assistant took into account with your next one no longer
+  stays marked **Queued**, and a step it set aside for a newer message is not shown
+  as failed. A file it saved itself is offered once, under its reply to the message
+  that asked for it. A file held back because of a newer message says **Not saved**
+  and why, no longer **Failed**.
+- When the Assistant asks about a file you did not clearly ask for, the dialog's
+  title is the question, and the proposed work is under it as it was written.
+- `@writeup` sent alone is shown as sent, not as the request written for it.
+- A worker's card shows the step under way, its working time and, when the number
+  of steps is known, one small square for each.
+- A running time stays in view while the model works, and counts the seconds. The
+  time since the turn began disappeared as soon as the model's thoughts streamed:
+  it now stands beside them (“Thinking 42 s · 3,120 characters”), and an earlier
+  step's finished thoughts say “Thought”. A worker's card and the head of its page
+  count its working time (bug-reports#61).
+- **Reasoning** (Low, High, Max) is set in the model menu, no longer beside the
+  message box; the model's button names the level when it is not High.
+- A write-up's card says which style it follows and whether your standing
+  instructions and LaTeX macros were given to it; the first reply in a project
+  says it read the project's notes. The Assistant's reasoning stays folded
+  under **Thought**, with its length, and thoughts with nothing between them are one.
+- Each step of the Assistant reads as one plain line (“Looked it up on the web:
+  …”, “Ran Python on this computer”, “Stopped a worker”), without tool names,
+  run numbers or raw results; a web answer, a program's output or the reason of
+  a step that failed folds under its line. Step lines use the interface's type; commands keep the typewriter.
+- In the desktop app each thought, reading, command and edit of the Assistant is
+  one line under its reply, in the order it happened, and what you see while it
+  works is what stays, also when the reply is paused, stopped or cut by an error.
+  A square gives its state, and a word only when there is something to say. Three
+  readings or commands that have ended fold under their count. A check that failed
+  shows the last lines it printed.
+- A command or an edit waiting for you opens in place, under the reply that asked,
+  and the count beside **Commands: ask first** at the message box brings it into
+  view. An edit reads as a corrected text, with what goes away struck out and what
+  comes in in green. You can leave parts of it out, and it says why it asks. The
+  permissions show Ask first, Auto and Full access side by side, each with what it
+  runs without asking and what it still asks you.
+- The notebook's **Contents** lists the edits made in a linked folder with the files
+  produced, under **File changes**, with how many files they changed. In the desktop
+  app each edit says where it stands now, and a click goes to it.
+- When a reply made several edits in a linked folder, one line shows them together,
+  one comparison per file, including permission changes. **Undo all…** tells you
+  when it could only reverse part of the work or kept a recovery copy.
+- When **Stop** or **Resume** offers the previous message again, its text, files
+  and quotes return together only if the message box stayed empty and unchanged
+  while the app waited for confirmation.
+- In Auto, `git status`, `git diff -- FILE`, `echo`, a file search with `-not` and,
+  on Linux, the version of the system's Python run without asking.
+- The places of a review and of a typo check open your file at the line, or at the
+  page of a PDF. The link follows lines that moved since, and says when they were
+  edited or removed.
+- Proofs, proof checks and reviews can be downloaded as LaTeX (`.tex`) and as PDF.
+  Their downloads keep the definitions from the files the worker read, even
+  after you edit those files.
+- A reply that gives a worker's result has a link to that worker's page.
+- The conversation list shows the day of each conversation's last change, and says
+  **Waiting for you**, **Paused** or **Stopped by an error**.
+- **High effort**, which every new task uses, is no longer written everywhere.
+- A card of questions numbers its questions in squares, filled once answered,
+  and letters its options: click one or press its letter.
+
+- The Assistant can see which new files it can save directly and which
+  need a writer. If two tasks wait for each other, the planner sees the
+  cycle. If it persists, the Assistant sees why those tasks cannot start.
+  If the Assistant replies before starting a writing plan or asking for
+  missing information, it gets one reminder that the plan is still idle.
+
+- Attach a ZIP: SH opens it and attaches each file it can read, with its folder
+  in its name. An Overleaf download stays one TeX bundle, without its figures.
+  A message says what was left out, and why. SH reads the paper of a bundle but
+  cannot change it, nor use its class for a new document: for either, unzip it
+  and attach the files separately.
+- For a bundle with several TeX projects, Review resolves chapters and
+  bibliography paths from the selected manuscript. Each paper's graphics
+  paths apply to that paper alone. Ambiguous pictures stay attached.
+- When an older file of the folder has the same name as the one you attach, Typo
+  Check and Proof Check are told which one you attached. They read it more often
+  than before, but not always: check which file the answer names.
+- A malformed `\documentclass` in a TeX file can no longer stall a review.
+- A project's page draws its title, notes and lists on their own layers:
+  they were seen blank in Safari.
+- The tab icon has the default theme's colours in browsers that ignore the
+  themed icon, such as Safari.
+
+- **Compile** in the file viewer builds what LaTeX builds in your folder. It reads every file beside the source
+  (`.py`, `.dat`, `.pgf`, `.txt`, more than 300 files, more than 50 MB, any depth) and `../` files inside your
+  workspace, a Latin-1 document with its Latin-1 chapters, and a document beside a file named `document.tex`. A
+  revision checks its LaTeX the same way. A large image folder named with `./` works, and a change to a file read by
+  an absolute path or in your own TeX folder is no longer missed.
+- **Revise** and a partial undo keep the earlier PDF if a new build loses references or reports a bibliography
+  error. A note tells you which version the PDF shows.
+- **Compile** can still give you a PDF with missing references or a bibliography error. It lists the problems. A document that turns SyncTeX off gets its PDF. A save
+  during a compile no longer discards the build: you get the PDF of the version before, and a line opens it and says to
+  compile again. A PDF that Compile made is replaced without asking, even if you edited the source in another program.
+  Stopping Square Harness stops its compiles.
+- The links of a PDF work in the viewer: table of contents, references, citations and web addresses. A click in the
+  bibliography opens the `.bbl` beside the source. Opening another folder no longer makes the viewer forget which
+  PDFs it built.
+
+- The Memory page no longer loses what you type (bug-reports#38). Closing the
+  page or a note with an unsaved edit asks first. If the note, or your
+  instructions, change or disappear in another window meanwhile, your text
+  stays and you choose which version to keep. You can still copy your draft
+  if its file becomes unreadable or someone deletes the project.
+- A file dropped on **Import memory** is read there. It used to be attached to
+  the message behind the dialog, or saved in the workspace. While any dialog is
+  open, a dropped file no longer goes to the page behind it.
+- A note you wrote and the Assistant changed says "modified by the Assistant"
+  instead of "written by you".
+- Starting a second interface under the same `--gui-root` no longer erases the
+  text that Undo needs in the first one.
+
+- When you select Proof, Literature, Explain, TikZ or Investigate yourself, a
+  request that says nothing about sources is much less often misread as asking
+  for no web access. The model now reasons before it decides this. It still
+  follows the limits you set.
+
+- A Proof that you select starts more often when your statement uses a term that
+  the model does not know, because the Proof can look it up. Before, the
+  Assistant could ask you for the definition and say that the literature had
+  none, without a search. Without web access it still asks you.
+
+- Long conversations can run many workers at once. Each worker's progress and
+  result are saved in their own files instead of inside the conversation. A
+  result that cannot be added to the conversation at once is kept and added at
+  the next save. A conversation that had grown too large because of its workers'
+  copies is reduced when you use it again. Version 1.5.0 cannot open a
+  conversation that has unfinished work saved by this version.
+
+- A worker pauses if its saved inputs or progress become unavailable. Resume
+  tries again when the files are back. Stopping a worker from an earlier
+  message keeps its timeline and usage on one card. If the worker reports its
+  result twice, the conversation keeps the first saved result. After a
+  truncated result file, Resume can save a fresh result. Stop all still
+  works if an obsolete worker file is busy.
+
+- Repeating a message in a new turn no longer interrupts a worker reading
+  the conversation. When a planned review was blocked but a separate review
+  finished on the same files as the report writer received, the delivery
+  notice now distinguishes the two.
+
+- Stop holds when a worker finishes at the same moment. Before, its result could
+  start a new reply.
+
+- A worker receives the same view of the conversation whether or not its task
+  names files. In a long conversation it gets the longest earlier results as
+  pointers and can open their exact text, instead of sending all of them again
+  at each step. Your own messages are always given whole. An independent
+  reviewer no longer sees earlier verdicts when a proof names its files.
+
+- A proof that did not pass its review hands over all its attempts, each with
+  its own objections, the evidence used and any unfinished text. The Assistant,
+  a later proof and exploring workers can read them, also after a restart. The
+  record says if a file changed since. Independent reviewers are not given it,
+  nor a page of it that the Assistant opened.
+
+- When Square Harness splits a large request, each proof is judged on the part it
+  was given. Before, a correct check of a few lemmas could be rejected several
+  times because it did not prove your whole theorem, and the rest of the work
+  waited for it. A part that quietly changes your claim is still rejected. The
+  Assistant can also read what a proof has written so far, with its objections,
+  while it is still at work. A step that needs an unfinished result can start
+  with that result stated as an assumption. It counts only once the result is
+  established.
+
+- A request goes on after its paper is written. Before, the first finished
+  write-up could end the reply although you had also asked for an independent
+  review or a second file. A write-up that you ask for alone still ends there.
+
+- On a Mac, a finished paper is no longer lost when LaTeX ends at the moment the
+  app cleans up after it ("Operation not permitted").
+
+- A review of a manuscript starts when you also attach the question that it
+  answers or an earlier report. Before, it could stop and ask which file to
+  review, and the work planned after it was cancelled.
+
+- A proof that relies on a page, a file or a worker's answer from earlier in the
+  conversation finds it. Its reviewer can open the same page or file and check it
+  there. A worker's answer reaches it only if it was shown to you as the reply.
+
+- When a paper comes from the copy saved in the workspace, the model is told so,
+  and that the source was not contacted. It no longer reports that copy as a
+  fresh reading.
+
+- The Assistant can open a saved result of the conversation before it asks you
+  for a statement or a definition.
+
+- A request limited to a file that it names but does not attach no longer ends
+  without an answer when it asks for a proof.
+
+- A proof no longer sends to a public search a sentence that an earlier worker
+  of the conversation quoted from a private file, even if the proof does not
+  name that file. A long title quoted in a worker's answer, or in an earlier
+  result that the proof has to open, is refused too: the proof then uses an
+  identifier or other terms.
+
+- A question that this conversation already answers is no longer sent back to
+  you. The Assistant opens the earlier result first, and still asks when the
+  choice is yours. It also no longer plans to fetch again a page it has read.
+
+- You can have an argument of the conversation checked by somebody else, in any
+  subject. The reviewer reads your exact words and not the Assistant's replies.
+  The reviewer of a paper reads the paper, your messages, the sources and the
+  computations, but no longer the Assistant's replies, an earlier verdict or the
+  writer's account of its changes. A Quick review that is given a finished proof
+  reads that proof, also when your request names a file without one.
+
+- A revision can put in a repair that a review proposed, after checking each
+  step against the hypotheses of the file. It tells you which arguments no
+  reviewer has passed. If one requested change cannot be made and the others
+  stand without it, they are saved and you are told which one is missing.
+
+- A file that a cancelled plan or a cancelled writer was going to write is free
+  again. Before, it could stay locked until the end of the conversation. A file
+  that you did not name, such as a bibliography, no longer blocks the work on the
+  one you named.
+
+- A file waits for other work only if your own words make it depend on it. A plan
+  that states your condition twice no longer leaves the file unwritten.
+
+- One request can change a file more than once. "Revise it, have it reviewed, then
+  correct what the review finds" now runs to the end. "Write the definition now,
+  and add the theorem only if its proof passes" writes the first part at once and
+  holds only the second. Two changes can also wait for two different verdicts:
+  "the theorem if it holds, the counterexample if not". Before, the two changes
+  could block each other and nothing was written. If a change under a condition is
+  not made, the answer says so. The review also runs if the revision left one item
+  out.
+
+- A file that waits for a proof can use it when the proof ends after your next
+  message. Before, a message sent while the proofs were running, such as a new
+  name for the file, could make the conversation prove everything again. If
+  proofs that a file needs end without a verdict, one new proof can settle
+  several of its conditions.
+
+- When the first plan of a long request is refused and corrected, its work is no
+  longer lost. Before, the tasks that check your files could lose the right to
+  open them, and a paper could wait for ever for proofs that the corrected plan
+  had renamed. A survey that you keep away from your files still cannot open
+  them.
+
+- An investigation whose plan proves a precise side result first now starts.
+  Before, the same plan could be refused until no attempt was left. A paper that
+  an earlier request did not manage to write can be written by the next one, also
+  when the plan calls it an edit.
+
+- The Assistant can depart from its first plan. A plan only proposes: what you
+  wrote, the files in the folder, the verdicts of the reviews and the writers at
+  work decide. So a paper is written even if the plan called it a change to a
+  file that does not exist, and a file that exists is edited, not replaced. A
+  limit on the web that the plan puts on one task no longer closes it for the
+  others. If the planned proof could not start and the Assistant had the claim
+  proved another way, the file is written and the answer names that proof. A
+  request for files is no longer handed to an investigation, which writes none.
+  A plan that is refused comes back to the Assistant as notes, with its
+  files and limits, instead of being lost.
+
+- If you allow a change only under a condition, the text is read before it is
+  saved, both what it adds and what it removes. A text that already makes the
+  change while its condition is not met is not saved, and the Assistant is shown
+  the passage. The unsaved text is kept in the result of its worker.
+
+- "Write the paper, have it reviewed, correct it, then report what is missing" can
+  be asked in one message. Before, such a plan could be refused, and then every
+  attempt to write the paper.
+
+- When a request is limited to the files that you gave, the paper that it writes
+  from them can now be read, reviewed and corrected. Before, the review was
+  refused because the new paper was not one of your files.
+
+- If you ask for a new file under a name that you already use, your file stays as
+  it is. The new one gets a number, and the corrections, reviews and conditions of
+  the same request go to it. Your older file changes only if you ask for that or
+  approve it. This also works when you limit the request to the files you attach.
+
+- If a file you asked for could not be written, the answer says so. This holds
+  for a document that has no name yet too, and for a file that the plan did not list.
+
+- A Write-up that does not compile, or is not finished, is no longer a dead end.
+  The Assistant can read it, have it reviewed, correct it and finish it. An
+  automatic repair may now restore a broken `\begin` or `\end`. It still may not
+  remove, add or rename a theorem or a displayed formula. If an automatic
+  repair also changes words, numbers, a symbol or a reference, you are told
+  which, for a Write-up and for a Document. A Write-up no longer
+  stops with an error when its introduction and its first section start from the
+  same passage of your notes.
+
+- A survey of the literature can run beside a review of your unpublished text.
+  It reads the files that it is given and your message, so it knows what must
+  stay out of its searches. A search that repeats a passage of a text you pasted
+  is refused, also in a language written without spaces. It does not see what the
+  review found.
+
+- A survey of your own files without web access is no longer called partial for
+  lack of a published source.
+
+- One malformed answer of the model no longer pauses a literature review, a
+  revision or another worker. The same step is asked once more. A worker that
+  fails no longer stops the Assistant from trying another way.
+
+- After you edit a LaTeX file in another program, the next revision updates its
+  PDF, if that PDF was built here. Before, the old PDF stayed beside the new
+  source.
+
+- If the model repeats itself while it plans your request, it plans once more.
+  Before, the answer stopped there and nothing was done.
+
+- A worker that repeats itself is told so before it loses its tools, and a file
+  it leaves unchanged after that is reported as not done. A literature check
+  that finds nothing concludes instead of searching for a very long time. A
+  site that asks for more than a minute between two pages no longer holds it.
+
+- A literature search can use the title of a published paper that your files
+  cite, once the paper was looked up, if the title has five words or more. Before, it was refused as if the title were
+  your own text. When arXiv refuses requests, the searches that are waiting stop
+  sooner and use other sources.
+
+- A proof keeps its search and reading tools while there is room for evidence
+  beside its answer. A tool requested when none is available no longer uses up
+  an attempt.
+
+- Square Desktop can now connect to an OpenAI-compatible Chat Completions
+  endpoint. Check the destination, select or enter a model and test it
+  with synthetic requests before sharing any conversation with it.
+- Link a folder to one desktop conversation without moving your notebooks
+  or switching the workspace for other chats. See the folder's command
+  permissions before linking it. If the folder moves, reconnect it.
+- Desktop can show plans, the Assistant's own steps (Done, Now, Still to do) and
+  review findings on any topic, even without a linked folder.
+- Desktop keeps the selected command mode when you answer a question card
+  or send a follow-up during a command.
+- Ask for project work in ordinary desktop chat. Link a folder for
+  repository inspection, source links and proposed edits.
+  Choose **Focus next message…** from the folder menu to limit a single message.
+  Browse and select files or folders directly. When you send a follow-up,
+  a running command can finish before Square reassesses the remaining work.
+  Saved checklists distinguish the last update from live progress.
+- Apply or skip a requested edit and the Assistant continues in the same
+  turn. Follow up in the same linked chat to pick up earlier project work.
+  Full and eligible Auto edits check for unsaved changes in Square's editor
+  before writing inside the workspace.
+- Match the Mac Dock icon size to nearby apps.
+- Inspect a linked folder, plan a change or review local Git differences
+  in Square Desktop. Open source citations to see the lines behind an
+  answer. These three tasks are read-only even with Full command access.
+- Preview edits to linked text files in Square Desktop, export a patch
+  or apply selected changes. Review and undo Square’s edits in the chat. A file
+  whose same text was changed again later stays as it is, and the undo says so.
+  Auto can apply routine edits in all linked folders if you opt in.
+  Turn off shell commands in **Focus next message…** → **Edit** for one message. Check
+  the changed text in the proposal before you apply it or undo an edit.
+- Open **Files** directly from the desktop message box. Click a linked
+  folder's name to show it in the file manager. Expand a command count
+  to see the individual commands.
+- Choose **Ask first**, **Auto** or **Full access** once for all desktop chats
+  and workspaces. The choice survives restarts and provider changes.
+  Select your mode again if you previously saved it for one folder.
+- Linked folders, edits and their **Undo** survive a restart of the
+  computer. A linked folder can be in iCloud Drive, in another cloud folder or on
+  another disk. On a Mac, edits need a disk in the APFS format. On any other, the
+  app says so before it changes a file.
+- Files that carry ordinary labels, such as Finder tags, can be edited. The edit
+  keeps the labels, and **Undo** restores them with a deleted file.
+- After an interruption, or a change of permissions during a request, the next message
+  knows what you had asked and what the Assistant had already changed in the linked
+  folder. In **Ask first**, so does a message that follows a read allowed for one message.
+- A request about a linked folder no longer has to say so. Square sees the names at
+  the top of the folder and works there, instead of answering from outside it.
+- In **Full access**, a condition on files of the linked folder no longer makes Square
+  ask before each command. The Assistant follows it, and the conversation shows the
+  edits that it makes.
+- When the Assistant checks its own work in a linked folder, it says that nobody
+  else reviewed it.
+- When a change that you approve cannot be applied, its request says why. The
+  Assistant is told too, instead of reading that you declined it.
+- In **Ask first**, Square asks once before it reads a linked folder, for one message or
+  for the conversation. It no longer proposes a command for each file.
+- When you rule out the web, commands run without the network. In
+  **Full access** they no longer ask one by one. A command that needs the network
+  waits for your review.
+- If a new command mode or folder is waiting for your confirmation when you send a
+  message, Square asks you to settle it first.
+- A link to a file of the linked folder in a reply shows that file in Finder or
+  your file manager.
+- When a folder cannot be linked because it is in a hidden folder, Square names it.
+- The test of an OpenAI-compatible model accepts slow models and a context of
+  32,000 tokens, and says when the context is too small for several actions in one
+  answer. **Back** cancels it.
+- Settings written by a newer version are kept if you go back to this one.
+- The desktop app looks for a new version once a day and asks before it downloads
+  or restarts. It says what a restart would interrupt. Turn the daily check off in
+  the **Workspace** menu. **When I Quit** installs the update without
+  reopening the app.
+- The first stable desktop release will be available from <https://squareharness.org/download.html>.
+  On Mac, the terminal installer keeps the existing app in place until the
+  replacement has been copied and checked.
+- On Linux, a desktop window whose page ends unexpectedly loads it again by
+  itself, as on a Mac. The work in progress goes on.
+- Open a desktop check to see what it printed, its exit code and the files Square
+  followed. Pause leaves launched commands running. Choose **Ask for a second
+  reading…** in an edit that was made for a fresh read-only review.
+  An empty or invalid review requires a fresh confirmation to try again.
+- TeX sources (bug-reports#27): a form feed or a Unicode line separator in a
+  file no longer shifts the line numbers in reports, searches and links, so
+  they match your editor. This applies to archives and to plain files. Copies
+  already saved in the library keep the lines that existing citations use, and
+  a paused reading goes on with the lines it began with.
+- A targeted text replacement now requires a passage that is unique as the
+  Assistant sees it, even when a form feed looks like a space.
+- TeX source archives (bug-reports#27): a file whose accented name was stored
+  by a Mac is found by its `\input` and reviewed. A line separator in a file
+  name no longer cuts the last line of every file.
+  The 512-member limit counts files and folders only, so an archive of about
+  300 files made by Python or `tar --format=posix` is accepted. A file that
+  is neither a tar archive nor readable TeX, such as one compressed twice, is
+  described as such instead of naming a `main.tex` that does not exist.
+  A bibliography, style or class file over 2 MB no longer refuses the archive:
+  the paper is reviewed and the report names the file that was not read. A TeX
+  file over 2 MB still refuses it, and the message names that file.
+  An included `.pgf` or `.tikz` file is no longer said to be missing, by the
+  report or by the reviewer, and an empty included file no longer marks the
+  review as incomplete.
+  Stop, and the ten-second limit, now take effect while a very long file is
+  being assembled. Text after an `\endinput` in an included file is still
+  reviewed, but the report now names its lines, since they may not be in the
+  PDF; an example document placed there no longer replaces the chapter, nor
+  does one written in a `filecontents` block.
+  When a line holds several inclusions, one that cannot be found no longer
+  hides the files that follow it, and the report counts the ones it does not
+  name. A second review of a manuscript saved from now on says again what was
+  not read.
+
+## 1.5.0 — 2026-12-23
+
+- The first plan is easier to change. A second plan can use another method,
+  other tasks or other names. Each file keeps the evidence the user required,
+  and source restrictions still apply. An invalid plan gets one correction,
+  then the Assistant continues with its tools, without public web access for that
+  reply. If you selected a skill yourself, it stops with an error.
+
+- A new message no longer ends a request that has already done some work. The
+  Assistant answers the new message first, then finishes the earlier request
+  and takes the new message into account. If you want another claim or method
+  instead, the Assistant stops the old work and delivers its files itself, under
+  the same conditions. A skill that you selected still runs.
+  You can rename or withdraw a file until its writer starts, change the verdict
+  it waits for or ask for it without one, and limit or allow web access while
+  work is running. A condition that you add while work is running also holds for
+  the work that replaces it. A change that arrives during a Write-up can be made to it
+  once it is finished. Scheduled work does not start
+  after a new message until the Assistant has checked that you still want it.
+
+- The Assistant asks before it creates or changes a file that you did not ask
+  for, or that you allowed only under a condition it cannot verify. A new file
+  that you name can be saved without a second approval, whoever writes it.
+  If the plan missed an edit, the Assistant asks before making it. When checking
+  an extra file or calculation, it reads your messages without previous replies.
+  If the permission check refuses a calculation, the Assistant cannot switch
+  to a direct execution tool in that step. It can schedule a document after running work.
+
+- The Assistant can start or replace the writer of a requested file. It can
+  save an unreviewed argument when the user asks, marked as such. A new file
+  whose name is taken gets a number and leaves the existing file untouched.
+  Every requested edit is reported as saved, unchanged or not verified.
+  Work that waits for an incomplete document can start once the document has
+  been completed. When a planned check or search fails, the files planned after
+  it can still be written, unless you made them depend on it. The receipt says
+  what did not succeed. This includes a proof that ends without a verdict.
+  A document that reports on a proof is written whether the claim turns out to
+  be true or false, unless you asked for one of the two.
+  A Write-up or a summary is saved in the folder when you give its file name.
+  It can be written with the reviewed proofs, the literature search and the
+  other results of the conversation, whatever names the first plan suggested.
+  A file that you ask for without giving its name keeps its condition too.
+  If you write something while a file is being written, the file is saved only
+  after the reply to your message. So you can still withdraw it, or make it depend
+  on whether a claim is proved.
+  A condition can also concern a calculation or a search. The model that writes
+  the file then checks the result and can leave the file unwritten.
+  This also holds for work that you paused.
+  A proof made during the request can be used in any requested file, and
+  looking up a reference first no longer prevents an edit.
+
+- If you change the parameters of a calculation, the Assistant can run it again
+  in Python Lab. Before, the new run was refused, and the request could end
+  without its file. The Assistant checks first that you asked for it, and an
+  earlier message such as "never run code" counts.
+
+- The Assistant keeps its tools while planned work runs, so it can start a step
+  that the first plan forgot. When a new result arrives it can act again, even
+  if its previous reply was empty or repeated an earlier request.
+
+- A quick proof check accepts a result named by its place or content, such as
+  "the second lemma", in LaTeX without printed numbers. A request about "the
+  lemmas" is no longer read as a request for "Lemma S". When a request covers
+  several proofs or files, the Assistant can check them all without asking you
+  to pick one.
+
+- The Assistant can always create or correct a workbook that you ask for, also
+  in a later message. Before, this depended on how the first plan was worded.
+
+- The author of a literature review can reopen earlier search results
+  during revision. Independent index searches can overlap background reads.
+
+- Reference checks distinguish a failed lookup from an empty result.
+  Readers can query independent indexes in parallel. Literature reviews
+  can reopen earlier passages without sending every reading again during
+  verification. The Assistant receives the hosted model identifier.
+
+- The Assistant uses the conversation's reasoning setting when it answers
+  and when it reassesses a result. With a model that is not hosted DeepSeek,
+  reasoning and answer can use up to half of the context. If the reasoning leaves no room for an
+  answer, it answers once without reasoning. It can recover from a rejected assignment
+  without asking the user to debug the plan. Required inputs and source
+  restrictions still apply. Researchers can flag obstacles during a search.
+  Literature review can correct an invalid set of edits before applying it.
+
+- The Assistant can adjust the next step while a worker is still running,
+  retire obsolete assignments and check required results before saving.
+  Correcting a plan can change who does the work while keeping the
+  conditions for each requested file. The Assistant can reuse a reviewed
+  proof or refutation and act on a worker's report before it finishes.
+  Square checks the source and requested PDF separately at delivery.
+  It can inspect individual pages of a selected PDF with a visual model.
+  A progress question or a change of direction can reach
+  the Assistant before the next operation starts. Pending conversations
+  require a compatible reader until their work is settled.
+
 - Answers, notes and titles use the interface's font, Atkinson Hyperlegible Next, with its own italic: the Concrete
   Roman they used drew letters at uneven heights at reading size, and its bold read as another typeface.
 - A hand-edited or damaged instructions file, Personalization file, memory switches file or note no longer breaks the
@@ -3155,7 +3750,7 @@ reviews and other jobs run in the background.
   lets chats and the Assistant try to falsify claims with small bounded
   experiments (`/sanity-check`, `@sanity_check`; `--no-numerical-checks`).
   Generated figures and files appear in the conversation. See
-  [docs/guide.md](docs/guide.md#python-lab-and-the-sanity-check).
+  [docs/guide.md](docs/guide.md#python-lab-and-the-numerical-check).
 
 - Robustness fixes found in live tests and code review: a structured answer
   that turns into whitespace is stopped and its complete fields kept (a reading

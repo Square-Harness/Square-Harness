@@ -42,6 +42,7 @@ _HAND_NUMBER = re.compile(r'\b(?:by|in|from|see|eq\.|(?:equation|formula|identit
 CODE_BLOCK = re.compile(r'\\begin\{(verbatim\*?|Verbatim\*?|lstlisting\*?|minted\*?)\}.*?\\end\{\1\}', re.S)
 LISTING_INLINE = re.compile(r'\\lstinline\b\*?[ \t]*(?:\[[^\]\r\n]*\][ \t]*)?'
                             r'(?:\{([^}\r\n]*)\}|([^\s{])([^\r\n]*?)\2)')
+_LITERAL_START = re.compile(r'\\begin\{(?:[vV]erbatim\*?|lstlisting\*?|minted\*?|tikzpicture|tikzcd)\}')
 _INLINE_CODE = re.compile(r'\\verb(?![A-Za-z])\*?([^\s])(?:(?!\1)[^\r\n])*\1')
 _DIAGRAM = re.compile(r'\\begin\{(tikzpicture|tikzcd)\}.*?\\end\{\1\}', re.S)
 _TEX_SPECIAL = re.compile(r'\\(?:begin\{|verb(?![A-Za-z])|lstinline(?![A-Za-z])|[^A-Za-z])|%[^\r\n]*')
@@ -75,15 +76,18 @@ _OVERFULL = re.compile(r'Overfull \\hbox \(([\d.]+)pt too wide\) (?:(?:in paragr
 _TALL = re.compile(r'Overfull \\vbox \(([\d.]+)pt too high\) detected at line (\d+)')
 # -file-line-error also points into listed scripts and nested source files.
 LOG_FILE_ERROR = re.compile(r'^(?:\./)?((?![./])[^:\r\n]+\.[A-Za-z0-9]+):(\d+): (.+)$', re.M)
+# The same for a build that reads the source's folder in place (writeup.compile_latex with `folder`): also ../file.
+_PARENT_FILE_ERROR = re.compile(r'^(?:\./)?((?:\.\./)*(?![./])[^:\r\n]+\.[A-Za-z0-9]+):(\d+): (.+)$', re.M)
 _MISSING_FILE = re.compile(r"File [`'‘]([^'’\n]+)['’] not found")
 
 
-def file_line_errors(log):
+def file_line_errors(log, parents=False):
     """The (file, line, message) errors of a -file-line-error log. LaTeX's own errors in nonstop mode (a missing
     package or class) are printed with "! LaTeX Error: ..." while the file:line form only says "Emergency stop.":
-    such a line takes the message of the "!" error before it, which names the cause."""
+    such a line takes the message of the "!" error before it, which names the cause. `parents`: files read through ../
+    are named too."""
     out = []
-    for match in LOG_FILE_ERROR.finditer(log):
+    for match in (_PARENT_FILE_ERROR if parents else LOG_FILE_ERROR).finditer(log):
         name, line, message = match.groups()
         if 'Fatal error occurred' in message:
             continue
@@ -132,19 +136,24 @@ def _numbers(text):
 def literal_spans(text, *, diagrams=False):
     """TeX comments and literals in source order. A comment can contain a literal delimiter and vice versa.
     Consume control symbols in pairs, so \\% is printed and \\\\% starts a comment."""
-    pos = 0
+    pos, unclosed = 0, set()
     while match := _TEX_SPECIAL.search(text, pos):
         pos = match.end()
         if match[0].startswith('%'):
             yield match
         elif len(match[0]) > 2:
             at = match.start()
+            block = _LITERAL_START.match(text, at)
+            if block and block[0] in unclosed:
+                continue  # Its end was already sought in the whole rest of the text.
             literal = CODE_BLOCK.match(text, at) or _INLINE_CODE.match(text, at) or LISTING_INLINE.match(text, at)
             if not literal and diagrams:
                 literal = _DIAGRAM.match(text, at)
             if literal:
                 yield literal
                 pos = literal.end()
+            elif block:
+                unclosed.add(block[0])
 
 
 def mask_tex(text, replace, comments=True, *, diagrams=False):

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 //! Provider-specific credential storage (OS keychain, explicit private file or session) and runtime
-//! catalog file lifecycle and legacy key file cleanup for the bundled harness child.
+//! key and catalog file lifecycle for the bundled harness child.
 use crate::settings::{private_dir, write_private, Paths, Provider, Settings, StorageKind};
 use std::fs;
 use std::io::Read;
@@ -19,9 +19,22 @@ pub struct RuntimeFile {
 }
 
 impl RuntimeFile {
-    pub fn catalog(paths: &Paths, models: &[serde_json::Value]) -> std::io::Result<Self> {
+    pub fn key(paths: &Paths, provider: Provider, key: &str) -> std::io::Result<Self> {
+        Self::create(
+            paths,
+            provider,
+            "key",
+            format!("{}\n", key.trim()).as_bytes(),
+        )
+    }
+
+    pub fn catalog(
+        paths: &Paths,
+        provider: Provider,
+        models: &impl serde::Serialize,
+    ) -> std::io::Result<Self> {
         let data = serde_json::to_vec(models).map_err(std::io::Error::other)?;
-        Self::create(paths, Provider::Mistral, "json", &data)
+        Self::create(paths, provider, "json", &data)
     }
 
     fn create(
@@ -75,6 +88,7 @@ pub fn cleanup_stale_runtime_files(paths: &Paths) {
         let Some(rest) = name
             .strip_prefix("openrouter-")
             .or_else(|| name.strip_prefix("mistral-"))
+            .or_else(|| name.strip_prefix("compatible-"))
         else {
             continue;
         };
@@ -98,7 +112,16 @@ pub fn cleanup_stale_runtime_files(paths: &Paths) {
     }
 }
 
-fn read_file_key(path: &Path) -> Option<String> {
+fn stored_limit(provider: &str) -> usize {
+    // Custom connections prefix their key with a hex SHA-256 checksum and ':'.
+    if provider.starts_with("compatible-") {
+        16_384 + 65
+    } else {
+        16_384
+    }
+}
+
+fn read_file_key(path: &Path, limit: usize) -> Option<String> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -113,13 +136,13 @@ fn read_file_key(path: &Path) -> Option<String> {
         return None;
     }
     let mut raw = String::new();
-    file.take(16_385).read_to_string(&mut raw).ok()?;
+    file.take(limit as u64 + 1).read_to_string(&mut raw).ok()?;
     let trimmed = raw.trim().to_string();
-    (!trimmed.is_empty() && trimmed.len() <= 16_384).then_some(trimmed)
+    (!trimmed.is_empty() && trimmed.len() <= limit).then_some(trimmed)
 }
 
-fn write_file_key(paths: &Paths, provider: Provider, key: &str) -> Result<(), String> {
-    private_dir(&paths.account_dir(provider))
+fn write_file_key(paths: &Paths, provider: impl AsRef<str>, key: &str) -> Result<(), String> {
+    private_dir(&paths.account_dir(provider.as_ref()))
         .map_err(|e| format!("Cannot create private credential folder: {e}"))?;
     write_private(
         &paths.credential(provider),
@@ -128,7 +151,7 @@ fn write_file_key(paths: &Paths, provider: Provider, key: &str) -> Result<(), St
     .map_err(|e| format!("Cannot save API key file: {e}"))
 }
 
-fn delete_file_key(paths: &Paths, provider: Provider) -> Result<(), String> {
+fn delete_file_key(paths: &Paths, provider: impl AsRef<str>) -> Result<(), String> {
     match fs::remove_file(paths.credential(provider)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -139,17 +162,20 @@ fn delete_file_key(paths: &Paths, provider: Provider) -> Result<(), String> {
 /// A failed keychain operation must never turn into consent to save a plaintext key.
 pub fn store_key(
     paths: &Paths,
-    provider: Provider,
+    provider: impl AsRef<str>,
     key: &str,
     storage: StorageKind,
 ) -> Result<StorageKind, String> {
     let key = key.trim();
-    if key.is_empty() || key.len() > 16_384 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+    if key.is_empty()
+        || key.len() > stored_limit(provider.as_ref())
+        || !key.bytes().all(|b| b.is_ascii_graphic())
+    {
         return Err("Invalid API key.".into());
     }
     match storage {
         StorageKind::Keychain => {
-            if !keychain_enabled() || platform::store(provider, key).is_err() {
+            if !keychain_enabled() || platform::store(provider.as_ref(), key).is_err() {
                 return Err("Could not save to the system keychain. Unlock it or choose another available storage option.".into());
             }
             delete_file_key(paths, provider)
@@ -166,39 +192,42 @@ pub fn load_key(paths: &Paths, settings: &Settings, provider: Provider) -> Optio
     load_key_with(paths, provider, info.storage)
 }
 
-fn load_key_with(
+pub fn load_key_with(
     paths: &Paths,
-    provider: Provider,
+    provider: impl AsRef<str>,
     storage: Option<StorageKind>,
 ) -> Option<String> {
     if storage == Some(StorageKind::Session) {
         return None;
     }
     if storage != Some(StorageKind::File) && keychain_enabled() {
-        if let Ok(Some(key)) = platform::load(provider) {
+        if let Ok(Some(key)) = platform::load(provider.as_ref()) {
             return Some(key);
         }
     }
     if storage == Some(StorageKind::Keychain) {
         return None;
     }
-    read_file_key(&paths.credential(provider))
+    read_file_key(
+        &paths.credential(provider.as_ref()),
+        stored_limit(provider.as_ref()),
+    )
 }
 
 pub fn delete_key(
     paths: &Paths,
-    provider: Provider,
+    provider: impl AsRef<str>,
     storage: Option<StorageKind>,
 ) -> Result<(), String> {
     if storage == Some(StorageKind::Session) {
         return Ok(());
     }
-    delete_file_key(paths, provider)?;
+    delete_file_key(paths, provider.as_ref())?;
     if storage != Some(StorageKind::File) {
         if !keychain_enabled() {
             return Err("Enable keychain access to remove this key.".into());
         }
-        platform::delete(provider)?;
+        platform::delete(provider.as_ref())?;
     }
     Ok(())
 }
@@ -209,7 +238,7 @@ fn keychain_enabled() -> bool {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use crate::settings::{application_id, Provider};
+    use crate::settings::application_id;
     use std::collections::HashMap;
     use zbus::blocking::Connection;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -218,11 +247,8 @@ mod platform {
     const SERVICE_PATH: &str = "/org/freedesktop/secrets";
     const DEFAULT_COLLECTION: &str = "/org/freedesktop/secrets/aliases/default";
 
-    fn attrs(provider: Provider) -> HashMap<&'static str, &'static str> {
-        HashMap::from([
-            ("application", application_id()),
-            ("account", provider.id()),
-        ])
+    fn attrs(provider: &str) -> HashMap<&'static str, &str> {
+        HashMap::from([("application", application_id()), ("account", provider)])
     }
 
     fn open_plain_session(conn: &Connection) -> Result<OwnedObjectPath, String> {
@@ -250,7 +276,7 @@ mod platform {
         }
     }
 
-    pub fn store(provider: Provider, key: &str) -> Result<(), String> {
+    pub fn store(provider: &str, key: &str) -> Result<(), String> {
         let conn = Connection::session().map_err(|e| e.to_string())?;
         let session = open_plain_session(&conn)?;
         let result = (|| {
@@ -269,8 +295,9 @@ mod platform {
             props.insert(
                 "org.freedesktop.Secret.Item.Label",
                 Value::from(match provider {
-                    Provider::OpenRouter => "Square Harness OpenRouter API Key",
-                    Provider::Mistral => "Square Harness Mistral API Key",
+                    "openrouter" => "Square Harness OpenRouter API Key",
+                    "mistral" => "Square Harness Mistral API Key",
+                    _ => "Square Harness Compatible API Key",
                 }),
             );
             props.insert(
@@ -295,7 +322,7 @@ mod platform {
         result
     }
 
-    pub fn load(provider: Provider) -> Result<Option<String>, String> {
+    pub fn load(provider: &str) -> Result<Option<String>, String> {
         let conn = Connection::session().map_err(|e| e.to_string())?;
         let session = open_plain_session(&conn)?;
         let result = (|| {
@@ -326,7 +353,7 @@ mod platform {
         result
     }
 
-    pub fn delete(provider: Provider) -> Result<(), String> {
+    pub fn delete(provider: &str) -> Result<(), String> {
         let conn = Connection::session().map_err(|e| e.to_string())?;
         let svc = zbus::blocking::Proxy::new(
             &conn,
@@ -357,48 +384,86 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use crate::settings::{application_id, Provider};
-    use security_framework::passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
-    };
+    use crate::settings::application_id;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
 
-    // Keep the service and account identifiers so existing items can still be opened.
-    const ITEM_NOT_FOUND: i32 = -25300;
-
-    pub fn store(provider: Provider, key: &str) -> Result<(), String> {
-        set_generic_password(application_id(), provider.id(), key.as_bytes())
-            .map_err(|error| error.to_string())
-    }
-
-    pub fn load(provider: Provider) -> Result<Option<String>, String> {
-        match get_generic_password(application_id(), provider.id()) {
-            Ok(bytes) => String::from_utf8(bytes)
-                .map(|key| Some(key.trim().to_owned()).filter(|key| !key.is_empty()))
-                .map_err(|_| "Invalid saved credential.".into()),
-            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
-            Err(error) => Err(error.to_string()),
+    pub fn store(provider: &str, key: &str) -> Result<(), String> {
+        // Use `security -i` on stdin so the key never appears in process argv.
+        let mut child = Command::new("/usr/bin/security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let escaped = key.replace('\\', "\\\\").replace('"', "\\\"");
+        let account = provider;
+        let service = application_id();
+        let cmd =
+            format!("add-generic-password -U -s \"{service}\" -a \"{account}\" -w \"{escaped}\"\n");
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(cmd.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         }
     }
 
-    pub fn delete(provider: Provider) -> Result<(), String> {
-        match delete_generic_password(application_id(), provider.id()) {
-            Ok(()) => Ok(()),
-            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
-            Err(error) => Err(error.to_string()),
+    pub fn load(provider: &str) -> Result<Option<String>, String> {
+        let out = Command::new("/usr/bin/security")
+            .args([
+                "find-generic-password",
+                "-s",
+                application_id(),
+                "-a",
+                provider,
+                "-w",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok((!trimmed.is_empty()).then_some(trimmed))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn delete(provider: &str) -> Result<(), String> {
+        let out = Command::new("/usr/bin/security")
+            .args([
+                "delete-generic-password",
+                "-s",
+                application_id(),
+                "-a",
+                provider,
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        // macOS security returns the low byte of errSecItemNotFound (-25300).
+        if out.status.success() || out.status.code() == Some(44) {
+            Ok(())
+        } else {
+            Err("Cannot remove the saved key from Keychain.".into())
         }
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod platform {
-    use super::Provider;
-    pub fn store(_provider: Provider, _key: &str) -> Result<(), String> {
+    pub fn store(_provider: &str, _key: &str) -> Result<(), String> {
         Err("No platform keychain".into())
     }
-    pub fn load(_provider: Provider) -> Result<Option<String>, String> {
+    pub fn load(_provider: &str) -> Result<Option<String>, String> {
         Err("No platform keychain".into())
     }
-    pub fn delete(_provider: Provider) -> Result<(), String> {
+    pub fn delete(_provider: &str) -> Result<(), String> {
         Ok(())
     }
 }
@@ -483,11 +548,13 @@ mod tests {
     }
 
     #[test]
-    fn runtime_catalog_is_private_and_legacy_stale_keys_are_removed() {
+    fn runtime_key_file_is_private_and_cleaned_up_on_drop_and_stale() {
         let dir = TempDir::new().unwrap();
         let paths = test_paths(&dir);
+        let provider = Provider::OpenRouter;
         let created_path = {
-            let rt = RuntimeFile::catalog(&paths, &[]).unwrap();
+            let rt =
+                RuntimeFile::key(&paths, provider, "sk-or-v1-runtime0000000000000000").unwrap();
             let mode = fs::metadata(rt.path()).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
             rt.path().to_path_buf()

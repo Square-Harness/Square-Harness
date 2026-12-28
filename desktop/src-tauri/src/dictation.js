@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 // <square-dictation>: the microphone of the desktop chat, placed by the page in its composer.
-// It records and transcribes through the launcher (dictation.rs) and gives the page text only:
-// `dictationstart` when recording starts, `dictationpartial` events with {chat, text} while the
-// model writes, then a `dictation` event with the final {chat, text, space} at the stop (`space`
-// when Space stopped it: the page types the space after the text), or
-// `dictationcancel` on Escape. `text` is everything said since the start: the model only appends.
-// The page writes it where the caret was at the start, and the user can edit the rest meanwhile. If the element left the page meanwhile (another conversation
-// was opened), the final event goes to the document. Only trusted clicks and keys act: the elements
-// have no public method that does, and each request is signed with a key kept in this closure and counts once, so a
-// script of the page cannot open the microphone.
+// It records and transcribes through the launcher (dictation.rs) and gives the page text only: one
+// `dictation` event with {chat, text} once the recording has stopped, which the page writes at the
+// caret. If the element has left the page meanwhile (another conversation was opened), the event goes
+// to the microphone of that same conversation if it is open again, else to the document. Only trusted
+// clicks and keys act: the elements have no public method that does, and each request is signed with a
+// key kept in this closure and counts once, so a script of the page cannot open the microphone by itself
+// (it could still move the button under a click of the user's; the bars then show the recording).
 // <square-dictation-settings>: the same settings as a section of Personalization (model in use,
 // its folder, change, install, forget).
 ;(() => {
@@ -80,6 +78,11 @@
   const attach = Function.call.bind(Element.prototype.attachShadow)
   const listenTo = Function.call.bind(EventTarget.prototype.addEventListener)
   const create = document.createElement.bind(document)
+  // What a key event says, read by the browser's own getters: a script could replace them to turn any key into ⌘D.
+  const read = {}
+  for (const name of ['code', 'key', 'repeat', 'isComposing', 'shiftKey', 'altKey', 'metaKey', 'ctrlKey']) {
+    read[name] = Function.call.bind(Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, name).get)
+  }
   const drawn = crypto.getRandomValues(new Words(2))
   const page = drawn[0] * 2 ** 21 + (drawn[1] >>> 11) // this page load: 53 random bits
   let count = 0 // the launcher takes each request once, and none that a later cancel has overtaken
@@ -145,8 +148,7 @@
   let owner = null // the element dictating or preparing the model
   let generation = 0 // a reply to an older generation is ignored
   let recorded = '' // the conversation the recording belongs to
-  let said = '' // the model's text so far
-  let listening = Promise.resolve() // the level request in flight, never rejected
+  let said = '' // what is transcribed so far, kept in case the worker dies
   const elements = new Set() // microphones
   const panels = new Set() // settings sections
 
@@ -159,31 +161,26 @@
 
   function abort() {
     if (phase === 'idle') return
-    if ((phase === 'recording' || phase === 'decoding') && owner?.isConnected) owner.dispatchEvent(new Event('dictationcancel', { bubbles: true }))
     generation++
     set('idle')
-    // A cancel that meets a request in flight stops the worker, which then reloads the model on the next
-    // click. A level request is short: let it end first.
-    void listening.then(() => call('cancel')).catch(() => {})
+    void call('cancel').catch(() => {})
   }
 
-  // While recording, ask the worker for the microphone's level and the text written so far as often as the page
-  // repaints.
+  // While recording, ask the worker for the microphone's level as often as the page repaints.
   async function listen(id, element) {
     let shown = 0
     while (id === generation && phase === 'recording') {
-      let failure = null
-      listening = call('level').catch((error) => { failure = error })
-      const reply = await listening, level = reply?.level
-      if (id !== generation || phase !== 'recording') return
-      if (failure) {
-        void call('cancel').catch(() => {}) // the microphone must not stay open
-        return fail(id, element, failure)
-      }
-      if (typeof reply.text === 'string' && reply.text !== said) {
+      let level = 0
+      try {
+        const reply = await call('level')
+        if (id !== generation) return
+        level = reply.level
         said = reply.text
-        element.dispatchEvent(new CustomEvent('dictationpartial', { bubbles: true, detail: { chat: recorded, text: said } }))
+      } catch (error) {
+        if (id === generation && phase === 'recording') void stop(String(error))
+        return
       }
+      if (id !== generation || phase !== 'recording') return
       // Decibels, from a quiet room (about -55 dB) to loud speech (about -10 dB), onto 0..1; rises at once, falls slowly.
       const loud = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(level, 1e-6)) + 55) / 45))
       shown = Math.max(loud, shown * 0.8)
@@ -192,19 +189,10 @@
     }
   }
 
-  // The words already written stay, as plain text.
   function fail(id, element, error) {
     if (id !== generation) return
-    const begun = phase === 'recording' || phase === 'decoding'
     set('idle')
-    if (begun) deliver(element, { chat: recorded, text: said, space: false })
     alert(element, 'Dictation unavailable', String(error))
-  }
-
-  // The final text, to the page's composer, or to the document once the element has left it.
-  function deliver(element, detail) {
-    const target = element.isConnected ? element : document
-    target.dispatchEvent(new CustomEvent('dictation', { bubbles: true, detail }))
   }
 
   // The microphone clicked: record with the model in use, or first ask which model to use.
@@ -242,30 +230,41 @@
       recorded = chat
       said = ''
       set('recording', element)
-      element.dispatchEvent(new Event('dictationstart', { bubbles: true }))
       void listen(id, element)
     } catch (error) {
       fail(id, element, error)
     }
   }
 
-  async function stop(space = false) {
+  // `problem`: what ended the recording, if not the user. What was transcribed before it is kept.
+  async function stop(problem = '') {
     const id = generation, element = owner, chat = recorded
     set('decoding')
     try {
-      const { text } = await call('stop')
+      const reply = await call('stop')
       if (id !== generation) return
       set('idle')
-      const spoken = !!(text || said)
-      deliver(element, { chat, text, space: space && spoken }) // without words too: the page ends its display
-      if (!spoken && element.isConnected) {
+      const text = reply.text, wrong = problem || reply.problem
+      if (text) deliver(element, chat, text)
+      if (wrong) alert(element, ...incomplete(wrong))
+      else if (!text) {
         alert(element, 'No speech detected', ['Your draft is unchanged.',
           'If you spoke, check that Square Harness may use the microphone in the system settings.'],
         [settingsAction(element)])
       }
     } catch (error) {
-      fail(id, element, error)
+      if (id !== generation || !said) return fail(id, element, problem || error)
+      set('idle')
+      deliver(element, chat, said)
+      alert(element, ...incomplete(String(problem || error)))
     }
+  }
+
+  const incomplete = (reason) => ['Dictation incomplete', ['Some of what you said may be missing.', reason]]
+
+  function deliver(element, chat, text) {
+    const target = element.isConnected ? element : array(elements).find((each) => each.chat === chat) || document
+    target.dispatchEvent(new CustomEvent('dictation', { bubbles: true, detail: { chat, text } }))
   }
 
   // Stop using the model, or delete it (only a copy Square installed).
@@ -551,59 +550,55 @@
       }
       const group = node('fieldset', '', 'appearance-group')
       group.append(node('legend', 'Dictation', 'field-label'), ...parts, row, node('p',
-        `Click the microphone in the message field or press ${shortcut}, then speak: your words appear in light grey ` +
-        'as you say them, and Space or Enter ends the dictation. You can click elsewhere in the message and correct it while you speak. Your voice is transcribed on this computer and is not saved.' +
+        `Click the microphone in the message field or press ${shortcut}, then speak. Space or Enter ends the dictation, and ` +
+        'the text appears at the cursor, without being sent; Escape cancels. Your voice is transcribed on this computer and is not saved.' +
         (info?.credit ? ` ${info.credit}` : ''), 'field-hint'))
       this.replaceChildren(group)
     }
   }
   customElements.define('square-dictation-settings', DictationSettings)
 
-  // The page keeps in `data-dictating` where the next words go in its message field. A caret elsewhere in that field
-  // means the user is editing the text while dictating: Space is then typed. Enter always stops.
-  const editing = ({ target }) => target instanceof HTMLTextAreaElement && target.dataset.dictating !== undefined &&
-    (target.selectionStart !== target.selectionEnd || target.selectionEnd !== Number(target.dataset.dictating))
-
   // The key that stopped the dictation, until it is released: neither its repeats, once the text is there, nor a Space's
   // keyup may reach the page, where they would send the message, type spaces or click a focused button.
   let held = ''
-  window.addEventListener('keyup', (event) => {
-    if (!held || event.code !== held) return
+  listenTo(window, 'keyup', (event) => {
+    if (!held || read.code(event) !== held) return
     held = ''
     event.preventDefault()
     event.stopPropagation()
   }, true)
-  window.addEventListener('keydown', (event) => {
-    if (!event.isTrusted || event.isComposing) return
-    if (!event.repeat && event.code === held) held = '' // released where this window could not see it, pressed again
+  listenTo(window, 'keydown', (event) => {
+    if (!event.isTrusted || read.isComposing(event)) return
+    if (!read.repeat(event) && read.code(event) === held) held = '' // released where this window could not see it, pressed again
     // Nor does holding a key click through the microphone and the dialogs it opens: one press, one button.
-    const pressed = event.key === 'Enter' || event.code === 'Space'
-    if (event.repeat && (event.code === held || pressed && (mic.is(event.target) || event.target === boxHost))) {
+    const pressed = read.key(event) === 'Enter' || read.code(event) === 'Space'
+    if (read.repeat(event) && (read.code(event) === held || pressed && (mic.is(event.target) || event.target === boxHost))) {
       event.preventDefault()
       event.stopPropagation()
       return
     }
-    const bare = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
-    // While recording, Space or Enter stops instead of typing or sending (the page then types Space's space
-    // after the text; it stays a space where the user is editing); while transcribing they wait.
-    if ((event.key === 'Enter' || event.code === 'Space' && !editing(event)) && bare && (phase === 'recording' || phase === 'decoding')) {
+    const bare = !read.shiftKey(event) && !read.altKey(event) && !read.metaKey(event) && !read.ctrlKey(event)
+    // While recording, Space or Enter stops instead of typing or sending. While transcribing, Enter waits: the
+    // message would leave without the words just said. ⌘Enter and Ctrl+Enter send too; Shift+Enter begins a line.
+    const enter = read.key(event) === 'Enter' && !read.shiftKey(event)
+    if (phase === 'recording' && (enter || bare && read.code(event) === 'Space') || phase === 'decoding' && enter) {
       event.preventDefault()
       event.stopPropagation()
-      held = event.code
-      if (phase === 'recording' && !event.repeat) void stop(event.code === 'Space')
+      held = read.code(event)
+      if (phase === 'recording' && !read.repeat(event)) void stop()
       return
     }
-    if (event.repeat) return
+    if (read.repeat(event)) return
     // Escape first closes the page's own menu over the message field (@ skills), as without dictation.
-    if (event.key === 'Escape' && event.target instanceof HTMLTextAreaElement && event.target.getAttribute('aria-expanded') === 'true') return
-    if (event.key === 'Escape' && phase !== 'idle' && mic.is(owner)) {
+    if (read.key(event) === 'Escape' && event.target instanceof HTMLTextAreaElement && event.target.getAttribute('aria-expanded') === 'true') return
+    if (read.key(event) === 'Escape' && phase !== 'idle' && mic.is(owner)) {
       event.preventDefault()
       event.stopPropagation()
       return abort()
     }
     // ⌘D on macOS, Ctrl+D elsewhere.
-    const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-    if (!command || event.shiftKey || event.altKey || event.code !== 'KeyD') return
+    const command = mac ? read.metaKey(event) && !read.ctrlKey(event) : read.ctrlKey(event) && !read.metaKey(event)
+    if (!command || read.shiftKey(event) || read.altKey(event) || read.code(event) !== 'KeyD') return
     const element = phase === 'idle' ? [...elements].find((each) => each.getClientRects().length) : owner
     if (!element || !mic.is(element)) return
     event.preventDefault()

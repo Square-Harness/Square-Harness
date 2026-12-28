@@ -224,6 +224,19 @@ def is_source_archive(path):
     return str(path).lower().endswith(SOURCE_ARCHIVE_SUFFIXES)
 
 
+def zip_origin(path):
+    """The name of the ZIP whose TeX sources the interface packed in this .tar.gz (gui/zips.py), or ''. The gzip header
+    holds it, so that the file tells it in any project and any conversation. Quote it for a model: it is data."""
+    try:
+        with open(path, 'rb') as stream:
+            header = stream.read(256)
+    except OSError:
+        return ''
+    name, end, _ = header[10:].partition(b'\0')
+    name = name.decode(errors='replace')
+    return name if header[:4] == b'\x1f\x8b\x08\x08' and end and name.lower().endswith('.zip') else ''
+
+
 def source_suffix(path):
     """Source archives belong to the existing TeX read permission; a build file named without an extension
     (`Makefile`) reads under the suffix of its kind."""
@@ -414,13 +427,20 @@ def _write_all(stream, data, version=None):
         raise ValueError('The file changed while it was copied. Attach it again.')
 
 
-def publish_new(workspace, base, data, *, exact=False, sync=False, version=None):
+def publish_new(workspace, base, data, *, exact=False, sync=False, version=None, dir_fd=None):
     """Link a complete file or use exclusive creation if links are unavailable. Never overwrite. `version`: the
     version of an open file `data` that was checked (_write_all)."""
-    workspace = Path(workspace).resolve(strict=True)
+    workspace = Path(workspace).resolve(strict=True) if dir_fd is None else Path()
     names = numbered_names(base)
     target = workspace / next(names)
-    fd, temporary = tempfile.mkstemp(prefix='.new-', dir=workspace)
+    if dir_fd is None:
+        fd, temporary = tempfile.mkstemp(prefix='.new-', dir=workspace)
+    else:
+        # All operations stay relative to the same opened directory, even if a parent is renamed.
+        if not base or Path(base).name != base or base in ('.', '..'):
+            raise ValueError('Choose a single filename inside the selected directory.')
+        temporary = '.new-' + os.urandom(16).hex()
+        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=dir_fd)
     try:
         with os.fdopen(fd, 'wb') as stream:
             _write_all(stream, data, version)
@@ -430,14 +450,15 @@ def publish_new(workspace, base, data, *, exact=False, sync=False, version=None)
             identity = os.fstat(stream.fileno())
         while True:
             try:
-                os.link(temporary, target)  # link() never replaces an existing name
+                os.link(temporary, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
                 break
             except OSError as exc:
                 if exc.errno != errno.EEXIST:
                     if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS):
                         raise
                     try:
-                        exclusive = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                        exclusive = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                                            dir_fd=dir_fd)
                     except FileExistsError:
                         if exact:
                             raise
@@ -451,24 +472,24 @@ def publish_new(workspace, base, data, *, exact=False, sync=False, version=None)
                                 os.fsync(stream.fileno())
                             identity = os.fstat(stream.fileno())
                         except BaseException:
-                            unlink_if_unchanged(target, os.fstat(stream.fileno()))
+                            unlink_if_unchanged(target, os.fstat(stream.fileno()), dir_fd=dir_fd)
                             raise
                     break
                 if exact:
                     raise
                 target = workspace / next(names)
     finally:
-        os.unlink(temporary)
+        os.unlink(temporary, dir_fd=dir_fd)
     return target.name, identity
 
 
-def unlink_if_unchanged(path, identity):
+def unlink_if_unchanged(path, identity, *, dir_fd=None):
     """Roll back our own publication only while its inode and contents are unchanged."""
     try:
-        current = path.lstat()
+        current = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
         if (os.path.samestat(current, identity) and current.st_size == identity.st_size
                 and current.st_mtime_ns == identity.st_mtime_ns):
-            path.unlink()
+            os.unlink(path, dir_fd=dir_fd)
     except FileNotFoundError:
         pass
 
@@ -572,6 +593,27 @@ def unicode_source(text, encoding):
                                             m.group(3) + 'utf8' + m.group(4) if m.group(3) else m.group(5) + 'UTF-8'), text)
 
 
+# str.splitlines also breaks at these characters. An editor, grep -n and TeX do not count them as line ends.
+_NOT_LINE_ENDS = str.maketrans(dict.fromkeys('\v\f\x1c\x1d\x1e\x85\u2028\u2029', ' '))
+
+
+def editor_lines(text):
+    """A copy to number or split again with splitlines(): each line keeps the number an editor shows for it."""
+    return text.translate(_NOT_LINE_ENDS)
+
+
+def compiler_source(text, encoding):
+    """(text, codec) to compile a decoded source with the files beside it. In the 8-bit encoding it declares it is
+    compiled as it is: its \\input files are in that encoding too, and converting the source alone breaks them."""
+    if encoding not in (None, FALLBACK, 'utf-16'):
+        try:
+            if _declared_encoding(text.encode(encoding), 'source.tex') == encoding:
+                return text, encoding
+        except (UnicodeEncodeError, ValueError):
+            pass
+    return unicode_source(text, encoding), 'utf-8'
+
+
 def schema(name, description, properties, required=()):
     return {'type': 'function', 'function': {'name': name, 'description': description,
         'parameters': {'type': 'object', 'properties': properties,
@@ -662,7 +704,7 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
         for name in names:
             path = Path(folder) / name
             if (name.startswith('.') or not text_name(name) or path.is_symlink() or is_project_notebook(path)
-                    or path in workspace.excluded_files
+                    or workspace._excluded(path)
                     or (source_suffix(path) not in allowed and path not in workspace.pinned)):
                 continue
             try:
@@ -692,9 +734,12 @@ def workspace_overview(workspace, max_files=None, max_chars=None, title_seconds=
         if kind == 'PDF' and facts.get('pages'):
             # The pages, not the bytes, tell how much there is to read: a scanned book is large for its text.
             amount = f'{facts["pages"]} pages · {amount}'
+        origin = zip_origin(path) if is_source_archive(path) else ''
         # The time too: of two versions of a document saved the same day, the newer is the one meant.
         line = (f'{rel} · {kind} · {amount} · {time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime))}'
-                + (f' · {label}: {title}' if title else '') + (' · attached to this message' if path in workspace.pinned else ''))
+                + (f' · {label}: {title}' if title else '')
+                + (f' · from the ZIP {json.dumps(origin, ensure_ascii=False)}: read-only and never a template. To have a file changed or a document in its class, the user unzips it and attaches the files'
+                   if origin else '') + (' · attached to this message' if path in workspace.pinned else ''))
         if size + len(line) + 1 > max_chars:
             break
         lines.append(line)
@@ -724,6 +769,8 @@ class Workspace:
         # Set by the interface for answers: runs a literature check (a nested,
         # separately budgeted verifier) and returns its compact JSON result.
         self.checker = None
+        self.report_blocker = None
+        self.resolve_blocker = None
         self.cancelled = lambda: False
         groups = set(READ_GROUPS) if read_types is None else set(read_types)
         if groups - set(READ_GROUPS):
@@ -736,6 +783,7 @@ class Workspace:
         self.notes = None  # memory.Memory, read-only here: the direct chat path and the terminal
         self.result_chars = MAX_RESULT  # set from the model's context by its Agent (result_budget)
         self.pinned = set()
+        self.documents = {}  # path -> {'content': text}: saved in memory, read with the file tools, never on disk
         self.excluded_files = set()  # Explicit per-turn file exclusions.
         self.selected_files_only = False
         self.encodings = {}  # path -> encoding of the last read, for files that are not UTF-8
@@ -747,6 +795,7 @@ class Workspace:
         # The version (fingerprint, SHA-256) of each PDF this run read or showed pages of, from the first use: text and
         # page images then come from one version of the file (pin_pdf).
         self._pdf_versions = {}
+        self.pdf_sources = {}  # durable map supplied by the owning reader
         if self.literature is None:
             self.readable.discard('.pdf')  # PDF extraction uses the literature backend
 
@@ -754,6 +803,7 @@ class Workspace:
         """Start an independent terminal request. Resumed jobs restore their own source versions."""
         self.pinned.clear()
         self._pdf_versions.clear()
+        self.pdf_sources = {}
         self.selected_files_only = False
         self.readable = self.allowed_types.copy()
 
@@ -766,10 +816,30 @@ class Workspace:
             self.pinned.clear()
         self.pinned.update(paths - self.excluded_files)
 
+    def add_documents(self, texts):
+        """Let the file tools read these texts under their names, such as the long records of a conversation."""
+        found = {self.root / name: {'content': text} for name, text in texts.items()}
+        self.documents.update(found)
+        self.pinned.update(found)
+
+    def _excluded(self, path):
+        """Check the current file, including case aliases on some volumes and hard links."""
+        if not self.excluded_files or path in self.excluded_files:
+            return path in self.excluded_files
+        for denied in self.excluded_files:
+            try:
+                if path.samefile(denied):
+                    return True
+            except FileNotFoundError:
+                continue
+        return False
+
     def path(self, filename, *, pdf=False, office=False, publish=False):
         if not isinstance(filename, str) or not filename:
             raise ValueError('Provide a nonempty relative filename')
         rel = Path(filename)
+        if self.root / rel in self.documents:
+            return self.root / rel
         if rel.is_absolute() or '..' in rel.parts or any(p.startswith('.') for p in rel.parts):
             raise ValueError('Use a relative path; parent traversal and hidden paths are excluded')
         requested = self.root / rel
@@ -778,6 +848,8 @@ class Workspace:
             raise ValueError('Path escapes workspace, possibly through a symlink')
         if any(part.startswith('.') for part in p.relative_to(self.root).parts):
             raise ValueError('Hidden paths are excluded, including symlink targets')
+        if p not in self.excluded_files and self._excluded(p):
+            raise ValueError('This file is excluded under another name.')
         if is_project_notebook(requested) or is_project_notebook(p):
             raise ValueError('Project notebooks are supplied through the chat’s project or an explicit request to inspect one.')
         suffix = source_suffix(p)
@@ -803,14 +875,16 @@ class Workspace:
         path = self.path(filename, pdf=True, office=True)
         if path.suffix.lower() not in OFFICE_SUFFIXES | {'.pdf', '.csv'}:
             raise ValueError('Office work accepts DOCX, XLSX, PDF or CSV files')
-        if path not in self.pinned or path in self.excluded_files:
+        if path not in self.pinned or self._excluded(path):
             raise ValueError('Select this file as an attachment before using it for Office work')
         if not path.is_file():
             raise ValueError('This attachment is no longer a file in the workspace')
         return path
 
     def _readable(self, p, *, data=None):
-        if p in self.excluded_files:
+        if self._excluded(p):
+            if p in getattr(self, 'delegated_files', ()):
+                raise ValueError('This original is reserved for its assigned reader. Use their report instead.')
             raise ValueError('The user excluded this file from the current request')
         if self.selected_files_only and p not in self.pinned:
             raise ValueError('This file is outside the document selection for this request')
@@ -821,7 +895,7 @@ class Workspace:
             raise ValueError(f'{p.suffix or p.name} files cannot be read in this task; ask the user to attach the file')
 
     def text(self, p, *, deadline=None):
-        if p.suffix.lower() == '.aux':
+        if self._excluded(p) or p.suffix.lower() == '.aux':
             self._readable(p)
         name = p.relative_to(self.root).as_posix() if p.is_relative_to(self.root) else p.name
         archive = is_source_archive(p)
@@ -865,7 +939,7 @@ class Workspace:
             return
 
         def usable(path, marker=''):
-            if path in self.excluded_files:
+            if self._excluded(path):
                 return False
             if text_name(path.name):
                 return True
@@ -888,7 +962,9 @@ class Workspace:
 
     def _visible_pins(self, skipped=None):
         """Pinned paths bypass discovery, so check the entire relative name, including its folders."""
-        for path in self.pinned - self.excluded_files:
+        for path in self.pinned:
+            if self._excluded(path):
+                continue
             name = path.relative_to(self.root).as_posix()
             if text_name(name):
                 yield path
@@ -918,8 +994,10 @@ class Workspace:
         return '\n'.join(selected) or '(no readable files at this offset)'
 
     def _document_lines(self, p, deadline=None, needle=None):
+        if p in self.documents:
+            return self.documents[p]['content'].splitlines(), (), ''
         if p.suffix.lower() != '.pdf':
-            text = self.text(p, deadline=deadline)
+            text = editor_lines(self.text(p, deadline=deadline))
             return (text.splitlines() if not needle or needle in text.casefold() else []), (), ''
         previous = self.literature.deadline
         if deadline is not None:
@@ -939,7 +1017,9 @@ class Workspace:
             metadata, lines = self.literature._document(summary['document_id'])
             pages = metadata.get('extracted_pages')
             starts = PageStarts(metadata.get('pdf_page_starts', ()), metadata.get('ocr_pages'))
-            note = starts.note()
+            note = starts.note() + ' PDF extraction can lose layout and change formulas. '
+            note += ('Check ambiguous passages with view_pdf_page.' if self.page_views and self.page_views['total']
+                     else 'Flag material uncertainty if the original cannot be checked.')
             return lines, starts, (f'{pages} extracted PDF pages; ' if pages else '') + (note + '; ' if note else '')
         finally:
             self.literature.deadline = previous
@@ -952,6 +1032,8 @@ class Workspace:
         """The SHA-256 of the version of the PDF `p` (resolved) that this run reads: the version of its first read or
         page view, or `expected` (the version a resumed reading began with). Another version is refused, so that the
         text and the page images given to a model always come from one file."""
+        if self._excluded(p):
+            self._readable(p)
         known = self._pdf_versions.get(p)
         info = p.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size > LOCAL_PDF_BYTES:
@@ -963,10 +1045,13 @@ class Workspace:
             digest = file_digest(p, info, deadline=getattr(self.literature, 'deadline', None))
             if file_fingerprint(p.lstat()) != version:
                 raise ValueError(f'{p.name} changed while it was read. Try again.')
-        if (known and digest != known[1]) or (expected is not None and digest != expected):
+        name = p.relative_to(self.root).as_posix()
+        if ((known and digest != known[1]) or (expected is not None and digest != expected)
+                or self.pdf_sources.get(name, digest) != digest):
             raise ValueError(f'{p.relative_to(self.root).as_posix()} changed after this reading began, so its text '
                              'and its pages could come from different versions. Start the reading again to use the '
                              'new version.')
+        self.pdf_sources[name] = digest
         self._pdf_versions[p] = (version, digest)
         return digest
 
@@ -987,10 +1072,10 @@ class Workspace:
             if file_fingerprint(p.lstat()) != version:
                 raise ValueError(f'{p.name} changed while it was read. Try again.')
 
-    def pdf_document(self, p):
+    def pdf_document(self, p, *, library=None):
         """Extract a summary from the same PDF version as this run's page images."""
         with self._reading_pdf(p):
-            return self.literature.import_local(str(p.relative_to(self.root)))
+            return (library or self.literature).import_local(str(p.relative_to(self.root)))
 
     def enable_page_views(self, slots, room):
         """Offer view_pdf_page: at most `slots` page images, `room` bytes in all (what the request's image allowance
@@ -1093,13 +1178,16 @@ class Workspace:
             raise ValueError('Use a nonnegative file offset')
         if type(start_line) is not int or start_line < 1:
             raise ValueError('Use a positive starting line')
-        hits, unread, room, needle = [], [], self.result_chars - 180, pattern.casefold()
+        pdf_hit = False
+        hits, unread, room, needle = [], [], self.result_chars - 280, pattern.casefold()
         deadline = time.monotonic() + 10
         unread_note = '[Not searched because they could not be read: {}]'
 
         def answer(empty, cursor=None):
             # A file of the search set that could not be read is named with the reason: its silence is not a "no match".
             parts = ['\n'.join(hits) or empty] + ([unread_note.format('; '.join(unread))] if unread else [])
+            if pdf_hit:
+                parts.append('[Extracted PDF text can lose mathematical layout. Verify ambiguous passages on the page.]')
             return '\n'.join(parts + ([f'[{cursor}]'] if cursor else []))
         # PDFs are searched in their local text extraction (as read_file reads them): pinned ones,
         # and all readable ones when the user allows PDFs. Nothing is uploaded.
@@ -1110,6 +1198,9 @@ class Workspace:
         line_pins = {p for p in pins if p.suffix.lower() not in OFFICE_SUFFIXES}
         paths = sorted(set(self.files(self.readable - {'.pdf'})) | line_pins | set(pdfs))
         scope = ''
+        inside = [p for p in paths if self.root / path in p.parents] if isinstance(path, str) and path else []
+        if inside:  # a folder, the saved records of the conversation included: only files already allowed above
+            paths, path, scope = inside, None, 'the same path, '
         if path is not None:
             # Narrow the usual search set, including the saved reader's aliases and exclusions.
             target = self.path(path, pdf=True)
@@ -1158,12 +1249,69 @@ class Workspace:
                     excerpt = f'(from column {left+1}) ' + line[left:left + width] + ' [partial line]'
                 else:
                     excerpt = line
+                pdf_hit |= p.suffix.lower() == '.pdf'
                 hits.append(prefix + excerpt)
                 room -= len(hits[-1]) + 1
         return answer('(no matches in supported files scanned)')
 
     def write_file(self, path, content):
         return self._write_file(path, content, max_bytes=MAX_BYTES)
+
+    def create_file(self, path, content, before_create, requested=False):
+        """Assistant new_file. Checkpoint the exact bytes before exclusive publication. `requested`: the user named this
+        new file, so it needs no second approval, as for a Document."""
+        if not callable(before_create):
+            raise ValueError('A direct save needs a checkpoint before publication.')
+        return self._write_file(path, content, max_bytes=MAX_BYTES, before_create=before_create, requested=requested)
+
+    def verified_creation(self, path, digest):
+        """Check the requested path and exact bytes without granting the model a read."""
+        from .images import _directory
+        try:
+            target = self.path(path, publish=True)
+            if target != self.root / path:
+                return False
+            parent = _directory(self.root, target.relative_to(self.root).parts[:-1])
+            try:
+                data = source_bytes(target.name, dir_fd=parent)
+            finally:
+                os.close(parent)
+            return (hashlib.sha256(data).hexdigest() == digest
+                    and (not generic_source_name(target) or admitted_source(self.root, target, data=data)))
+        except (OSError, ValueError, RuntimeError):
+            return False
+
+    def _publish_approved(self, path, data, anchor, approved):
+        """Publish relative to one directory handle. A rename must not redirect or strand the write."""
+        from .images import _directory
+        parts = path.relative_to(self.root).parts[:-1]
+
+        def verify():
+            # Reopen by name without following links. Check the original ancestor
+            # as well when we had to create one or more missing directories.
+            current = _directory(self.root, parts)
+            try:
+                if (not os.path.samestat(os.fstat(parent), os.fstat(current))
+                        or not os.path.samestat(approved, anchor.lstat())):
+                    raise ValueError('The destination folder changed. Review the new path.')
+            finally:
+                os.close(current)
+
+        if not os.path.samestat(approved, anchor.lstat()):
+            raise ValueError('The destination folder changed during approval. Review the new path.')
+        parent = _directory(self.root, parts, create=True)
+        try:
+            verify()
+            _, identity = publish_new(path.parent, path.name, data, exact=True, sync=True, dir_fd=parent)
+            try:
+                register_source(self.root, path, data)
+                verify()
+            except BaseException:
+                unlink_if_unchanged(path.name, identity, dir_fd=parent)
+                unregister_source(self.root, path, data)
+                raise
+        finally:
+            os.close(parent)
 
     def _writable_text(self, path, *, create=False):
         p = self.path(path, publish=create)
@@ -1175,11 +1323,24 @@ class Workspace:
             raise ValueError('This source is read-only. Request a separate text file instead.')
         return p
 
-    def _write_file(self, path, content, *, max_bytes, expected=None):
+    def _write_file(self, path, content, *, max_bytes, expected=None, before_create=None, requested=False):
         if not isinstance(content, str) or len(content.encode()) > max_bytes:
             raise ValueError(f'Content must be text, at most {max_bytes} bytes')
-        p = self._writable_text(path, create=True)
-        original = p.stat() if p.exists() else None
+        try:
+            p = self._writable_text(path, create=True)
+        except RuntimeError as exc:  # pathlib reports symlink loops this way before Python 3.13.
+            raise ValueError('Choose a path without links.') from exc
+        if before_create is not None:
+            if p != self.root / path or p.exists():
+                raise ValueError('This save needs a new path without links. To change the existing file use Revise. Document '
+                                 'saves a new file beside it under the next free name.')
+            # Approval is for the folder the user saw. A missing subfolder can be
+            # created later, but do not follow a replacement of an existing parent.
+            anchor = next(folder for folder in p.parents if folder == self.root or folder.exists())
+            approved = anchor.lstat()
+            original = None
+        else:
+            original = p.stat() if p.exists() else None
         old = self.text(p) if original is not None else ''
         if expected is not None and old != expected:
             raise ValueError(f'{path} changed before the edit preview; read it again. No file changed.')
@@ -1201,10 +1362,17 @@ class Workspace:
             generic_source_text(data)
         note = (f' (saved as {ENCODING_NAMES.get(kept, kept)})' if kept != 'utf-8' else
                 ' (saved as UTF-8; it was not valid UTF-8)' if encoding == FALLBACK else '')
-        diff = ''.join(difflib.unified_diff(old.replace('\r\n', '\n').splitlines(True), content.replace('\r\n', '\n').splitlines(True),
+        # Split where an editor does, so that the line numbers agree, but show every character.
+        rows = [re.findall(r'[^\r\n]*[\r\n]|[^\r\n]+', text.replace('\r\n', '\n')) for text in (old, content)]
+        diff = ''.join(difflib.unified_diff(*rows,
                                            fromfile=path + ' (old)', tofile=path + ' (new)'))
-        if not self.approve(f'WRITE {p}{note}\n{diff or "(no textual changes)"}'):
+        if not requested and not self.approve(f'WRITE {p}{note}\n{diff or "(no textual changes)"}'):
             return 'User denied the write. No file changed.'
+        if before_create is not None:
+            before_create(hashlib.sha256(data).hexdigest())
+            with _WRITE_LOCK:
+                self._publish_approved(p, data, anchor, approved)
+            return f'Wrote {path} ({len(data)} bytes)'
         with _WRITE_LOCK:
             target = self.path(path, publish=original is None)
             current = target.stat() if target.exists() else None
@@ -1236,9 +1404,30 @@ class Workspace:
         p = self._writable_text(path)
         self._readable(p)
         old = self.text(p)
-        if old.count(old_text) != 1:
-            raise ValueError('old_text must match exactly once; read a larger unique passage first')
-        return self._write_file(path, old.replace(old_text, new_text, 1), max_bytes=MAX_BYTES, expected=old)
+        # A literal match can be a different passage from the one read_file showed. Check uniqueness
+        # on the displayed text, including overlapping matches. Keep offsets in the original file.
+        if '\r\n' in old and '\n' not in old.replace('\r\n', ''):
+            old_text = old_text.replace('\r\n', '\n').replace('\n', '\r\n')
+            new_text = new_text.replace('\r\n', '\n').replace('\n', '\r\n')
+        shown, wanted = editor_lines(old), editor_lines(old_text)
+        at = shown.find(wanted)
+        if '\r' in shown and ('\n' in wanted or '\r' in wanted):
+            # A file with mixed line endings can show two identical multi-line passages.
+            shown, wanted = (s.replace('\r\n', '\n').replace('\r', '\n') for s in (shown, wanted))
+        if at < 0 or shown.find(wanted) != shown.rfind(wanted):
+            raise ValueError('old_text must match exactly once as shown by read_file. Include more surrounding text.')
+        end = at + len(old_text)
+        if old[at:end] != old_text:
+            if old_text != new_text:  # Write only the part that differs: the file keeps those characters on each side of it.
+                head = len(os.path.commonprefix([old_text, new_text]))
+                tail = len(os.path.commonprefix([old_text[head:][::-1], new_text[head:][::-1]]))
+                at, end = at + head, end - tail
+                old_text, new_text = old_text[head:len(old_text) - tail], new_text[head:len(new_text) - tail]
+            hidden = {f'U+{ord(c):04X}' for c, given in zip(old[at:end], old_text) if c != given}
+            if hidden:
+                raise ValueError(f'read_file shows {", ".join(sorted(hidden))} in this passage as a space. Put it in old_text '
+                                 'to remove it, or replace the text on each side of it separately. No file changed.')
+        return self._write_file(path, old[:at] + new_text + old[end:], max_bytes=MAX_BYTES, expected=old)
 
     def run_python(self, code):
         if not self.allow_python:
@@ -1266,7 +1455,7 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 # Also clean up ordinary descendants after an early parent exit.
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):  # macOS says "not permitted" of a group that has just ended
                     pass
                 p.wait()
             out.seek(0)
@@ -1345,6 +1534,17 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                             'A record and assessed relevance complete a recommendation; omit unchecked locators. '
                             'Use precise only when the task needs passage evidence for a specific statement, '
                             'attribution or locator.'}}, ['statement', 'lookup']))
+        if self.report_blocker:
+            result.append(schema('report_blocker',
+                                 'Alert the Assistant to a new obstacle that needs its decision. State what is '
+                                 'missing and what remains possible. Omit progress, private text and reasoning. '
+                                 'Continue independent work within your assignment.',
+                                 {'blocker': string, 'partial': string}, ['blocker']))
+        if self.resolve_blocker:
+            result.append(schema('resolve_blocker',
+                                 'After reporting a blocker, identify the successful experiment that resolved '
+                                 'it. Use only if the requested calculation is now supported.',
+                                 {'experiment_id': string}, ['experiment_id']))
         return result
 
     def execute(self, name, arguments, *, on_result=None):
@@ -1356,6 +1556,13 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
                 arguments = json.loads(arguments)
             if not isinstance(arguments, dict):
                 raise ValueError('Tool arguments must be an object')
+            if name == 'report_blocker':
+                if (set(arguments) - {'blocker', 'partial'} or not all(isinstance(v, str) for v in arguments.values())
+                        or not arguments.get('blocker', '').strip()):
+                    raise ValueError('Supply a blocker and optionally a partial finding.')
+                return self.report_blocker(arguments)
+            if name == 'resolve_blocker':
+                return self.resolve_blocker(**arguments)
             if getattr(self, 'review_role', None):
                 from . import survey_tools
                 if getattr(self, 'discovery', None) is not None and any(
@@ -1384,4 +1591,6 @@ resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
             value = str(getattr(self, name)(**arguments))
             return value if len(value) <= self.result_chars else value[:self.result_chars] + '\n[TRUNCATED: request a smaller excerpt]'
         except (OSError, ValueError, TypeError, UnicodeError) as e:
+            if name in ('report_blocker', 'resolve_blocker') and isinstance(e, OSError):
+                raise  # A failed checkpoint must interrupt the worker.
             return f'Tool error: {e}'

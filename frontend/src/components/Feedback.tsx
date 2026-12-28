@@ -132,7 +132,7 @@ function FeedbackDialog({ chatId, chatTitle, onClose }: { chatId: string | null;
     }} />
   if (busy === 'capture') return null
   return <Modal title="Feedback" icon={<CommentIcon />} onClose={busy ? undefined : close} wide>
-    <div className="feedback-dialog" data-feedback-dialog onDragEnter={stopDrop} onDragLeave={stopDrop} onDragOver={stopDrop}
+    <div className="feedback-dialog" onDragEnter={stopDrop} onDragLeave={stopDrop} onDragOver={stopDrop}
       onDrop={(event) => { stopDrop(event); void add([...event.dataTransfer.files]) }}
       onPaste={(event) => {
         const files = [...event.clipboardData.items].filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter((file): file is File => !!file)

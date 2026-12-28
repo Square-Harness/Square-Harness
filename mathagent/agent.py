@@ -120,6 +120,9 @@ ANSWER_NOW = ('You reached your output limit before giving an answer. Write your
 RESULTS_ONLY = ('No further tools are available. Write your final answer now from the results above: what you '
                 'established, the values your runs printed, and what remains open. Report results only; do not '
                 'announce further checks, runs or reading.')
+# Said once, with the tools still there. A worker asked for an edit can only make it with a tool.
+REPEATED = ('The last three tool rounds repeated earlier calls or failed. Their results have not changed. Go on with '
+            'what you have: make the change you were asked for, try another way, or answer and say what is missing.')
 
 
 _PAGED_READS = {'read_file', 'search_text', 'list_files', 'read_page', 'search_page', 'open_url', 'read_references',
@@ -233,14 +236,22 @@ def _fit_read_history(messages, projected, seen, tools, *, literature=False, sho
 
 
 class ActivityOnly:
-    """Forward progress without publishing an unfinished response."""
+    """Forward progress without publishing an unfinished response: its stage is told ('stage': thinking or
+    writing, when that changes), never its text."""
+
+    STAGES = {'thinking': 'thinking', 'text': 'writing'}
 
     def __init__(self, emit):
         self.emit = emit
+        self.stage = None
 
     def __call__(self, kind, value):
         if kind in ('notice', 'tool', 'result'):
+            self.stage = None  # the receiver shows this event now: the next output says its stage again
             self.emit(kind, value)
+        elif kind in self.STAGES and self.stage != self.STAGES[kind]:
+            self.stage = self.STAGES[kind]
+            self.emit('stage', self.stage)
 
 
 class Agent:
@@ -255,6 +266,7 @@ class Agent:
         self.history = []
         self.last_stats = {}
         self.last_stop_reason = ''
+        self.tools_withdrawn = ''
         # Helpers sometimes share their parent's client. Preserve that task's
         # frozen visual context; newly constructed clients start empty. Pages
         # the parent's reading looked at stay with that reading.
@@ -291,27 +303,35 @@ class Agent:
 
     def _schemas(self):
         schemas = self.workspace.schemas()
-        return [*schemas, self.handoff_schema] if self.handoff_schema else schemas
+        if self.handoff_schema:
+            schemas = [*schemas, self.handoff_schema]
+        if self.mode == 'explore':
+            from .explore_tasks import ExploreTasks
+            schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
+        return schemas
 
     def source_fits(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
-        """Fit the actual fresh-turn request, including schemas, images and the current shared input allowance."""
+        return not self.fit_refusal(query, tools=tools, minimum=minimum, history=history)
+
+    def fit_refusal(self, query, *, tools, minimum=MIN_CALL_OUTPUT, history=()):
+        """Why the actual fresh-turn request cannot be sent, or ''. It counts the schemas, the images and the current
+        shared input allowance."""
         from .call_policy import CallContextError
         system, context, message = self._turn_messages(query, None)
         desired = int(min(self.predict, getattr(self.client, 'remaining_tokens', self.predict)))
         if desired < minimum:
-            return False
+            return f'Only {desired} output tokens remain, below the required {minimum}.'
         prior = [{key: value for key, value in row.items() if key not in ('thinking', 'reasoning', 'reasoning_content')} for row in history]
         turn = with_notebook_evidence([*prior, message], getattr(self, 'notebook_source', ''), len(prior))
         schemas = self._schemas() if tools else []
-        if tools and self.mode == 'explore':
-            from .explore_tasks import ExploreTasks
-            schemas = ExploreTasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         payload = self._payload([system, *context, *turn], schemas, self.think, desired, 0)
         try:
             _, fit = self._allocate(payload, desired, context, minimum=minimum)
-        except CallContextError:
-            return False
-        return fit['input_tokens'] <= getattr(self.client, 'remaining_input_tokens', float('inf'))
+        except CallContextError as exc:
+            return str(exc)
+        left = getattr(self.client, 'remaining_input_tokens', float('inf'))
+        return '' if fit['input_tokens'] <= left else (
+            f'The request needs {fit["input_tokens"]} input tokens; {int(left)} remain in the input allowance.')
 
     def _payload(self, messages, tools, think, predict, round_no):
         payload = {'model': self.model, 'messages': messages, 'stream': True, 'think': think,
@@ -398,6 +418,7 @@ class Agent:
                 message.pop(key, None)
         self.last_stats = {}
         self.last_stop_reason = ''
+        self.tools_withdrawn = ''  # why this run had to answer without its tools
         recovery_notes = ''
         system, context, message = self._turn_messages(query, instruction)
         user_index = len(messages)
@@ -413,20 +434,20 @@ class Agent:
             return discovery.observe(role, name, args, result)
 
         schemas = self._schemas()
-        if tasks is not None:
-            schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
         seen_tools, stalled_rounds = set(), 0
         # A background receipt can be replaced in place by evidence. Acknowledgement
         # and a compacted projection belong to the exact content, never just the index.
         def tool_contents():
             return {i: m['content'] for i, m in enumerate(messages) if m.get('role') == 'tool'}
 
-        projected, seen_messages = {}, tool_contents()
+        projected, handles, seen_messages = {}, set(), tool_contents()
+        review_index = getattr(self.workspace, 'review_index', None)
+        author_batches = getattr(self.workspace, 'author_batches', None)
         tool_reasoning = {}
         round_no, answer_now, forced_final = -1, False, False
         continued = 0
         context_cap = None
-        repetition_retry = False
+        repetition_retry = call_retry = False
         repeated_provider = None
         while True:
             round_no += 1
@@ -442,16 +463,29 @@ class Agent:
             if handoff and round_no and tools and not repetition_retry and context_cap is None:
                 update = handoff()
                 if update:
-                    instruction, draft = update
+                    instruction, draft, review_index = update
                     system = self._turn_messages(query, instruction)[0]
                     messages.append({'role': 'user', 'content': draft})
                     schemas = self._schemas()
-                    if tasks is not None:
-                        schemas = tasks.schemas(schemas, compact=getattr(self.workspace, 'compact_background', False))
                     tools = schemas
                     # The new assignment is progress. Keep tool history and all hard limits.
                     stalled_rounds = 0
                     handoff = None
+            if review_index is not None and tools:
+                # Only project delivered results at the phase boundary. Preserve the full
+                # transcript, active background calls and all subsequent verification reads.
+                shortened = dict(projected)
+                review_index.project(messages, seen_messages, projected, author_batches)
+                handles = {i for i in projected if projected[i] != shortened.get(i)}
+                self.optional_leads = review_index.inventory()
+                review_index = None
+            if not tools and handles:
+                # A request without tools cannot reopen a passage or a search result.
+                for i in handles:
+                    projected.pop(i, None)
+                handles = set()
+                if author_batches:
+                    author_batches.clear()
             # A context refit is still the same round. Keep outstanding findings exactly once.
             if context_cap is None:
                 pending_notice = []
@@ -476,7 +510,7 @@ class Agent:
             payload = self._payload([system, *context, *messages], tools, self.think and not answer_now, predict, round_no)
             # The complete native request is counted, including tool schemas.
             # Context fitting adjusts output room, never mathematical premises.
-            from .call_policy import (CallContextError, prefer_different_upstream, REPETITION_RECOVERY,
+            from .call_policy import (CALL_RECOVERY, CallContextError, prefer_different_upstream, REPETITION_RECOVERY,
                                       wire_output_cap)
             final_request = None
             excerpts_only = False
@@ -507,6 +541,8 @@ class Agent:
                 if repetition_retry:
                     prefer_different_upstream(payload, repeated_provider)
                     payload['messages'][0] = dict(system, content=system['content'] + '\n\n' + REPETITION_RECOVERY)
+                elif call_retry:
+                    payload['messages'][0] = dict(system, content=system['content'] + '\n\n' + CALL_RECOVERY)
                 if recovery_notes:
                     payload['messages'] = copy.deepcopy(payload['messages'])
                     payload['messages'][-1]['content'] += ('\n\nUNVERIFIED WORKING NOTES (final excerpt of generated reasoning):\n'
@@ -574,6 +610,7 @@ class Agent:
                                 tasks.deliver(messages, final=True, can_revise=False)
                             messages.append({'role': 'user', 'content': RESULTS_ONLY})
                             tools, forced_final = [], True
+                            self.tools_withdrawn = 'no room was left for further tool results'
                             payload.pop('tools', None)
                             emit('notice', 'No room for further tools. Requesting the findings.')
                             continue
@@ -597,7 +634,7 @@ class Agent:
             emit('start', '')
             # A spontaneous final can race a result. Publish it only when all requested evidence has been seen.
             buffer_text = bool(tools and tasks and tasks.pending_receipts(messages))
-            from .backends import RepetitionLoop
+            from .backends import RepetitionLoop, ToolCallError
             from .deepinfra import DeepInfraRefusal
             try:
                 assistant, calls, thinking, stats = self._generate(payload, emit, buffer_text, replay_private, context)
@@ -616,18 +653,21 @@ class Agent:
                 context_cap = wire_output_cap(self.client, payload)
                 round_no -= 1
                 continue
-            except RepetitionLoop as exc:
+            except (RepetitionLoop, ToolCallError) as exc:
+                # Nothing of such a reply was kept or run, so the same step can be asked again, once.
                 self.last_stats = dict(exc.stats)
                 emit('discard', '')
-                if repetition_retry:
+                if repetition_retry or call_retry:
                     raise
-                emit('notice', f'{exc} Retrying this step with the completed tool results.')
-                repetition_retry = True
-                repeated_provider = exc.provider
+                emit('notice', f'{str(exc).rstrip(".")}. Retrying this step with the completed tool results.')
+                if isinstance(exc, RepetitionLoop):
+                    repetition_retry, repeated_provider = True, exc.provider
+                else:
+                    call_retry = True
                 round_no -= 1
                 continue
             context_cap = None
-            repetition_retry = False
+            repetition_retry = call_retry = False
             recovery_notes = ''
             if done:
                 acknowledge = getattr(self.workspace, 'acknowledge_page_views', None)
@@ -700,11 +740,13 @@ class Agent:
                                 result = tasks.execute(name, args) if tasks else self.workspace.execute(name, args)
                                 if discovery is not None:
                                     result = publish(name, args, result)
+                    tool_message = {'role': 'tool', 'tool_name': name, 'content': result}
                     if open_ended and not result.startswith('Tool error'):
-                        signature = hashlib.sha256(json.dumps([name, args, result], sort_keys=True).encode()).digest()
+                        # Waiting longer for the same lookup is not new evidence.
+                        observation = None if tasks and tasks.pending_receipts([tool_message]) else result
+                        signature = hashlib.sha256(json.dumps([name, args, observation], sort_keys=True).encode()).digest()
                         progress |= signature not in seen_tools
                         seen_tools.add(signature)
-                    tool_message = {'role': 'tool', 'tool_name': name, 'content': result}
                     if call.get('id'):
                         tool_message['tool_call_id'] = call['id']
                     messages.append(tool_message)
@@ -713,7 +755,9 @@ class Agent:
                 if feedback:
                     advice = feedback(messages[-len(calls):])
                     if advice:
-                        messages.append({'role': 'user', 'content': advice})
+                        said, repeated = advice
+                        progress &= not repeated  # The workspace compares the records themselves.
+                        messages.append({'role': 'user', 'content': said})
                 # Images a tool of this round rendered for the model (Revise's look_document) follow the results.
                 shown = getattr(self.workspace, 'take_images', None)
                 shown = shown() if shown else None
@@ -721,11 +765,15 @@ class Agent:
                     from . import images
                     messages.append(images.shown(self, messages, *shown))
                 stalled_rounds = 0 if progress else stalled_rounds + 1
-                if open_ended and stalled_rounds >= 3:
-                    emit('notice', 'The last three tool rounds repeated earlier work or failed. Requesting the findings.')
+                if open_ended and stalled_rounds == 3:
+                    messages.append({'role': 'user', 'content': REPEATED})
+                elif open_ended and stalled_rounds >= 6:
+                    self.tools_withdrawn = 'six tool rounds in a row repeated earlier work or failed'
+                    emit('notice', 'The last six tool rounds repeated earlier work or failed. Requesting the findings.')
                     messages.append({'role': 'user', 'content': RESULTS_ONLY})
                     forced_final = True
                 elif round_no + 1 == self.max_rounds:
+                    self.tools_withdrawn = 'the limit of tool rounds was reached'
                     emit('notice', 'Tool-round limit reached. Requesting a final answer without further tools.')
                     messages.append({'role': 'user', 'content': RESULTS_ONLY})
                     forced_final = True

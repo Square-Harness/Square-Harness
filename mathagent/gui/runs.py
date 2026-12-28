@@ -8,15 +8,15 @@ has ended, and which job it owns. The record is the truth for a run's state: car
 conversation's controls (Pause all, Resume all, Stop all) read it. Only ``transition`` changes ``state``,
 ``reason``, ``error`` and ``stop_requested``; the store functions call it under the chat lock.
 
-A step's delegated run keeps its worker's child in ``checkpoint`` while it is open (the chain keeps a stub, 2.4 of
-the stage-2 specification) and what it needs from its chain in ``frozen``. The checkpoint leaves the record when the
-chain records the run. A stop wakes no chain and leaves only the fields of the worker lane in ``agent_view``
-until the chain is archived. ``frozen`` leaves it when the run has ended, except ``ENDED_FROZEN``. ``summary`` never shows
-them. An investigation's workers keep their child in its state.
+A record is a header. What only the worker needs is in the run's own files (store.run_part): what it was given, its
+progress and its outcome. The chain keeps a stub of the child, and of ``frozen`` the record keeps ``HEADER_FROZEN``. The
+files go when the chain has recorded the run. A stop wakes no chain and leaves only the fields of the worker lane in
+``agent_view`` until the chain is archived. An investigation's workers keep their child in its state.
 """
 import collections
 import copy
 from datetime import datetime
+import hashlib
 import time
 import uuid
 
@@ -35,26 +35,31 @@ FINAL = ('finished', 'failed', 'stopped', 'cancelled')
 ACTIVE = ('waiting', 'running', 'pausing')          # what a process carries
 PLANNED = ('proposed', 'scheduled')                 # not started (stage 3): a proposal, or work scheduled after runs
 # What an ended run keeps of ``frozen``: its destination, which still decides who may read its result
-# (Hub._endpoint_refusal). The rest served to run or resume the worker, which a final state rules out.
-ENDED_FROZEN = ('transport',)
+# (Hub._endpoint_refusal), and its Reasoning level, which its page says. The rest served to run or resume the worker, which a final state rules out.
+ENDED_FROZEN = ('transport', 'reasoning_effort')
+# What a record keeps of ``frozen`` in the conversation: what decides whether, where and with which sources it may
+# start or resume. The rest of what its worker was given is in the run's own file (store.run_part).
+HEADER_FROZEN = ('transport', 'reasoning_effort', 'web_restriction', 'source_roles', 'excluded_urls')
 # `after_turn` and `set_aside` are only read (records saved before stage 2): nothing writes them any more.
 # Planned records: `after` (waits for the runs in `after`), `due` (they have ended, or Run now: a step must start it),
 # `predecessor_stopped` (one of them was stopped or cancelled by itself: it waits for the user), `proof_not_accepted`
 # (a writer whose Proof ended without a proof its review accepted: it waits for the user's decision),
 # `prerequisite_failed` (an explicit requirement did not succeed and cannot be bypassed). Cancelled records:
-# `expired` (a proposal the user moved past), `skipped` (an investigation task its plan skipped), `user`.
+# `expired` (a proposal the user moved past), `skipped` (a task the plan skipped), `user`.
+# `retired` distinguishes a superseded method from a user stop through shutdown and interruption.
 REASONS = ('slot', 'resume', 'user', 'interrupted', 'retryable_error', 'error', 'file', 'after_turn', 'set_aside',
-           'after', 'due', 'predecessor_stopped', 'proof_not_accepted', 'prerequisite_failed', 'expired', 'skipped')
+           'after', 'due', 'predecessor_stopped', 'proof_not_accepted', 'prerequisite_failed', 'expired', 'skipped', 'retired')
 KINDS = ('delegated', 'card', 'page', 'investigation')
 EVENTS = ('create', 'admit', 'pause', 'stop', 'interrupted', 'finish', 'fail', 'pause_by_itself', 'resume',
           'orphaned', 'reconcile', 'wait_file', 'propose', 'schedule', 'due', 'hold_after', 'start', 'cancel',
           'hold_endpoint', 'recheck_inputs')
-# Fields a record may hold. A record never carries context, notes or tool results (see the module docstring).
+# Fields a record may hold. `checkpoint` and most of `frozen` are given with a new run and leave the conversation at
+# its first save, for the run's own files (store.run_part).
 FIELDS = ('id', 'kind', 'skill', 'request', 'effort', 'files', 'model', 'origin', 'for', 'state', 'reason', 'error',
-          'stop_requested', 'boot', 'job', 'value', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
+          'stop_requested', 'request_stopped', 'boot', 'job', 'result', 'created_at', 'started_at', 'running_since', 'ended_at',
           'updated_at', 'seconds', 'target', 'checkpoint', 'frozen', 'usage', 'agent_view',
           'after', 'action', 'brief', 'exact', 'offer', 'version', 'plan_id', 'requires', 'proof_override', 'wait_only',
-          'manuscript_run')
+          'manuscript_run', 'proof_outcomes', 'order_only', 'isolate_sources', 'files_explicit', 'reported_blockers')
 
 MESSAGES = {'final': 'This job has already ended.', 'not_paused': 'This job is not paused.',
             'not_running': 'This job is already paused.', 'already_pausing': 'This job is already pausing.',
@@ -119,9 +124,9 @@ def _end(record, state, reason, now, error=None):
 
 
 def _stopped_or(record, state, reason, now, error=None):
-    """A run that stops after Stop asked for it ends stopped by the user; otherwise in ``state``."""
+    """Preserve the reason for a requested stop even when the carrier reports an interruption."""
     if record.get('stop_requested'):
-        _end(record, 'stopped', 'user', now)
+        _end(record, 'stopped', record.get('reason') or 'user', now)
     else:
         _end(record, state, reason, now, error)
 
@@ -136,25 +141,97 @@ def partial_answer(record):
             and result.get('status') in ('incomplete', 'partial') and bool(result.get('answer_id')))
 
 
-def evidence_ready(record):
-    """Only a successful result satisfies a requirement. The compact verdict survives consumption of value."""
-    from ..router import evidence_ready as successful
+def evidence_ready(record, expected='proved', reader=None):
+    """Only a successful result satisfies a requirement. The compact verdict survives consumption of value.
+    `reader`: the skill of the run that waits for it."""
+    from ..router import accepts_outcome, evidence_ready as successful
     if not record or record.get('state') != 'finished':
         return False
     value = record.get('value')
     if not isinstance(value, dict):
         value = record.get('result') or {}
-        if 'evidence_ready' in value:
+        if record.get('skill') == 'prove':
+            if 'reviewed_outcome' not in value:  # Older records kept only that the proof was accepted.
+                return value.get('evidence_ready') is True and expected != 'refuted'
+            return accepts_outcome(value['reviewed_outcome'], expected, value.get('reviewed_claim'))
+        if 'evidence_ready' in value and not (reader and successful(record.get('skill'), value, expected, reader)):
             # Older Web retries could certify a partial report. Recheck the retained status too.
             return value['evidence_ready'] is True and (
                 record.get('skill') != 'web_research' or successful('web_research', value))
-        if record.get('skill') == 'prove':
-            return False  # A legacy summary alone cannot certify a Proof.
-    return successful(record.get('skill'), value)
+    if record.get('skill') == 'prove':
+        value = proof_value(record, None)
+    return successful(record.get('skill'), value, expected, reader)
+
+
+def settled_result(record, value):
+    """The short result an ended run keeps in the conversation. Later tasks read its verdict there, also after its
+    request consumed the full result."""
+    if not isinstance(value, dict):
+        return record.get('result')
+    result = dict(record.get('result') or {})
+    result.setdefault('status', value.get('status'))
+    full = {**record, 'value': value}
+    result['evidence_ready'] = evidence_ready(full, 'either')
+    if record.get('skill') == 'prove' and result['evidence_ready']:
+        result.update(reviewed_outcome=value['outcome'], reviewed_claim=value.get('reviewed_claim'),
+                      reviewed_digest=proof_digest(value))
+    return result
+
+
+def proof_digest(value):
+    """Pin the reviewed text and its direction before dropping the full run value."""
+    from ..router import reviewed_proof
+    text = reviewed_proof(value, 'either')
+    if text:
+        # Keep the original digest for unscoped, pre-upgrade results.
+        claim = value.get('reviewed_claim')
+        if claim is not None and not isinstance(claim, str):
+            return None
+        prefix = hashlib.sha256(claim.encode()).hexdigest() if claim else ''
+        return hashlib.sha256((prefix + value['outcome'] + '\n' + text).encode()).hexdigest()
+
+
+def proof_value(record, saved):
+    """A later revision of the same job cannot replace the candidate that satisfied this edge."""
+    value = record.get('value')
+    if not isinstance(value, dict) and saved is not None and record.get('state') == 'finished':
+        value = saved(record)
+    digest = (record.get('result') or {}).get('reviewed_digest')
+    if digest and digest != proof_digest(value):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def proof_inputs(record, records):
+    """Preserve each Proof edge's identity even when a sibling accepts a different result."""
+    if record.get('skill') in WRITERS:
+        for rid in record.get('after') or ():
+            other = records.get(rid) or {}
+            if (other.get('skill') == 'prove' and rid not in record.get('order_only', ())
+                    and (not record.get('plan_id') or rid in (record.get('requires') or ()))):
+                yield rid, other, record.get('proof_outcomes', {}).get(rid, 'proved')
+
+
+def condition_false(record, records):
+    """Only a reviewed opposite verdict is conclusive. Missing evidence can still arrive on retry."""
+    from ..router import OPPOSITE
+    for rid in record.get('after') or ():
+        other = records.get(rid) or {}
+        if rid not in record.get('requires', ()):
+            continue
+        if other.get('state') == 'cancelled' and other.get('reason') == 'skipped':
+            return True
+        outcome = record.get('proof_outcomes', {}).get(rid)
+        opposite = OPPOSITE.get(outcome)
+        if opposite and other.get('skill') == 'prove' and evidence_ready(other, opposite):
+            return True
+    return False
 
 
 def failed_requirements(record, records):
     """Direct edges that cannot deliver evidence, including tasks already blocked upstream."""
+    # A writer states what was proved. For other work a completed review settles the question either way.
+    default = 'proved' if record.get('skill') in WRITERS else 'either'
     missing = []
     for rid in record.get('after') or ():
         other = records.get(rid)
@@ -163,7 +240,8 @@ def failed_requirements(record, records):
             if required or record.get('plan_id'):
                 missing.append(rid)
         elif other.get('reason') == 'prerequisite_failed' or (
-                required and other.get('state') in FINAL and not evidence_ready(other)):
+                required and other.get('state') in FINAL
+                and not evidence_ready(other, record.get('proof_outcomes', {}).get(rid, default), record.get('skill'))):
             missing.append(rid)
     return missing
 
@@ -176,8 +254,9 @@ def start_blocked(record, records):
     if record.get('reason') == 'prerequisite_failed' or failed_requirements(record, records):
         return True
     before = [records.get(rid) or {} for rid in record.get('after') or ()]
-    proofs = [r for r in before if r.get('skill') == 'prove'] if record.get('skill') in WRITERS else []
-    if record.get('reason') == 'predecessor_stopped' and any(not evidence_ready(r) for r in proofs):
+    proofs = list(proof_inputs(record, records))
+    if record.get('reason') == 'predecessor_stopped' and any(
+            not evidence_ready(r, expected) for _, r, expected in proofs):
         return True  # a stop is not permission to write an unreviewed argument
     if record.get('plan_id') or record.get('requires') or proofs:
         return any(r.get('state') not in FINAL for r in before)
@@ -191,49 +270,47 @@ def bound_proof(record, records, saved=None):
     'text': those proofs (or, when not accepted, what the Proofs returned), 'status': the status of the first one not
     accepted}. A record keeps a Proof's full result only until the conversation has read it; `saved(record)` gives it
     from then on, as the Proof job saved it (without it, such a Proof counts as not accepted: the writer waits)."""
-    from ..router import reviewed_proof
+    from ..router import reviewed_proof, verdict_text
     if not isinstance(record, dict) or record.get('skill') not in WRITERS:
         return None
-    proofs = [(rid, records.get(rid) or {}) for rid in record.get('after') or []]
-    proofs = [(rid, other) for rid, other in proofs if other.get('skill') == 'prove']
+    proofs = list(proof_inputs(record, records))
     if not proofs:
         return None
     texts, status = [], None
-    for rid, other in proofs:
-        value = other.get('value')
-        if not isinstance(value, dict) and saved is not None and other.get('state') == 'finished':
-            value = saved(other)
-        value = value if isinstance(value, dict) else {}
-        text = reviewed_proof(value) if other.get('state') == 'finished' else ''
+    for rid, other, expected in proofs:
+        value = proof_value(other, saved)
+        text = reviewed_proof(value, expected) if other.get('state') == 'finished' else ''
+        text = text and verdict_text(text, value['outcome'], value.get('reviewed_claim'))
         if not text and status is None:
             # What the Proof ended with, as its result says it: the writer and the user are told this, not a guess.
             status = ', '.join(f'{label} {value[key]}' for key, label in (('status', 'status'), ('outcome', 'outcome'),
                                                                          ('review_status', 'review'))
                                if isinstance(value.get(key), str) and value[key]) or str(other.get('state') or 'unknown')
         texts.append(text or (value.get('answer') if isinstance(value.get('answer'), str) else '').strip())
-    return {'runs': [rid for rid, _ in proofs], 'ended': all(other.get('state') in FINAL for _, other in proofs),
+    return {'runs': [rid for rid, _, _ in proofs],
+            'ended': all(other.get('state') in FINAL for _, other, _ in proofs),
             'accepted': status is None,
             'text': '\n\n'.join(text for text in texts if text), 'status': status}
 
 
 def _initial(new, now):
     new.update(error=None, stop_requested=False, created_at=now, started_at=None, running_since=None, ended_at=None,
-               seconds=0, value=None, result=None, target=None)
+               seconds=0, result=None, target=None)
 
 
-def transition(record, event, *, reason=None, error=None, value=None, result=None, target=None, after=None, now, boot):
+def transition(record, event, *, reason=None, error=None, result=None, target=None, after=None, now, boot):
     """Return (new record, runtime actions) or raise Refused. Pure: never mutates ``record``. Every new record has
     its ``version`` one higher than the old one (the run buttons send it back, 2.5 of the stage-3 specification).
 
     The caller passes the effective record (``effective``). Runtime actions are performed by the caller after the
     write succeeded: ``admit``, ``cancel``, ``kill``, ``withdraw``, ``resume_carrier``."""
-    new, actions = _transition(record, event, reason=reason, error=error, value=value, result=result, target=target,
+    new, actions = _transition(record, event, reason=reason, error=error, result=result, target=target,
                                after=after, now=now, boot=boot)
     new['version'] = int((record or {}).get('version') or 0) + 1
     return new, actions
 
 
-def _transition(record, event, *, reason, error, value, result, target, after, now, boot):
+def _transition(record, event, *, reason, error, result, target, after, now, boot):
     state = (record or {}).get('state')
     new = copy.deepcopy(record) if record else {}
     actions = ()
@@ -318,10 +395,10 @@ def _transition(record, event, *, reason, error, value, result, target, after, n
             actions = ('cancel',)
     elif event == 'stop':
         if state in ('running', 'pausing'):
-            new.update(state='pausing', reason='user', stop_requested=True, boot=boot)
+            new.update(state='pausing', reason=reason or 'user', stop_requested=True, boot=boot)
             actions = ('kill',)
         else:
-            _end(new, 'stopped', 'user', now)
+            _end(new, 'stopped', reason or 'user', now)
             actions = ('withdraw',)
     elif event == 'interrupted':
         if state == 'pausing':
@@ -331,10 +408,10 @@ def _transition(record, event, *, reason, error, value, result, target, after, n
         else:
             raise Refused('impossible')
     elif event in ('finish', 'fail', 'pause_by_itself'):
-        if state not in ('running', 'pausing') and not (event == 'fail' and state == 'waiting'):
+        # `paused`: a write that could not yet read the saved outcome found nothing carrying the run (_settle_ends).
+        if state not in ('running', 'pausing') and not (event != 'finish' and state == 'waiting') and not (
+                event != 'pause_by_itself' and state == 'paused'):
             raise Refused('impossible')
-        if value is not None:
-            new['value'] = copy.deepcopy(value)
         if result is not None:
             new['result'] = copy.deepcopy(result)
         if event == 'finish':
@@ -346,7 +423,7 @@ def _transition(record, event, *, reason, error, value, result, target, after, n
     elif event == 'resume':
         if state != 'paused':
             raise Refused('not_paused')
-        new.update(state='waiting', reason='resume', error=None, value=None, boot=boot, stop_requested=False)
+        new.update(state='waiting', reason='resume', error=None, boot=boot, stop_requested=False)
         actions = ('resume_carrier',)
     elif event == 'hold_endpoint':
         # Resume all of a paused delegated run saved for another model endpoint: it stays paused, its card says why
@@ -387,7 +464,7 @@ def effective(record, boot, live):
                                + _seconds_between(new['running_since'], new.get('updated_at') or new['running_since']), 1)
         new['running_since'] = None
     if new.get('stop_requested'):
-        new.update(state='stopped', reason='user', ended_at=new.get('updated_at'))
+        new.update(state='stopped', reason=new.get('reason') or 'user', ended_at=new.get('updated_at'))
     else:
         new.update(state='paused', reason='interrupted')
     return new
@@ -614,7 +691,6 @@ class RunHandle:
         self.killed = False
         self.reason = 'user'                      # reason of the pause in progress
         self.save_error = None                    # why its checkpoint could not be saved (RunContext.failed)
-        self.save_full = False                    # ... because the conversation is at its storage bound
         self.job_id = None
         self.final_card = {}                      # card fields run_worker asked for at its end
         self.done = threading.Event()
@@ -656,9 +732,10 @@ class RunHandle:
 
 # The keys of a chain's child kept in the chain while its run is open (2.4); the rest lives in the record's checkpoint.
 STUB_KEYS = ('id', 'native_id', 'status', 'action', 'job_id', 'batch_id', 'turn_id', 'card_index', 'run', 'call_id',
-             'files_left_out', 'source_key', 'result', 'companion', 'manuscript', 'web_retry_of')
+             'files_left_out', 'source_key', 'result', 'companion', 'manuscript', 'web_retry_of',
+             'isolate_sources', 'files_explicit')
 # The chain state keys a run's worker reads from its parent (4.2).
-PARENT_KEYS = ('id', 'query', 'images', 'files', 'required_mode', 'required_effort', 'resumed_checkpoint', 'high_effort',
+PARENT_KEYS = ('id', 'query', 'images', 'files', 'pdf_versions', 'required_mode', 'calculations', 'required_effort', 'resumed_checkpoint', 'high_effort',
                'workspace_paths', 'proof_routing', 'writeup_targets', 'index_view', 'as_of', 'previous_markdown', 'compile_job',
                'conversion_style_mode', 'previous_experiments', 'project_snapshot', 'retrieve_papers')
 
@@ -676,25 +753,40 @@ def stub(child):
 
 def frozen_parent(state, child_id):
     """The chain view a run's worker reads, frozen when it is delegated: the chain's keys and its other children as
-    stubs (``allocation: None`` so that the worker's allocation skips them; their count and outcomes stay)."""
+    stubs (``allocation: None`` so that the worker's allocation skips them; their count and outcomes stay). The files
+    they wrote stay too: the worker may read and correct them (source_tasks.admit_written)."""
     view = {key: copy.deepcopy(state[key]) for key in PARENT_KEYS if key in state}
     view['siblings'] = [{'id': c.get('id'), 'action': copy.deepcopy(c.get('action')), 'status': c.get('status'),
-                         'job_id': c.get('job_id'), 'batch_id': c.get('batch_id'), 'allocation': None}
+                         'job_id': c.get('job_id'), 'batch_id': c.get('batch_id'), 'allocation': None,
+                         **{key: {'outputs': copy.deepcopy(c[key].get('outputs'))}
+                            for key in ('document_result', 'revision_result') if c.get(key)}}
                         for c in state.get('children') or [] if isinstance(c, dict) and c.get('id') != child_id]
     return view
 
 
+def paused_after(error):
+    """Why a run paused by itself, for the Assistant."""
+    if (error or {}).get('code') == 'not_continued':
+        return 'paused. ' + error['message'].rstrip('.')
+    return 'paused after a provider error'
+
+
+def save_error(exc):
+    cause = exc if isinstance(exc, OSError) else exc.__cause__
+    return getattr(cause, 'strerror', None) or (str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+
+
 class RunContext:
     """The parent a run's worker sees (``run_worker``'s ``parent``): a frozen view of the chain that delegated it,
-    with its own lock and agent. ``save`` writes the child (with the run pool's snapshot) into the record."""
+    with its own lock and agent. ``log`` is the request's conversation, which the child refers to (store.request_log).
+    ``save`` writes only the child (with the run pool's snapshot), into the run's file."""
 
-    def __init__(self, hub, handle, record, child, agent):
+    def __init__(self, hub, handle, frozen, child, agent, log):
         self._state_lock = threading.RLock()
-        self.hub, self.handle, self.chat_id, self.run_id = hub, handle, handle.chat_id, record['id']
-        frozen = record.get('frozen') or {}
+        self.hub, self.handle, self.chat_id, self.run_id = hub, handle, handle.chat_id, handle.run_id
         parent = frozen.get('parent') or {}
         self.child = child
-        self.state = {**{k: copy.deepcopy(v) for k, v in parent.items() if k != 'siblings'},
+        self.state = {**{k: copy.deepcopy(v) for k, v in parent.items() if k != 'siblings'}, **log,
                       'children': [*copy.deepcopy(parent.get('siblings') or []), child]}
         self.agent = agent
         self.budget = None
@@ -707,8 +799,8 @@ class RunContext:
                 with self.budget.pool.lock:
                     saved['budget'] = self.budget.snapshot()
         try:
-            store.save_run_checkpoint(self.hub.root, self.chat_id, self.run_id, saved)
-        except (OSError, ValueError, store.NotFound) as exc:
+            store.save_run_work(self.hub.root, self.chat_id, self.run_id, saved)
+        except (OSError, ValueError) as exc:
             print(f'Run {self.run_id}: checkpoint not saved: {exc}', file=sys.stderr, flush=True)
             self.failed(exc)
 
@@ -720,9 +812,7 @@ class RunContext:
         handle = self.handle
         if handle.cancel.is_set():
             return
-        from . import store
-        handle.save_full = isinstance(exc, store.ChatFull)
-        handle.save_error = str(exc) if handle.save_full else getattr(exc, 'strerror', None) or type(exc).__name__
+        handle.save_error = save_error(exc)
         handle.cancel.set()
 
 
@@ -846,10 +936,11 @@ class RunExecutor:
             record = store.run_for_child(self.hub.root, chat_id, child['id'])
             mode = action.get('mode') or (child.get('action') or {}).get('mode') or 'explore'
             if record is not None and record.get('state') in FINAL:
-                if record['state'] in ('finished', 'failed') and record.get('value') is not None:
+                value = store.run_part(self.hub.root, chat_id, record, 'end')
+                if record['state'] in ('finished', 'failed') and value is not None:
                     # The run ended before the turn recorded it (a crash in between): its value, never a second run.
                     self._forget(handle)
-                    return copy.deepcopy(record['value'])
+                    return value
                 if record['state'] == 'stopped':
                     self._forget(handle)
                     return {**copy.deepcopy(STOPPED_VALUE), 'job_id': child.get('job_id')}
@@ -905,8 +996,8 @@ class RunExecutor:
                     self._jobs[job] = (chat_id, record['id'])
             if in_use:
                 value = {**copy.deepcopy(JOB_IN_USE_VALUE), 'job_id': child.get('job_id')}
-                self._apply(chat_id, record['id'], 'fail', error=value['error'], value=value,
-                            result={'status': 'failed', 'outcome': value['error']['message'], 'answer_id': None})
+                self._end(chat_id, record['id'], 'fail', error=value['error'], value=value,
+                          result={'status': 'failed', 'outcome': value['error']['message'], 'answer_id': None})
                 self._forget(handle)
                 return value
             admitted = self._apply(chat_id, record['id'], 'admit')
@@ -944,8 +1035,9 @@ class RunExecutor:
             return 'started', handle
         record = store.run_for_child(self.hub.root, chat_id, child['id'])
         if record is not None and record.get('state') in FINAL:
-            if record['state'] in ('finished', 'failed') and record.get('value') is not None:
-                return 'value', copy.deepcopy(record['value'])
+            value = store.run_part(self.hub.root, chat_id, record, 'end')
+            if record['state'] in ('finished', 'failed') and value is not None:
+                return 'value', value
             if record['state'] == 'stopped':
                 return 'value', {**copy.deepcopy(STOPPED_VALUE), 'job_id': child.get('job_id')}
             record = None  # ended without its value (corrupt data): run again under a new record
@@ -989,6 +1081,8 @@ class RunExecutor:
                 record = None
                 if start:
                     planned = (store.load_chat(self.hub.root, chat_id).get('runs') or {}).get(start) or {}
+                    if child.get('amended_request'):
+                        fields['request'] = child['amended_request']
                     saved_request = (planned.get('action') or {}).get('request') or planned.get('request')
                     if (action.get('request') or '') != (saved_request or ''):
                         fields['brief'] = action.get('request') or ''
@@ -1002,6 +1096,10 @@ class RunExecutor:
                             live=self.live_check, on_id=carry)
                     except (Refused, store.NotFound) as exc:
                         self._forget(handle)
+                        if isinstance(exc, Refused) and exc.code == 'amendment':
+                            return 'value', {'status': 'invalid_action', 'error': str(exc), 'retry_original': True}
+                        if isinstance(exc, Refused) and exc.code == 'message_pending':
+                            return 'value', {'status': 'deferred', 'run': start, 'note': 'A user message is pending.'}
                         return 'value', {'status': 'invalid_action',
                                          'error': f'Run {start} is no longer startable.',
                                          'detail': str(exc)}
@@ -1015,9 +1113,8 @@ class RunExecutor:
                 with self._lock:
                     expected = self._expected.pop((chat_id, record['id']), None)
                 self._carry(handle, record['id'])
-                if (record.get('checkpoint') is None or record.get('frozen') is None
-                        or not (record.get('origin') or {}).get('chain')):
-                    # A run saved before stage 2: its child (in the chain) holds its work; it moves into the record.
+                if not (record.get('origin') or {}).get('chain'):
+                    # Only a pre-stage-2 chain holds the complete child. Never replace missing work with a stub.
                     checkpoint = {**copy.deepcopy(child), 'call_id': call_id}
                     record = store.adopt_run_work(self.hub.root, chat_id, record['id'], checkpoint, frozen())
                 if not (record.get('state') == 'waiting' and record.get('boot') == BOOT and expected is not None):
@@ -1089,7 +1186,14 @@ class RunExecutor:
                 self._stopped_before_start(handle, handle)
                 return
             record = (store.load_chat(self.hub.root, chat_id).get('runs') or {}).get(run_id) or {}
-            target = ((record.get('checkpoint') or {}).get('action') or {}).get('target')
+            frozen, child = (store.run_part(self.hub.root, chat_id, record, part, strict=True) or {}
+                             for part in ('start', 'work'))
+            # A missing start can still yield its header. Neither that nor a missing checkpoint is a worker failure.
+            if not isinstance(frozen.get('parent'), dict):
+                raise ValueError(f'the saved inputs of {run_id} are unavailable')
+            if not child.get('action'):
+                raise ValueError(f'the saved progress of {run_id} is unavailable')
+            target = child['action'].get('target')
             if record.get('skill') == 'revise' and isinstance(target, str) and target:
                 # A revision reads its file when it starts: it waits before, so that it never loses another's edit.
                 try:
@@ -1105,7 +1209,7 @@ class RunExecutor:
                 if job and not in_use:
                     self._jobs[job] = (chat_id, run_id)
             if in_use:
-                value = {**copy.deepcopy(JOB_IN_USE_VALUE), 'job_id': (record.get('checkpoint') or {}).get('job_id')}
+                value = {**copy.deepcopy(JOB_IN_USE_VALUE), 'job_id': child.get('job_id')}
                 handle.outcome = ('value', value)
                 self._end(chat_id, run_id, 'fail', error=value['error'], value=value,
                           result={'status': 'failed', 'outcome': value['error']['message'], 'answer_id': None})
@@ -1115,9 +1219,13 @@ class RunExecutor:
                 return  # paused or stopped between its creation and its admission
             self._running(handle)
             started = True
-            self._execute(handle, lambda carrier: work(carrier, admitted))
+            self._execute(handle, lambda carrier: work(carrier, admitted, frozen, child))
         except BaseException as exc:  # noqa: BLE001 - the record then reads paused (no carrier)
             print(f'Run {run_id}: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+            if not started:
+                self._end(chat_id, run_id, 'pause_by_itself', error={
+                    'code': 'not_continued', 'retryable': True,
+                    'message': f'It could not continue ({save_error(exc)}). Its saved work is kept, and Resume tries again.'})
         finally:
             if not started:
                 handle.state = 'ended'
@@ -1286,12 +1394,10 @@ class RunExecutor:
                 handle.outcome = ('interrupt', None)
                 if handle.save_error and not handle.killed:
                     # Stopped because its checkpoint could not be saved (RunContext.failed): paused, with the reason.
-                    # A conversation at its storage bound fails the same way at each save: no promise of a resume.
                     self._end(chat_id, run_id, 'pause_by_itself', card=dict(handle.final_card) or None, error={
-                        'code': 'save_failed', 'retryable': not handle.save_full,
+                        'code': 'save_failed', 'retryable': True,
                         'message': f'Its progress could not be saved ({handle.save_error}), so it paused before its '
-                                   'next model call.' + ('' if handle.save_full else
-                                                         ' Resume continues it from its last saved step.')})
+                                   'next model call. Resume continues it from its last saved step.'})
                 else:
                     self._end(chat_id, run_id, 'interrupted', card=dict(handle.final_card) or None,
                               reason=handle.reason if handle.cancel.is_set() else 'interrupted')
@@ -1305,16 +1411,27 @@ class RunExecutor:
             handle.done.set()
             self.hub._publish_runs(chat_id)
 
-    def _end(self, chat_id, run_id, event, *, card=None, reason=None, **kwargs):
+    def _end(self, chat_id, run_id, event, *, card=None, reason=None, value=None, **kwargs):
+        """`value`: the result of a run that finished or failed. A paused run has none."""
         from . import store
+        with self._lock:
+            handle = self._live.get((chat_id, run_id))
+        usage = getattr(handle, 'usage', None)
         try:
-            if reason is not None:
-                kwargs['reason'] = reason
-            with self._lock:
-                handle = self._live.get((chat_id, run_id))
-            usage = getattr(handle, 'usage', None)
-            chat, _, _ = store.end_run(self.hub.root, chat_id, run_id, event, card=card, live=self.live_check,
-                                       usage=usage, **kwargs)
+            if event in ('finish', 'fail'):
+                try:
+                    store.end_run(self.hub.root, chat_id, run_id, event, value=value, card=card,
+                                  live=self.live_check, usage=usage, **kwargs)
+                except (OSError, ValueError) as exc:
+                    if store.run_has(self.hub.root, chat_id, {'id': run_id}, 'end'):
+                        raise  # The outcome is saved. The next write of the conversation records it.
+                    event, reason = 'pause_by_itself', None
+                    kwargs = {'error': {'code': 'save_failed', 'retryable': True,
+                                        'message': f'Its result could not be saved ({save_error(exc)}). Resume '
+                                                   'continues it from its last saved step.'}}
+            if event not in ('finish', 'fail'):
+                store.apply_run(self.hub.root, chat_id, run_id, event, card=card, live=self.live_check, usage=usage,
+                                **({'reason': reason} if reason is not None else {}), **kwargs)
             self.hub.bus.publish('chat_saved', chat=chat_id)
         except Refused:
             pass

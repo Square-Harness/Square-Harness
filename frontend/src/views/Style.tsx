@@ -16,8 +16,9 @@ import { useDropTarget } from '../drop'
 import { ago } from '../format'
 import { go, href } from '../router'
 import { useApp, useTick } from '../store'
+import { pausedAt, STATE_WORDS, type RunState } from '../workerSteps'
 import { Files } from './ProofView'
-import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobLoading, jobSentence, PauseButton, ResumeButton, StreamBody, queuedMessage, useAct, useLiveStream } from './shared'
+import { ActivityLog, ArtifactViewer, BusyNote, JobErrors, JobLoading, PauseButton, ResumeButton, StreamBody, queuedMessage, useAct, useLiveStream } from './shared'
 
 const NAME = /^[\w][\w .-]{0,59}$/u
 const DEFAULT_NAME = 'My papers'
@@ -248,7 +249,7 @@ function SavedStyles({ styles, choice, onChoice, onSaved, onChanged }: {
     <section className="style-saved" aria-labelledby="style-saved-title">
       <h2 className="style-heading" id="style-saved-title">Your styles</h2>
       <p className="field-hint">
-        Choose the style that @writeup, summaries and the Write-up form follow, in every folder you open here. What you
+        Choose the style that @writeup, summaries and the Write-Up form follow, in every folder you open here. What you
         ask for in a request always comes first (for example “list the contributions as bullet points”).
       </p>
       <ul className="style-options" role="radiogroup" aria-labelledby="style-saved-title">
@@ -635,7 +636,7 @@ function stepText(data: ResearchDetail) {
 }
 
 // The sections of the earlier page, as the views that now hold them (old links keep working).
-const LEGACY: Record<string, ViewId> = { style: 'result', articles: 'steps', checks: 'checks', files: 'details' }
+const LEGACY: Record<string, ViewId> = { style: 'result', steps: 'details', articles: 'details', checks: 'details', files: 'details' }
 
 export function StyleView({ id, tab }: { id: string; tab: string | null }) {
   const tick = useTick(id)
@@ -659,28 +660,30 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
   const pausing = task?.state === 'pausing'
   const name = data.style_name || ''
   const current = STEPS.indexOf(data.phase as typeof STEPS[number])
+  const state: RunState = ours || data.running ? 'working' : look.variant === 'paused' ? 'paused' : look.variant === 'error' ? 'failed'
+    : data.phase === 'done' ? 'done' : 'stopped'
   const views: SkillViews = {
     result: { content: <div className="document">
       <h1 className="style-job-title">{data.profile ? 'Your style' : data.running ? 'Learning the style' : 'Style'} “{name}”</h1>
       {data.goal !== defaultGoal(name) && <div className="style-job-about muted"><Markdown>{data.goal}</Markdown></div>}
-      {data.running && <LiveStyle data={data} ours={ours} />}
+      {data.running && <p className="muted small style-note">You can leave this page: the style is saved when the work ends, and it stays in the list on the left.</p>}
       {data.profile ? <><Saved data={data} /><Profile profile={data.profile} /></> : !data.running && <Markdown>{data.report}</Markdown>}
     </div> },
-    steps: { count: data.articles?.length || undefined, content: <>
+    details: { content: <>
       <ol className="phases phases-wide" aria-label="Workflow">
         {STEPS.map((step, index) => {
           const variant: Variant = index < current || data.phase === 'done' ? 'complete' : index === current ? (data.running ? 'running' : 'paused') : 'ready'
           return <li key={step} className={'phase phase-' + variant}><Square variant={variant} size={10} />{STEP_NAMES[step]}</li>
         })}
       </ol>
+      {data.running && data.live && <Collapse summary="What it is writing now">
+        {ours && <ActivityLog items={taskForJob(app.snapshot, 'research', data.id)?.activity || []} />}
+        <LiveOutput id={data.id} role={data.live.role} file={data.live.file} />
+      </Collapse>}
       <Articles data={data} />
-    </> },
-    checks: warnings.length || dropped ? { count: warnings.length || undefined, content: <>
       {warnings.length > 0 && <ul className="issue-list">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
       {dropped > 0 && <p className="muted small style-note">{dropped} quotation{dropped === 1 ? ' was' : 's were'} left out of the style:
         the model gave {dropped === 1 ? 'it' : 'them'}, but {dropped === 1 ? 'it does' : 'they do'} not occur word for word in your articles.</p>}
-    </> } : null,
-    details: { content: <>
       <UsageMeters budget={data.budget} />
       <div className="figures"><AverageSpeed tokens={data.budget.tokens.used} seconds={seconds} /></div>
       <dl className="sk-kv">
@@ -696,9 +699,9 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
     <div className="job job-single">
       <div className="job-main sheet paper">
         <div className="sheet-inner">
-          <SkillTab variant={ours ? 'running' : look.variant} sentence={jobSentence({ ours, pausing }, 'Working', resumable && look.variant === 'paused', look.label)}
-            action={ours ? null : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true))} /> : null}
-            more={ours ? <PauseButton task={task} pausing={pausing} act={act} /> : undefined}
+          <SkillTab mode="style" variant={ours ? 'running' : look.variant} word={data.status === 'ready' && state === 'paused' ? 'Not started' : STATE_WORDS[state]}
+            now={state === 'working' ? (pausing ? 'Pausing at the next checkpoint.' : stepText(data) + '.') : state === 'paused' && data.status !== 'ready' ? pausedAt(STEP_NAMES[data.phase]) : look.label + '.'}
+            action={ours ? <PauseButton task={task} pausing={pausing} act={act} /> : resumable ? <ResumeButton queued={queued} busy={busy} onResume={() => act(api.resumeResearch(data.id, true))} /> : null}
             seconds={seconds} views={views} view={viewOf(tab, LEGACY)} onView={(next) => go('style', id, next === 'result' ? null : next)}
             notes={<>
               {data.running && <WorkProgressNote progress={data.progress} status={data.status} running={data.running} taskId={task?.id} />}
@@ -708,23 +711,6 @@ export function StyleView({ id, tab }: { id: string; tab: string | null }) {
         </div>
       </div>
       {artifact && <ArtifactViewer job="research" id={id} name={artifact} onClose={() => setArtifact(null)} />}
-    </div>
-  )
-}
-
-/** The running job: what it is doing in plain words, with the model's own output one click away. */
-function LiveStyle({ data, ours }: { data: ResearchDetail; ours: boolean }) {
-  const app = useApp()
-  return (
-    <div className="live" id="live">
-      <p className="live-head"><Square variant="running" size={14} /> {stepText(data)}</p>
-      <p className="muted small style-note">You can leave this page: the style is saved when the work ends, and it stays in the list on the left.</p>
-      {ours && <ActivityLog items={taskForJob(app.snapshot, 'research', data.id)?.activity || []} />}
-      {data.live && (
-        <Collapse summary="Show the model's output">
-          <LiveOutput id={data.id} role={data.live.role} file={data.live.file} />
-        </Collapse>
-      )}
     </div>
   )
 }

@@ -274,13 +274,18 @@ restarting a backend. An in-flight generation can be interrupted by a restart;
 its unfinished output and any usage the provider has yet to report may be lost.
 Do not automatically replay a request to hide that interruption.
 
-Allow only one version to write a workspace. The first save of a conversation
-with repeated long messages can change its file from version 1 to version 2.
-Readers in this release accept both. Before switching back to a version 1
-reader, stop writes and preserve the current workspace too. Test rollback
-on a separate copy. Use the current reader to expand version 2 chats there
-as described in the development guide. Restoring only the pre-update backup
-would lose later work.
+Allow only one version to write a workspace. A save may pack repeated
+long messages, changing version 1 to 2. Unfinished work now uses versions
+5 and 6. Square reads versions 3 and 4 and moves pending worker state to
+run files on the next save. Back up both `chats/` and `runs/`. Keep the
+build that understands pending file conditions, worker reports and delivery records until
+the work is settled. Before rolling back, resolve or cancel that work with the
+current release, drain events and save. Stop writes and keep a backup
+of the current workspace too. Verify that only versions 1 and 2 remain
+and test the older reader on a separate copy. For a version 1 reader,
+expand the settled files as described in the development guide.
+Relabelling an active chat can start obsolete work. Restoring only the
+pre-update backup loses later work.
 
 For each new application revision going live, check that its version has
 advanced since the previous deployment. Follow the [release instructions](llm-development.md#release-version).
@@ -351,7 +356,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.4.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.6.0
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
@@ -539,10 +544,10 @@ limits explicitly use `--assistant-input-tokens`, `--assistant-tokens` and
 `--assistant-seconds` for the whole turn, `--research-input-tokens`,
 `--research-tokens` and `--research-seconds` for research jobs, or
 `--proof-tokens` and `--proof-seconds` for Proof. These settings also apply
-inside Investigate. For example, `--assistant-seconds` limits the whole
+inside an Investigation. For example, `--assistant-seconds` limits the whole
 investigation and `--proof-seconds` limits each of its Proof tasks. The scoped API key's
 spending allowance is independent of workflow settings. Proof workers can search scholarly sources online directly and during delegated reference checks. Automatic Proof calculations use the same
-optional numerical sandbox as Explore. Both roles can still work by hand when
+optional numerical sandbox as Exploration. Both roles can still work by hand when
 the sandbox is unavailable.
 
 The profile pins `deepseek-ai/DeepSeek-V4.1-Flash-1017` at
@@ -602,12 +607,41 @@ request and, when the delegated objective differs, Prepared task.
 ### Desktop app
 
 The [desktop preview](guide.md#the-desktop-app) bundles the same application
-and Python runtime. A package for the target system must be available first.
-Use a fresh work folder or a backup. The launcher offers OpenRouter sign-in
-and direct Mistral keys. Never ask the user to paste a key into chat.
+and Python runtime. Use the
+[download page](https://squareharness.org/download.html) for the public beta
+or the stable app. For other prereleases follow the terminal commands on the
+[GitHub release](https://github.com/Square-Harness/Square-Harness/releases?q=desktop).
+On a Mac, quit the app first. The terminal installer needs write access to
+Applications and room for both copies. Keep the existing app in place if a check fails.
+Use a fresh work folder or a backup. The launcher offers OpenRouter sign-in,
+direct Mistral keys and OpenAI-compatible Chat Completions endpoints.
+Never ask the user to paste a key into chat.
 On Mistral, validate the key, choose a starting model and open the workspace.
 For a missing or retired model, use **Workspace → Model Provider… → Refresh models**.
-The app has no arbitrary endpoint field.
+
+For **OpenAI-compatible**, enter a name and the API base URL including its
+path prefix (for example `https://gateway.example.org/team/v1`). Check the
+displayed destinations before entering a key. HTTP and **Use without a key**
+are available only on loopback. A connection without a key lasts until quit
+and uses Ask first for commands. Finish session-only work before quitting.
+Checkpoints on those connections cannot resume after quitting.
+Select **Connect** to request the model list.
+If the endpoint does not list models, enter the exact model ID manually.
+Confirm the context and output limits in tokens with the provider.
+
+**Test model** sends up to seven synthetic requests which may incur charges.
+Square needs chat, streaming with usage, structured routing and a tool round
+trip. Some steps also require forced or named tool calls. Each request can take
+up to ten minutes on a slow local model. **Back** cancels the test. A context
+below about 26,000 tokens is refused. Below about 40,000, the Assistant can take
+one action per message, too few for a linked folder. Inspect the results and
+confirm the destination before opening the workspace. The selected provider
+can receive existing chat history, files and tool output.
+To change the model, use **Workspace → Model Provider… → OpenAI-compatible**
+and **Change or retest model**. To rotate a key or change the address, choose
+**Connect a new endpoint…**, test it, then **Disconnect** the old connection
+to remove its local key. Disconnecting leaves chats intact. It does not
+revoke the key at the provider.
 
 To check file delivery in a fresh desktop workspace, request a text file
 in a named subfolder. Check the actual path and content on disk against
@@ -628,21 +662,20 @@ Check **About This Mac**. A Mac with an Apple chip uses
 a separate `macOS-Intel` test build in the Desktop app workflow.
 When asked to help with an installed app:
 
-- **macOS blocks it.** Verify the build source and checksum. Use the
-  instructions for the preview in the desktop guide.
+- **macOS blocks it.** A release from the download page opens after one ordinary
+  question. If macOS blocks it, stop: check the source and checksum, and never
+  remove its quarantine. For a prerelease, use the commands on its GitHub page. For a
+  test build, use the instructions in the desktop guide.
 
 - **Wrong architecture:** `lipo -archs "/Applications/Square Harness.app/Contents/MacOS/square-harness-desktop"`
   must print `arm64` on Apple silicon.
 - **API key storage** defaults to the system keychain. If unavailable,
   let the user choose whether to unlock it, keep a key until quit or
-  explicitly save an unencrypted private file. The launcher passes the session key directly to the bundled backend over
-  an unnamed socket. Older builds created a temporary key file until quit.
-  On macOS, when rotating an older key, use **Forget key** before saving the
-  replacement so the updated app creates a fresh Keychain item.
-  If the user refuses the Keychain prompt, the app does not ask again before
-  it is restarted.
-- **Files:** settings, optional private keys (`openrouter/credential` or
-  `mistral/credential`, mode 0600), the app's LaTeX (`tinytex/`, with
+  explicitly save an unencrypted private file. All modes use a temporary
+  private key file for the running backend.
+- **Files:** settings, optional private keys (`openrouter/credential`,
+  `mistral/credential` or `compatible-<profile digest>/credential`, mode 0600),
+  the app's LaTeX (`tinytex/`, with
   `downloads/` holding its archive until it is ready) and `logs/harness.log` are in
   `~/Library/Application Support/org.squareharness.desktop/` (macOS) or
   `~/.local/share/org.squareharness.desktop/` (Linux). Never print any
@@ -667,22 +700,51 @@ When asked to help with an installed app:
   `~/Library/Application Support/org.squareharness.desktop/sandbox` (macOS),
   emptied after each run. `multiprocessing` pools do not work there (no shared
   memory); this is expected.
+- **Linked folder inspection.** For local Git history, comparisons and
+  Git ignore checks, install Git at `/usr/bin/git` on Linux or use the
+  Apple Command Line Tools or Xcode on macOS. The `.deb` installs it. A folder
+  with ignore rules cannot be read without Git, because Square must not send
+  the files that those rules exclude. The reader uses a local
+  projection. External Git directories, including linked worktrees,
+  cannot supply Git evidence. Missing Git metadata or unsupported layouts
+  can limit the results. No GitHub account or network fetch is required.
+- **Coding cards.** Desktop ships the presentation tools with its private
+  Python runtime. Rebuild both the web interface and the desktop bundle.
+  Link a disposable checkout, ask for a plan and reopen the conversation.
+  The plan should still expand if the model presented one. Confirm a
+  request under **Focus next message…** → **Plan** cannot run a command.
+  Local coding needs no GitHub connector.
+- **Repository checks.** Use the project's own toolchain for commands
+  on the host. Linking a folder installs nothing. Missing dependencies
+  can prevent a check from running. The isolated Auto test runner uses
+  the bundled Python environment.
+- **Reversible edits.** Linked text edits require a filesystem supporting
+  atomic exchange and exclusive creation. Use regular UTF-8 files.
+  Symlinks, hard links, access control lists and unsupported permissions
+  can prevent edits. An edit keeps the file's extended attributes. Square creates new files readable and writable only
+  by their owner. Allow disk space for private checkpoints in the
+  desktop profile. These include file contents and survive restarts.
+  Protect them along with the rest of the profile.
 - **Desktop commands.** Open ordinary chat in the native macOS or Linux
-  app. The control next to the message box starts on **Ask**. Leave it
-  there for manual review. For routine workflows, select **Auto** and
-  **Enable Auto** in a visible project folder. This saves Auto for the
-  workspace. Filtered reads cover hidden and visible workspace files
-  and visible files elsewhere under your home folder. Auto also permits
+  app. The control next to the message box starts on **Commands: ask first** in
+  each new desktop profile. Leave it there for manual review. For routine
+  workflows, select **Auto** and **Enable Auto** in a visible project folder.
+  This saves Auto for all chats and workspaces in this profile. Filtered reads
+  cover hidden and visible workspace files and visible files elsewhere under
+  your home folder. Auto also permits
   supported read-only queries through the GitHub CLI.
-  Earlier grants require one new selection. Check the workspace, home
-  folder, model provider and API key if Auto fails to restore. Changes
+  Older folder choices require one new selection. Check the desktop
+  profile, home folder and provider key availability if Auto fails to
+  restore. Changes
   to the GitHub CLI login file require review or renewal for GitHub reads.
   GitHub reads need a standard system or Homebrew `gh` installation
   and a github.com login in the user's default configuration.
   **Full access** enables unrestricted host commands on new eligible
-  turns for this session. It clears remembered Auto permissions. Switching
-  workspaces or quitting ends Full access. Never enable it for a user.
-- **If a command still asks.** Read the explanation above the message box.
+  turns. Both Auto and Full persist across restarts, provider changes
+  and key replacements. Keyless connections temporarily use Ask first.
+  Select Ask first to clear saved access everywhere in the profile. Never
+  enable Full for a user.
+- **If a command still asks.** Read the explanation on its request, under the reply that asked.
   Automatic file operations, Git inspections and tests need the sandbox
   check under **Workspace → Python Lab Status**. Tests use bundled Python.
   Git status and diff cover a filtered copy. Check the actual checkout
@@ -701,9 +763,11 @@ When asked to help with an installed app:
   command controls and always uses Docker for sandboxed calculations.
   Only terminal developers can select `--python-backend local` manually.
   Leave `--allow-python` off.
-- **Updates:** **Workspace → Check for Updates…** installs signed updates for the
-  AppImage and the Mac app (the work folder and settings are kept). A `.deb`
-  install is updated by installing the new `.deb`. A test build from GitHub
+- **Updates:** the app checks once a day and asks before it downloads or restarts.
+  **Workspace → Check for Updates…** checks at once. The AppImage and the Mac app
+  install signed updates themselves (the work folder and settings are kept). The Mac
+  app must be in Applications and the AppImage in a folder that the user can write to.
+  A `.deb` install is updated by installing the new `.deb`. A test build from GitHub
   Actions has no update key and points to the Releases page.
 - **Linux downloads:** in the desktop app, **Download** opens **Save As**. Choose
   a local destination, then check that the copy opens and matches the original.
@@ -1147,7 +1211,7 @@ Install the parts the user chose in step 1:
   | `pdftoppm` | draws a page as an image: a worker reading a scan, the checks of slides and posters, figures cut from a PDF, the office reader's OCR | no page images |
   | `pdfinfo` | the number of pages of a PDF whose page is drawn, and of each PDF attached to a message in the folder overview the planners read (within one second) | the page is still drawn; the overview gives sizes only |
   Recognition of scanned forms and receipts in the office reader also needs Tesseract (see Office files).
-- **Python sandbox** (`@python_lab`, and the automatic numerical checks of Explore, Proof and Review): requires Docker (Docker
+- **Python sandbox** (`@python_lab`, and the automatic numerical checks of Exploration, Proof and Review): requires Docker (Docker
   Engine on Linux, Docker Desktop on macOS). From the repository, run
   `.venv/bin/python -m mathagent.numerics build` (builds the required version 4 image and leaves an installed version 3 available for older checkouts), then
   `.venv/bin/python -m mathagent.numerics doctor`; the doctor must report the
@@ -1162,7 +1226,7 @@ Install the parts the user chose in step 1:
 - **Spelling dictionaries of the typo check** (optional): the system's `hunspell` or `aspell` dictionaries
   (`hunspell-fr`, `aspell-de`...), when installed, list the words they do not know, which a model then judges. They
   use a few MiB of memory for a fraction of a second.
-- **Write-up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
+- **Write-Up compilation**: `latexmk` with a TeX distribution (TeX Live, or MacTeX
   on macOS); bibliographies also use BibTeX or Biber, which both include. Without
   `latexmk`, write-ups produce `.tex` files that are not compiled.
   On Linux, provide writable disk space for compiler output. If the temporary

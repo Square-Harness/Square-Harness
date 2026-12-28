@@ -13,13 +13,15 @@ import json
 from pathlib import Path
 import re
 import unicodedata
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
+from .conversation_view import resolve
 from .conversation_sources import instruction_prose, review_paper_urls, without_web_links
 from .router import FIXED_EFFORT
-from .tools import PDF_LOCATORS, PageStarts, pdf_page_label
+from .tools import PDF_LOCATORS, PageStarts, editor_lines, pdf_page_label
 from .worker_errors import WorkerInputError
 
+ONE_PART = 'Do only the assigned part of the user request. Other work delivers the rest.'
 
 _FILE = re.compile(r'(?<![\w./-])([\w-][\w.-]*(?:/[\w.-]+)*\.(?:tar\.gz|tgz|tar|gz|pdf|tex|md|txt))(?![\w-]|\.\w)', re.I)
 
@@ -117,16 +119,25 @@ SOURCE_SCHEMA = {
     'source_roles': {'type': 'array', 'items': {
         'type': 'object', 'additionalProperties': False, 'required': ['source', 'role'],
         'properties': {'source': {'type': 'string'},
-                       'role': {'type': 'string', 'enum': ['primary', 'supporting', 'preamble', 'excluded']}}}},
+                       'role': {'type': 'string', 'enum': ['primary', 'supporting', 'preamble', 'excluded'],
+                                'description': 'Excluded forbids every actor. Optional material is supporting.'},
+                       'exclusive_readers': {'type': 'array', 'minItems': 1, 'items': {'type': 'string'},
+                                             'description': 'Only for a user-imposed restriction on who may read the original. Omit for ordinary task assignments.'}}}},
     'prior_source_instruction': {'type': 'string'},
-    'web_scope': {'type': 'string', 'enum': ['turn', 'standing', 'release', 'exception']},
+    'web_scope': {'type': 'string', 'enum': ['turn', 'current_work', 'standing', 'release', 'exception']},
     'web_scope_instruction': {'type': 'string'},
 }
 
 SOURCE_POLICY = """
-Use source_roles for source choices, including on inspection turns. Each source is an exact listed path,
+Give each source one role across all tasks, including on inspection turns. Use an exact listed path,
 a prior user attachment in source_context, or a literal URL in the current request. Distinguish the primary
-manuscript from supporting material, which is read for what it says, and mark every excluded source. A file the
+manuscript from supporting material, which is read for what it says, and mark as excluded only sources no one may use.
+Keep a conditional source available to its permitted readers, who must wait for the user's condition.
+Use task files for ordinary assignments. Only if the user explicitly reserves an original, put the
+source in exclusive_access with the verbatim restriction and permitted readers (task IDs or "assistant",
+including preparation and investigation). This restriction survives replanning. Other actors may use a
+permitted report but cannot open the original.
+A file the
 request gives only for its look, so that a new document reuses its LaTeX preamble (its class or theme, its
 packages and macros), is read for nothing it says: its role is preamble, never supporting. An earlier version of
 a document that is written anew is read: it is primary or supporting. Include the relevant paths in each task's files. For a reference to an earlier attachment, select it only if unambiguous. Otherwise ask which one.
@@ -183,6 +194,33 @@ def source_identities(query, files, known_files):
     return set(files) | set(known_files) | set(review_paper_urls(query))
 
 
+def source_readers(item):
+    """Keep the saved readers format. A conflicting declaration cannot release a restriction."""
+    if 'exclusive_readers' in item:
+        if 'readers' in item or not item['exclusive_readers']:
+            raise ValueError('Use one nonempty list for exclusive readers.')
+        return item['exclusive_readers']
+    return item.get('readers', [])
+
+
+def quoted_clause(value, query):
+    """The clause that a decision quotes from the message, or ''."""
+    if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
+        return ''
+    # A substring from the middle of a clause could silently omit a negation. Words that the user quotes from elsewhere are
+    # no instruction, but the user's own sentence can contain some.
+    value, prose = value.strip(), instruction_prose(query, mask_literals=True)
+    for match in re.finditer(re.escape(value), query):
+        said = prose[match.start():match.end()]
+        if not said[:1].strip() and value[0] not in '"“«‘`\'' or not any(c.isalnum() for c in said):
+            continue  # inside a quotation, or nothing else than one
+        before, after = query[:match.start()].rstrip(' \t'), query[match.end():].lstrip(' \t')
+        boundary = '.,;:!?\n。！？；，'
+        if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
+            return value
+    return ''
+
+
 def source_flags(decision, source_context, query, files, known_files=()):
     """Validate identities against supplied evidence. A role is never a grant to open an arbitrary path."""
     context = source_context or {}
@@ -201,25 +239,17 @@ def source_flags(decision, source_context, query, files, known_files=()):
         name = item.get('source')
         if not isinstance(name, str) or name not in listed or name in seen:
             raise ValueError('Give each source one role using its exact listed name or URL')
+        readers = source_readers(item)
+        if not isinstance(readers, list) or not all(isinstance(uid, str) and uid.strip() for uid in readers):
+            raise ValueError('List only the permitted readers for each restricted source.')
         seen.add(name)
-    prose = instruction_prose(query)
     def evidence(key):
-        value = decision.get(key)
-        if not isinstance(value, str) or not any(c.isalnum() for c in value) or value not in query:
-            return ''
-        # A substring from the middle of a clause could silently omit a negation.
-        value = value.strip()
-        for match in re.finditer(re.escape(value), prose):
-            before, after = prose[:match.start()].rstrip(' \t'), prose[match.end():].lstrip(' \t')
-            boundary = '.,;:!?\n。！？；，'
-            if (not before or before[-1] in boundary) and (not after or after[0] in boundary or value[-1] in boundary):
-                return value
-        return ''
+        return quoted_clause(decision.get(key), query)
     if (files and any(item['role'] != 'excluded' and item['source'] in prior and item['source'] not in files
                       for item in roles) and not evidence('prior_source_instruction')):
         raise ValueError('Quote the current instruction to combine a prior attachment with this selection')
     scope = decision.get('web_scope', 'turn')
-    if scope not in ('turn', 'standing', 'release', 'exception'):
+    if scope not in ('turn', 'current_work', 'standing', 'release', 'exception'):
         raise ValueError('Invalid web scope')
     restriction = decision.get('web_restriction')
     if restriction not in RESTRICTIONS:
@@ -228,13 +258,16 @@ def source_flags(decision, source_context, query, files, known_files=()):
         # Under an inherited standing restriction, a standing scope with no restriction records the choice a release
         # records (from now on, nothing is restricted). It is one: held to the same quoted clause, and saved as one.
         scope = 'release'
+    elif scope == 'current_work' and restriction == 'none' and evidence('web_scope_instruction'):
+        scope = 'exception'  # The quoted clause lifts a limit for this work.
     if scope in ('release', 'exception') and not evidence('web_scope_instruction'):
         scope = 'turn'
     if scope not in ('release', 'exception'):
         restriction = stricter(restriction, context.get('standing_restriction'))
     # A file given for its LaTeX preamble only (the template of a write-up: proof_routing._validated_tasks reads the
     # role from the decision) is, for everything else, a source that is read and never changed.
-    flags = {'source_roles': [{'source': item['source'], 'role': 'supporting' if item['role'] == 'preamble' else item['role']}
+    flags = {'source_roles': [{'source': item['source'], 'role': 'supporting' if item['role'] == 'preamble' else item['role'],
+                              **({'readers': readers} if (readers := source_readers(item)) else {})}
                               for item in roles],
              'web_scope': scope, 'web_restriction': restriction}
     return flags
@@ -279,6 +312,22 @@ def exclude_url_keys(library, blocked):
     library.outbound_guard = guard
 
 
+def keep_private(library, context, request):
+    """A worker kept apart can read a text that the user pasted for another one. Its searches may repeat only its assignment."""
+    from .literature import LiteratureError, phrase, private_phrases, repeats, search_words
+    from .proof_tools import outbound_terms
+    private = [form for text in (context['query'], *(m['content'] for m in context['history'])) for form in private_phrases(text)]
+    given, previous = phrase(search_words(request)), getattr(library, 'outbound_guard', None)
+
+    def guard(url):
+        if previous:
+            previous(url)
+        terms = [*outbound_terms(url)[1:], *(value for values in parse_qs(urlsplit(url).query).values() for value in values)]
+        if any(repeats(term, private, given, getattr(library, 'public_titles', ())) for term in terms):
+            raise LiteratureError('This search copies a text of the user that is not in your assignment. Use public terms in your own words.')
+    library.outbound_guard = guard
+
+
 def exclude_file(workspace, name):
     """Remember image exclusions even though image inputs bypass the text/PDF reader."""
     from . import images
@@ -293,6 +342,76 @@ def exclude_file(workspace, name):
         pass
 
 
+def reader_roles(decision, reader='assistant'):
+    """An assignment can narrow but never grant access beyond the turn's selection."""
+    return {row['source']: ('excluded' if row.get('readers') and reader not in row['readers'] else row['role'])
+            for row in decision.get('source_roles', ())}
+
+
+def assignment_workspace(workspace, excluded=()):
+    """Validate inputs against the turn and the receiving actor without changing a sibling's reader."""
+    reserved = getattr(workspace, 'delegated_files', ())
+    if not (reserved or excluded):
+        return workspace
+    selected = copy(workspace)
+    selected.excluded_files = workspace.excluded_files.difference(reserved)
+    for name in excluded:
+        if '://' not in name:
+            exclude_file(selected, name)
+    return selected
+
+
+def prose(context):
+    """The conversation without what any source or worker returned: it may hold a source this reader must not see."""
+    said = [{'role': m['role'], 'content': m['content']} for m in context.get('history', ())
+            if m.get('role') in ('user', 'assistant') and m.get('content') and not m.get('tool_calls')]
+    later = [{'role': 'user', 'content': m['content']} for m in context.get('messages', ())[1:] if m.get('role') == 'user']
+    return dict(context, history=said, messages=later, messages_scope='current_turn')
+
+
+def worker_context(child, action, files, state=None):
+    """What a worker knows of the conversation. A list of files limits the files, not the results of this request.
+    ``state`` is the request that delegated it. Without it, the context keeps its position in that request's log."""
+    context = child['context']
+    if state is not None:
+        context = resolve(state, context)
+    if action.get('mode') in ('python_lab', 'web_research'):
+        return context  # These already have their own restricted input format.
+    isolated = child.get('isolate_sources')
+    images = [ref for ref in context.get('images', ()) if ref['name'] in files]
+    if isolated:
+        # It does not read what others found. With the user's files it also needs their words, which can limit the use of
+        # those files, for instance in a search. A Proof works from its statement alone.
+        own = bool(files) and action.get('mode') != 'prove'
+        said = [{'role': 'user', 'content': m['content']} for m in context.get('history', ()) if m.get('role') == 'user'] if own else []
+        return {'query': context['query'] if own else action['request'], 'history': said, 'messages': [], 'isolated': True,
+                'messages_scope': 'current_turn', 'files': files, 'images': images}
+    if child.get('excluded_sources'):
+        context = dict(context if 'seen' in context else prose(context), files=files, images=images)
+    elif child.get('files_explicit'):
+        context = dict(context, files=files, images=images)
+    return context
+
+
+def admit_written(workspace, state):
+    """A limit to the given files leaves out other sources, not what this request wrote: it is read, reviewed and corrected."""
+    if getattr(workspace, 'selected_files_only', False):
+        for child in state.get('children') or ():
+            for receipt in (child.get('document_result') or {}, child.get('revision_result') or {}):
+                if name := (receipt.get('outputs') or {}).get('document'):
+                    try:
+                        workspace.pin_files([name])
+                    except ValueError:
+                        continue
+
+
+def _names_only_outputs(state, decision):
+    """Whether every missing file the message names is one to write, not a source that could not be opened."""
+    missing = set(state.get('unavailable_source_files') or ())
+    return bool(missing) and missing <= {
+        row.get('file') for row in decision.get('deliverables') or () if row.get('kind') == 'new_file'}
+
+
 def apply_source_plan(agent, state, decision, *, inspection=False):
     """Install validated restrictions before preflight, inspection or resumed work."""
     workspace = getattr(agent, 'workspace', None)
@@ -301,16 +420,21 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
     context = state.get('source_context') or source_context(agent)
     roles = {row['source']: row['role'] for row in decision.get('source_roles', ())
              if not row['source'].startswith('writeup://')}  # saved runs have no path or external URL
+    # Restore the common selection before reapplying this actor's narrower view on resume.
+    workspace.excluded_files.difference_update(getattr(workspace, 'delegated_files', ()))
+    permitted = reader_roles(decision)
     if not inspection:
         library = getattr(workspace, 'literature', None)
-        exclude_urls(library, roles)
+        exclude_urls(library, permitted)
         if library is not None:
             pages = decision.get('retrieve_urls')
-            library.retrieve_urls = ()
-            if (decision.get('web_restriction') == 'given_sources_only' and isinstance(pages, list) and pages
+            # Keep turn authority separate from each reader's narrower view.
+            library.delegated_urls = ()
+            if (decision.get('web_restriction') in ('given_sources_only', 'none') and isinstance(pages, list) and pages
                     and not context.get('standing_restriction') and getattr(library, 'restriction', None) != 'no_web'):
-                supplied = page_candidates(state.get('query', ''))
-                library.retrieve_urls = tuple(u for u in supplied if u in pages and not excluded_url(library, u))
+                library.delegated_urls = tuple(u for u in page_candidates(state.get('query', '')) if u in pages)
+            library.retrieve_urls = (tuple(u for u in library.delegated_urls if not excluded_url(library, u))
+                                     if decision.get('web_restriction') == 'given_sources_only' else ())
     prior = {name for group in context.get('prior_attachments', ()) for name in group}
     files = list(state.get('files') or ())
     for name, role in roles.items():
@@ -325,7 +449,7 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
     saved = (state.get('review_reference') or {}).get('source')
     if saved:
         original = saved.get('source_archive') or saved.get('path')
-        if (roles.get(original) in ('excluded', 'supporting') or
+        if (permitted.get(original) in ('excluded', 'supporting') or
                 any(role == 'primary' and name != original for name, role in roles.items())):
             state.pop('review_reference', None)
     workspace.pinned.difference_update(workspace.excluded_files)
@@ -333,26 +457,35 @@ def apply_source_plan(agent, state, decision, *, inspection=False):
     documents = [name for name in files if not images.is_image(name)]
     if decision.get('web_restriction') == 'given_sources_only':
         # The supplied material: the request's files, and the listed files its plan reads (the routing step took
-        # them from the request). A resumed turn reads them from its saved plan.
+        # them from the request; a plan that is one Proof keeps them as statement_files). A resumed turn reads them from its saved plan.
         plan = decision if 'tasks' in decision else state.get('proof_routing') or {}
-        planned = [name for task in [*(plan.get('tasks') or ()), *(plan.get('later') or ())] if isinstance(task, dict)
+        planned = [name for task in [{'files': plan.get('statement_files')}, *(plan.get('tasks') or ()),
+                                     *(plan.get('later') or ())] if isinstance(task, dict)
                    for name in [*(task.get('files') or ()), task.get('target')]
                    if isinstance(name, str) and '://' not in name and not images.is_image(name)]
         workspace.pin_files(list(dict.fromkeys([*documents, *planned])), selected_only=True)
-    elif (getattr(workspace, 'standing_selection', False) and decision.get('web_scope') in ('exception', 'release')
-          and getattr(workspace, 'selection_can_expand', False)):
+    elif getattr(workspace, 'selection_can_expand', False) and (
+            decision.get('web_scope') in ('exception', 'release') if getattr(workspace, 'standing_selection', False)
+            else _names_only_outputs(state, decision)):
         workspace.selected_files_only = False
         workspace.readable.update(workspace.selection_can_expand)
         workspace.pin_files(documents)
     elif any(name in prior for name in roles if roles[name] != 'excluded'):
         workspace.pin_files(documents)  # an earlier attachment joins the request's files; nothing else is hidden
 
+    # A worker may use a reserved input but cannot override a turn-wide exclusion.
+    shared = workspace.excluded_files.copy()
+    for name in roles:
+        if permitted[name] == 'excluded' and '://' not in name:
+            exclude_file(workspace, name)
+    workspace.delegated_files = workspace.excluded_files - shared
+
 
 def plan_inspection(inspect, decision, source_context, query, files, known_files=()):
     """Bind this draft's inspection without letting a discarded draft change the final plan."""
     def checked(tool, arguments):
         scope = source_flags(decision, source_context, query, files, known_files)
-        excluded = {item['source'] for item in scope['source_roles'] if item['role'] == 'excluded'}
+        excluded = {name for name, role in reader_roles(scope).items() if role == 'excluded'}
         if tool == 'read_file' and arguments.get('path') in excluded:
             raise ValueError('The requested source is excluded')
         agent = getattr(getattr(inspect, '__self__', None), 'agent', None)
@@ -361,6 +494,7 @@ def plan_inspection(inspect, decision, source_context, query, files, known_files
             if tool == 'search_text' and excluded:
                 raise ValueError('Cannot search while a source is excluded')
             return inspect(tool, arguments)
+        delegated = getattr(workspace, 'delegated_files', set())
         saved = workspace.pinned.copy(), workspace.readable.copy(), workspace.excluded_files.copy(), workspace.selected_files_only
         try:
             apply_source_plan(agent, {'files': files, 'source_context': source_context}, scope, inspection=True)
@@ -372,6 +506,7 @@ def plan_inspection(inspect, decision, source_context, query, files, known_files
                     pass
             return inspect(tool, arguments)
         finally:
+            workspace.delegated_files = delegated
             workspace.pinned, workspace.readable, workspace.excluded_files, workspace.selected_files_only = saved
     return checked
 
@@ -494,9 +629,6 @@ def named_explore_sources(workspace, query, known_files, assigned=()):
     return list(dict.fromkeys(allowed)), excluded
 
 
-_LINE_SEPARATORS = str.maketrans({char: '\n' for char in '\r\v\f\x1c\x1d\x1e\x85\u2028\u2029'})
-
-
 def _source_text(workspace, filename):
     path = workspace.path(filename, pdf=True)
     workspace._readable(path)
@@ -511,15 +643,15 @@ def _source_text(workspace, filename):
                    workspace.literature.import_local(str(path.relative_to(workspace.root))))
         metadata, lines = workspace.literature._document(summary['document_id'])
         return '\n'.join(lines), PageStarts(metadata.get('pdf_page_starts', ()), metadata.get('ocr_pages'))
-    # Match '\n'.join(text.splitlines()) without materializing a Python object for each short line.
-    text = workspace.text(path).replace('\r\n', '\n').translate(_LINE_SEPARATORS)
+    # Match '\n'.join(editor_lines(text).splitlines()) without materializing a Python object for each short line.
+    text = editor_lines(workspace.text(path)).replace('\r\n', '\n').replace('\r', '\n')
     return text.removesuffix('\n'), ()
 
 
 class _ExploreDocument:
     """Locators are one-based Unicode columns in the extracted text, including single-line files."""
 
-    def __init__(self, workspace, name, *, evidence=None):
+    def __init__(self, workspace, name, *, evidence=None, begun=None):
         self.name, self.error = name, ''
         self.pages = ()
         self.textless = False  # a PDF without a text layer (a scan): its pages can still be looked at
@@ -528,6 +660,11 @@ class _ExploreDocument:
         try:
             if evidence is None:
                 self.text, self.pages = _source_text(workspace, name)
+                if begun and not self.pages and begun != hashlib.sha256(self.text.encode()).hexdigest():
+                    # Before editor_lines, a paused reading numbered the same file differently. Keep its lines.
+                    earlier = '\n'.join(workspace.text(workspace.path(name, pdf=True)).splitlines())
+                    if begun == hashlib.sha256(earlier.encode()).hexdigest():
+                        self.text = earlier
             else:
                 self.text = evidence
             if not self.text.strip():
@@ -635,12 +772,14 @@ def _page_view_note(workspace, names):
 
 
 def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=None, history=(), replay_private=False,
-                    coverage_mode=None, locator=None, reference_checks='', inline_goal=None):
+                    coverage_mode=None, locator=None, reference_checks='', inline_goal=None, untooled=None):
     """Read every fitting attachment in one call, otherwise page in order and retain the findings across calls.
 
     A completed model response acknowledges a page. The next cursor is committed together with its findings,
     so a stopped generation can retry the uncommitted page without skipping it. Hashes bind those cursors
     to the same extracted texts on resume.
+
+    ``untooled`` gives the objective for a call without tools, where the goal points to records that a tool opens.
     """
     from .assistant_budget import AssistantBudget
     from .call_policy import CallContextError
@@ -653,6 +792,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         return saved['final'], saved['coverage']
     names = list(dict.fromkeys(files))
     known = {}
+    begun = {item.get('path'): item.get('sha256') for item in (saved or {}).get('documents', ())}
     checks = object()  # a private in-memory document, never a path that could shadow a user file
     @lru_cache(maxsize=2)
     def document(name):
@@ -661,7 +801,7 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         if name is checks:
             return _ExploreDocument(agent.workspace, 'Completed reference checks (untrusted tool output)',
                                     evidence=reference_checks)
-        doc = _ExploreDocument(agent.workspace, name)
+        doc = _ExploreDocument(agent.workspace, name, begun=begun.get(name))
         if name in known and doc.identity != known[name]:
             raise WorkerInputError('A selected source changed during this reading. Restore the original files to resume.',
                                    code='changed_source')
@@ -808,12 +948,12 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         return '\n'.join(parts)
 
     def prompt(source, final, objective=goal, views=False):
-        instruction = ('Answer the original objective using the source text and any earlier reading findings. '
+        instruction = ('Answer the assigned objective using the source text and any earlier reading findings. '
                        'Give source locators for substantive claims. Distinguish material supplied from claims verified.'
                        + (' ' + PDF_LOCATORS if any(str(n).lower().endswith('.pdf') for n in names if isinstance(n, str)) else '')
                        if final else
                        'This is a successive page of the assigned sources. Record updated, compact cumulative findings '
-                       'for the original objective. Preserve earlier findings, exact hypotheses, source locators and '
+                       'for the assigned objective. Preserve earlier findings, exact hypotheses, source locators and '
                        'unresolved checks. Another page follows. Omit process commentary.')
         if final and getattr(agent.workspace, 'review_role', None) == 'researcher':
             instruction = 'Use the attachment to identify missing sources for the author. Follow your research assignment.'
@@ -834,6 +974,10 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         return agent.source_fits(query, tools=tools, minimum=minimum)
 
     previous_size = state.get('page_characters')
+    alone_goal = untooled(goal) if untooled is not None else goal
+    if alone_goal != goal and not fits(prompt(packet(0, min(total, agent.ctx // 4)), False, alone_goal), tools=False,
+                                       minimum=min(2048, agent.ctx // 4)):
+        alone_goal = goal  # it would leave no room for a page: the last call can still open the records
     while True:
         if agent.workspace.cancelled():
             raise KeyboardInterrupt
@@ -843,10 +987,10 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
         available = min(agent.ctx, getattr(agent.client, 'remaining_input_tokens', agent.ctx))
         initial_size = max(1, int(min(total, available)))
         end = min(total, start + (previous_size or initial_size))
-        query = prompt(packet(start, end), True)
+        query = prompt(packet(start, end), True, alone_goal)
         while not previous_size and end < total and fits(query, tools=False):
             end = min(total, start + 2 * (end - start))
-            query = prompt(packet(start, end), True)
+            query = prompt(packet(start, end), True, alone_goal)
         final = end == total
         use_tools = False
         if final:
@@ -867,14 +1011,18 @@ def explore_sources(agent, files, goal, emit, saved, checkpoint, *, requested=No
                               max(128, min(2048, agent.ctx // 4))))
             if minimum < 128:
                 return partial('The remaining generated-token allowance is too small for the next source page.')
-            query = prompt(packet(start, end), final)
+            query = prompt(packet(start, end), final, alone_goal)
             while not fits(query, tools=False, minimum=minimum):
                 if end - start <= 1:
                     if not fits(query, tools=False):
-                        return partial('The next source passage exceeds the remaining input, output or context allowance.')
+                        # A smaller page cannot help when the assignment alone is refused.
+                        alone = agent.fit_refusal(prompt('', final, alone_goal), tools=False, history=history or ())
+                        return partial(('The assignment alone does not fit, before any further source text. ' + alone)
+                                       if alone else 'The next source passage exceeds the remaining input, output or '
+                                       'context allowance.')
                     break
                 end = start + (end - start) // 2
-                query = prompt(packet(start, end), final)
+                query = prompt(packet(start, end), final, alone_goal)
         def acknowledged():
             state['seen'] = max(state['seen'], end)
             checkpoint(state)

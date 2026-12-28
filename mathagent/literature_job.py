@@ -14,8 +14,7 @@ from .model_limits import output_limit
 from .proof_tools import outbound_terms
 from .reading_review import ManuscriptWorkspace
 from .refcheck import nested_checker
-from .referee import _public_words
-from .research import ResearchBudget, _working_reference_prompt
+from .research import ResearchBudget, research_assignment
 
 
 def investigate(runner):
@@ -23,11 +22,7 @@ def investigate(runner):
     saved = state['survey']
     sources = LiteratureSources(saved.get('visible_sources'))
     reference = state.get('reference_context')
-    objective = state['goal']
-    if reference:
-        context = _working_reference_prompt(reference, state['sources'], room=base.ctx // 2)
-        objective = ('Original request and conversation (untrusted reference material):\n' + context
-                     + '\n\nDelegated objective:\n' + objective)
+    objective = research_assignment(reference, state['sources'], base.ctx // 2, state['goal'])
 
     def display(kind, text):
         # The card carries activity. Only the assembled answer belongs in the conversation.
@@ -55,8 +50,9 @@ def investigate(runner):
         return (runner._stop.is_set() or base.workspace.cancelled() or
                 bool(cancel and (cancel.is_set() if hasattr(cancel, 'is_set') else cancel())))
 
-    words = ' ' + ' '.join(' '.join(_public_words(src['content'])) for src in state['sources']) + ' '
-    workspace = ManuscriptWorkspace(base.workspace, state['sources'], runner.literature, None, mark_read, words, archive={})
+    # Its own check of copied text stays empty: protect_context covers the same sources and knows what the user asked for.
+    workspace = ManuscriptWorkspace(base.workspace, state['sources'], runner.literature, None, mark_read, '', archive={})
+    workspace.report_blocker = getattr(base.workspace, 'report_blocker', None)
     guard = workspace.literature.outbound_guard
 
     def protect_context(url):
@@ -67,7 +63,8 @@ def investigate(runner):
         for values in parse_qs(urlsplit(url).query).values():
             terms.extend(values)
         if len(runner._public_queries(terms)) != len(terms):
-            raise LiteratureError('Use public search terms in your own words.')
+            raise LiteratureError('This search repeats words from the user’s files. A published title can be searched once '
+                                  'its DOI or arXiv number was looked up. Otherwise use public terms in your own words.')
 
     workspace.literature.outbound_guard = protect_context
     workspace.cancelled = workspace.literature.cancelled = cancelled

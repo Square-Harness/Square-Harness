@@ -9,6 +9,16 @@ export type NewsAction = 'personalization' | 'new-project'
 export type NewsItem = { title: string; text: string; action?: { label: string; opens: NewsAction } }
 
 export const WHATS_NEW: Record<string, NewsItem[]> = {
+  '1.6.0': [
+    { title: 'Find a starting point', text: 'Open Tips to try an example. You can edit the request before sending it.' },
+    { title: 'Follow the work', text: 'Open a worker to see what it has done, what comes next and which checks remain open.' },
+    { title: 'Review a TeX project', text: 'Attach a ZIP, follow comments back to the source and download the review as LaTeX or PDF.' },
+  ],
+  '1.5.0': [
+    { title: 'Change course', text: 'Send a correction while work is running. You can change the method or ask the Assistant to wait for a result before saving a file.' },
+    { title: 'From proofs to papers', text: 'Ask for a LaTeX paper and bibliography using the proofs and sources already in the conversation.' },
+    { title: 'Files beside the conversation', text: 'Follow a link in an answer or notebook to open the file in the viewer.' },
+  ],
   '1.4.0': [
     { title: 'Question cards', text: 'Choose an answer or write your own. The Assistant can ask about the audience and length before starting a talk or a write-up.' },
     { title: 'Notebooks and source files', text: 'Open a Jupyter notebook to see its cells, equations and saved outputs. Attach and revise UTF-8 source files in more languages.' },
@@ -24,9 +34,9 @@ export const WHATS_NEW: Record<string, NewsItem[]> = {
     { title: 'Resume saved work', text: 'If a research job reaches an input limit, open the job to adjust it and continue.' },
   ],
   '1.3.0': [
-    { title: 'Literature review', text: 'In unrestricted online reviews, an author and an independent researcher work in parallel. The researcher looks for missing papers and checks the draft.' },
+    { title: 'Literature Review', text: 'In unrestricted online reviews, an author and an independent researcher work in parallel. The researcher looks for missing papers and checks the draft.' },
     { title: 'Check the evidence', text: 'Open Sources to read the passages behind a review. Download the review as Markdown and the matched references as BibTeX.' },
-    { title: 'Revise a Write-up', text: 'Ask for changes in the same conversation. The writer starts from the saved source and figures.' },
+    { title: 'Revise a Write-Up', text: 'Ask for changes in the same conversation. The writer starts from the saved source and figures.' },
   ],
   '1.2.1': [
     { title: 'Markdown notes', text: 'Ask about a passage or double-click a block to edit it in place.' },

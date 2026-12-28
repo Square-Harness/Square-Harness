@@ -23,9 +23,19 @@ HOSTED_PROFILES = {'deepinfra': DeepInfra, 'openrouter': OpenRouter, 'mistral': 
 API_PROFILES = ('default', 'mlx', *HOSTED_PROFILES)
 
 
+def register_desktop_provider(provider):
+    """Once, during native configuration and before starting any worker threads."""
+    from . import runtime
+    from .model_limits import HOSTED_DS4
+    if not runtime.desktop or provider.profile in API_PROFILES or provider.profile in HOSTED_PROFILES:
+        raise ValueError('Additional model providers require a fresh desktop launch.')
+    HOSTED_PROFILES[provider.profile] = provider
+    HOSTED_DS4.add(provider.profile)
+
+
 def resolve_api_profile(profile=None):
     selected = os.environ.get('SQUARE_OPENAI_PROFILE', 'default') if profile is None else profile
-    if selected not in API_PROFILES:
+    if selected not in API_PROFILES and (not isinstance(selected, str) or selected not in HOSTED_PROFILES):
         raise AgentError('API profile must be ' + ', '.join(API_PROFILES[:-1]) + ' or ' + API_PROFILES[-1])
     return selected
 

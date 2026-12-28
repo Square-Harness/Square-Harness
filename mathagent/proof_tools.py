@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 """The tools a Proof role may use and the primary evidence it can share with the other role."""
+from contextlib import contextmanager
 import json
 import re
 from urllib.parse import parse_qs, unquote_plus, urlsplit
@@ -14,6 +15,7 @@ from .review_position import copied_phrases
 from .source_tasks import instruction_prose, scoped_literature
 
 PAPER_TOOLS = ('search_papers', 'open_paper', 'search_paper', 'read_paper')
+ADDRESS = re.compile(r'(?:https?://|\b10\.\d{4,9}/)[!-~]+')  # a web address or a DOI
 SANDBOX_TOOLS = ('execute_python', 'read_experiment')
 MAX_QUERIES = 8  # queries in one search_papers call
 # TeX markup and relation signs: a catalogue search reads titles and abstracts, where a formula typed by the model
@@ -78,6 +80,7 @@ class ProofDesk:
         self.bind_numerics()
         self.experiments = self.numerics.store if self.numerics else ExperimentStore(agent.workspace.root)
         self.requested_urls = set()
+        self.conversation = ()  # Texts whose words are private too. An address or DOI they cite can be opened.
         self.protect(private_texts)
 
     instructions = staticmethod(evidence_policy)
@@ -107,14 +110,28 @@ class ProofDesk:
                 continue
             self.requested_urls.update((url, target))
 
+    @contextmanager
+    def replies_within(self, chars):
+        """Page what the readers return to at most ``chars`` characters each."""
+        readers = [r for r in (self.literature, self.numerics) if r is not None]
+        before = [r.result_chars for r in readers]
+        for reader in readers:
+            reader.result_chars = min(reader.result_chars, chars)
+        try:
+            yield
+        finally:
+            for reader, saved in zip(readers, before):
+                reader.result_chars = saved
+
     def check_outbound(self, url):
         """A support worker may reason about private text. Check what will actually reach each source."""
         if url in self.requested_urls:
             return
-        self._check_text(outbound_terms(url))
+        self._check_text(outbound_terms(url), opening=True)
 
-    def _check_text(self, values):
-        if any(copied_phrases({'results': values}, source) for source in self.private_texts):
+    def _check_text(self, values, *, opening=False):
+        conversation = (ADDRESS.sub(' ', text) for text in self.conversation) if opening else self.conversation
+        if any(copied_phrases({'results': values}, source) for source in (*self.private_texts, *conversation)):
             raise LiteratureError('The query repeats private source text. Use public mathematical terms or a paper identifier.')
 
     def schemas(self):
@@ -150,7 +167,7 @@ class ProofDesk:
                 if name == 'open_paper' and library.online:
                     query = arguments.get('identifier_or_url')
                     if isinstance(query, str) and query not in self.requested_urls:
-                        self._check_text([unquote_plus(query)])
+                        self._check_text([unquote_plus(query)], opening=True)
                 return library.execute(name, arguments)
             if name in SANDBOX_TOOLS and self.numerics is not None:
                 if name == 'execute_python':

@@ -38,6 +38,9 @@ span.pdf-outline-toggle { cursor: default; }
 .pdf-page { position: relative; margin: 0 auto 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
 .pdf-page canvas { display: block; }
 
+/* A link of the page, over the drawing. */
+.pdf-link { position: absolute; z-index: 1; padding: 0; border: 0; background: none; cursor: pointer; }
+.pdf-link:hover { background: rgba(60, 110, 220, 0.12); }
 /* Where the switch from the source landed: the SyncTeX box flashes, then fades. */
 .pdf-flash { position: absolute; z-index: 2; pointer-events: none; border-radius: 4px;
   background: color-mix(in srgb, var(--ochre, #e0a100) 30%, transparent); outline: 2px solid color-mix(in srgb, var(--ochre, #e0a100) 70%, transparent);
@@ -66,3 +69,9 @@ span.pdf-outline-toggle { cursor: default; }
 .pdf-view-page { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pdf-view-page input { font: inherit; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; text-align: center; }
 .pdf-view-page input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* A figure on its card: on white, as printed. */
+.pdf-picture { display: block; max-width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-card); background: #fff; cursor: pointer; }
+.pdf-picture[hidden] { display: none; }
+.pdf-picture:hover { border-color: var(--line-strong); }
+.pdf-picture > canvas { display: block; max-width: 100%; height: auto; }

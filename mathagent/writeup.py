@@ -15,6 +15,8 @@ decide whether it is ready to go into a paper or a draft; no model gives that ve
 the mathematics: the user writes up results they have checked, and the document is theirs to read.
 """
 from .reporting import usage_footer
+import atexit
+from collections import Counter
 import copy
 from difflib import SequenceMatcher
 from functools import cache
@@ -34,6 +36,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 import zlib
@@ -52,8 +55,9 @@ from . import tikz
 from .texcheck import (CODE_BLOCK as _CODE_BLOCK, LISTING_INLINE as _LISTING_INLINE, POSITIONAL as _POSITIONAL,
                        mask_tex as _mask_tex)
 from .research import PINNED_SOURCE_BYTES, ResearchBudget, ResearchRunner, _job_directory, _read_state, remaining_limit
-from .style import (_group, annotated, definition_body, departure_line, environment_definitions, grouped,
+from .style import (KNOWN_PACKAGES, _group, annotated, definition_body, departure_line, environment_definitions, grouped,
                     list_profiles, macro_definitions, needed_macros, settable, style_digest, uses)
+from .router import SECOND_READER_LINE
 from .worker_errors import WorkerInputError
 from .tools import implicit_images_allowed, numbered_names, publish_new, unlink_if_unchanged
 from .model_limits import output_limit, input_limit, is_ds4, substantive_output
@@ -1109,7 +1113,9 @@ def fitting_prefix(text, budget):
 
 
 def download_name(state):
-    """A file name for a write-up kept for download: its title, made safe."""
+    """A file name for a write-up kept for download: the one the user gave, or its title, made safe."""
+    if state.get('output_name') and state.get('deliver') == 'download':
+        return Path(state['output_name']).name
     title = (state.get('title') or '').lower()
     stem = re.sub(r'[^a-z0-9]+', '-', re.sub(r'\\[a-zA-Z]+|[$^_{}]', ' ', title)).strip('-')[:60].rstrip('-')
     prefix = 'summary' if state.get('variant') == 'summary' else 'writeup'
@@ -1187,18 +1193,18 @@ def template_vocabulary(sources):
     return macros, theorems, definitions
 
 
-def _compile_files(tex, files, assets):
+def _compile_files(tex, files, assets, main='document.tex', codec='utf-8'):
     """The exact safe files used by both the compiler and the downloadable source bundle."""
     contents = {}
     for name, content in files:
         base = Path(name).name
-        if base and not base.startswith('.') and base != 'document.tex':
+        if base and not base.startswith('.') and base != main:
             contents[base] = content.encode('utf-8')
     for name, data in assets:
         parts = Path(name).parts
         if parts and not Path(name).is_absolute() and not any(p in ('', '.', '..') or p.startswith('.') for p in parts):
             contents[str(Path(*parts))] = data
-    contents['document.tex'] = tex.encode('utf-8')
+    contents[main] = tex.encode(codec)
     return contents
 
 
@@ -1255,6 +1261,53 @@ def _conversion_document(document):
         return document
     fallback = _unicode_fallback(c for c in document if not c.isascii())
     return document.replace(r'\begin{document}', fallback + r'\begin{document}', 1)
+
+
+# Signs that close a proof, and a prime, which end or stand in many texts and which pdfLaTeX's fonts lack.
+_EXPORT_SIGNS = {'\u220e': r'\blacksquare', '\u25a0': r'\blacksquare', '\u25aa': r'\blacksquare', '\u25a1': r'\square',
+                 '\u25ab': r'\square', '\u25fb': r'\square', '\u2610': r'\square', '\u2032': r'{}^{\prime}',
+                 # LaTeX has these for text only, and leaves them out of a formula.
+                 '\u00b2': '{}^{2}', '\u00b3': '{}^{3}', '\u00b9': '{}^{1}', '\u00b0': r'{}^{\circ}', '\u00b7': r'\cdot',
+                 '\u00ac': r'\neg', '\u00b1': r'\pm', '\u00d7': r'\times', '\u00f7': r'\div', '\u00b5': r'\mu',
+                 '\u2225': r'\parallel', '\u2016': r'\Vert', '\u2297': r'\otimes', '\u2295': r'\oplus', '\u2261': r'\equiv',
+                 '\u226b': r'\gg', '\u226a': r'\ll', '\u2081': '{}_{1}', '\u2082': '{}_{2}', '\u2080': '{}_{0}',
+                 '\u2115': r'\mathbb{N}', '\u2124': r'\mathbb{Z}', '\u211a': r'\mathbb{Q}', '\u211d': r'\mathbb{R}', '\u2102': r'\mathbb{C}'}
+# Commands the app's formulas have and LaTeX lacks (KaTeX defines them), and what they need.
+_KATEX_COMMANDS = {
+    'lt': '{<}', 'gt': '{>}', 'argmin': r'{\operatorname*{arg\,min}}', 'argmax': r'{\operatorname*{arg\,max}}',
+    'plim': r'{\operatorname*{plim}}', 'degree': r'{{}^{\circ}}', 'bra': r'[1]{\langle #1|}', 'ket': r'[1]{|#1\rangle}',
+    'braket': r'[1]{\langle #1\rangle}', 'bold': r'[1]{\mathbf{#1}}', 'empty': r'{\emptyset}', 'infin': r'{\infty}',
+    'isin': r'{\in}', 'reals': r'{\mathbb{R}}', 'natnums': r'{\mathbb{N}}', 'cnums': r'{\mathbb{C}}'}
+_KATEX_PACKAGES = {r'\cancel': 'cancel', r'\bcancel': 'cancel', r'\xcancel': 'cancel', r'\begin{dcases': 'mathtools',
+                   r'\begin{rcases': 'mathtools', r'\begin{drcases': 'mathtools', r'\begin{CD}': 'amscd'}
+
+
+def export_latex(markdown, macros=None):
+    """A text of the app (a proof, a review) as a LaTeX document with the same words. `macros`: the user's notation
+    (name -> definition), of which the document defines what the text uses. A command that nothing defines (the title of
+    a cited paper keeps its author's) has its standard meaning, or prints as its name, as the app shows it."""
+    from .markdown_tex import convert_markdown
+    _, document, commands = convert_markdown(markdown, export=True)
+    used = needed_macros([{'name': name, 'definition': text} for name, text in (macros or {}).items()], markdown)
+    # The app shows a macro in place of a command of that name, whichever of the three commands defines it.
+    lines = [(f'\\let\\{name}\\relax' if definition.startswith(r'\DeclareMathOperator') else '') + definition
+             for name, definition in ((m['name'], renewing(re.sub(r'^\\(?:newcommand|providecommand)\b', r'\\renewcommand',
+                                                                 grouped(m['definition'].strip())))) for m in used)]
+    given = {**{name: standard_definition(name, body).replace(r'\newcommand', r'\providecommand', 1)
+                for name, body, _ in STANDARD_NOTATION},
+             **{name: f'\\providecommand{{\\{name}}}{body}' for name, body in _KATEX_COMMANDS.items()}}
+    known = {*KNOWN_PACKAGES, *(m['name'] for m in used), *macro_definitions(document), 'cancel', 'bcancel', 'xcancel'}
+    lines += [given.get(name, f'\\providecommand{{\\{name}}}{{{{\\mbox{{\\ttfamily\\textbackslash {name}}}}}}}')
+              for name in commands if name not in known]
+    packages = [KNOWN_PACKAGES[name] for name in KNOWN_PACKAGES if uses(document, name) or any(uses(line, name) for line in lines)]
+    packages += [package for sign, package in _KATEX_PACKAGES.items() if sign in document]
+    lines = [f'\\usepackage{{{package}}}' for package in dict.fromkeys(packages)
+             if package not in document.partition(r'\begin{document}')[0]] + lines
+    lines += [f'\\DeclareUnicodeCharacter{{{ord(sign):04X}}}{{\\ensuremath{{{command}}}}}'
+              for sign, command in _EXPORT_SIGNS.items() if sign in document]
+    if lines:
+        document = document.replace(r'\begin{document}', '\n'.join(lines) + '\n' + r'\begin{document}', 1)
+    return _conversion_document(document)
 
 
 def prepare_listing_document(document, assets):
@@ -1396,36 +1449,236 @@ def _compiler_text(path):
             previous, piece = piece, following
 
 
-def _recorded_inputs(folder, contents):
-    """Intersect the last TeX pass's recorder with the scratch files we supplied."""
-    used = set()
+def _recorded_inputs(folder, contents, main='document.tex', search=None):
+    """Intersect the last TeX pass's recorder with the scratch files we supplied. With `search` (texfiles.expose),
+    also the files read there or through `../`, named from the source's folder, and without those the build wrote
+    itself (chapter.aux): the user's own copy does not matter."""
+    used, written = set(), set()
+    spelled = {_spelled(name): name for name in contents} if search is not None else {}
     try:
-        with Path(folder, 'document.fls').open(encoding='utf-8', errors='replace') as stream:
+        with Path(folder, main).with_suffix('.fls').open(encoding='utf-8', errors='replace') as stream:
             for line in stream:
+                if search is not None and line.startswith('OUTPUT '):
+                    written.add(os.path.normpath(line[7:].rstrip('\r\n')))
                 if not line.startswith('INPUT '):
                     continue
                 path = Path(line[6:].rstrip('\r\n'))
                 if path.is_relative_to(folder):
                     path = path.relative_to(folder)
+                name = os.path.normpath(path)
                 if str(path) in contents:
                     used.add(str(path))
+                elif search is not None and path.is_relative_to(search):
+                    used.add(str(path.relative_to(search)))
+                elif search is not None and name in contents or name.startswith('..' + os.sep):
+                    used.add(name)
+                elif (same := spelled.get(_spelled(name))) and _same_file(Path(folder, name), Path(folder, same)):
+                    used.add(same)  # \input{Chapter} opened chapter.tex: this disk ignores case
     except OSError:
         return None
-    return used if 'document.tex' in used else None
+    return used - written if main in used else None
 
 
-def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=False):
+def _spelled(name):
+    """A name as a disk that ignores case and Unicode forms compares it."""
+    return unicodedata.normalize('NFC', name).casefold()
+
+
+def _same_file(one, other):
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def _read_in_place(folder, main, search, contents):
+    """The names, from the source's folder, of what TeX, BibTeX and Biber read in the user's folders: through the
+    search folder or a ../ (texfiles.expose)."""
+    names = set(_bibliography_names(folder, contents))
+    try:
+        with Path(folder, main).with_suffix('.fls').open(encoding='utf-8', errors='replace') as stream:
+            names.update(line[6:].rstrip('\r\n') for line in stream if line.startswith('INPUT '))
+    except OSError:
+        pass
+    inside = f'{search}/'
+    return {name.removeprefix(inside) for name in names
+            if name.startswith(inside) or not os.path.isabs(name) and '..' in Path(name).parts}
+
+
+_COMPILERS, _COMPILERS_LOCK, _LEAVING = set(), threading.Lock(), threading.Event()
+
+
+@atexit.register
+def _stop_compilers():
+    """A compiler runs in its own session: without this, it outlives the harness, and nothing stops it any more."""
+    with _COMPILERS_LOCK:
+        _LEAVING.set()
+        for pid in _COMPILERS:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):  # macOS says the second of one that has just ended
+                pass
+
+
+def _written(folder, contents, *suffixes):
+    """The files of these kinds the build wrote, without the ones of an earlier build that came with the sources."""
+    for path in Path(folder).rglob('*'):
+        if path.suffix in suffixes and path.is_file() and contents.get(path.relative_to(folder).as_posix()) != path.read_bytes():
+            yield path
+
+
+def _bibliography_names(folder, contents):
+    """The files BibTeX and Biber say they read, as they name them: TeX's recorder does not see them. Every log is
+    read: a document can have several bibliographies."""
+    return {path for log in _written(folder, contents, '.blg') for _, piece, _ in _compiler_text(log)
+            for path in re.findall(r"^(?:Database file #\d+: |The style file: |.*INFO - Found (?:BibTeX data source|BibLaTeXML data file) ')(.+?)'?$", piece, re.M)}
+
+
+def _bibliography_files(folder, search, source, contents):
+    """Those files, named from the source's folder."""
+    named = {os.path.normpath(path.removeprefix(f'{search}/')) for path in _bibliography_names(folder, contents)}
+    return {name for name in named if name in contents or not os.path.isabs(name) and Path(source, name).is_file()}
+
+
+_TEX_TREES = {}  # the distribution's own folders, by kpsewhich program
+
+
+def _outside_inputs(top, folder, main, contents, exe, env, deadline):
+    """The files a build read by an absolute path or in the user's own TeX tree (TEXMFHOME, TEXMFLOCAL), without those
+    of the TeX distribution and of the scratch folder."""
+    try:
+        with Path(folder, main).with_suffix('.fls').open(encoding='utf-8', errors='replace') as stream:
+            names = {line[6:].rstrip('\r\n') for line in stream if line.startswith('INPUT ')}
+    except OSError:
+        names = set()
+    cited = _bibliography_names(folder, contents)
+    finder = shutil.which('kpsewhich', path=os.path.dirname(exe) + os.pathsep + env.get('PATH', os.defpath))
+
+    def ask(*arguments):
+        try:
+            return subprocess.run([finder, *arguments], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=max(0.1, deadline - time.monotonic())).stdout.decode('utf-8', 'replace').splitlines()
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+    trees = _TEX_TREES.get(finder, ())
+    if finder and not trees:
+        trees = tuple(os.path.realpath(tree) for tree in ask('--expand-var', '\n'.join(
+            f'${tree}' for tree in ('TEXMFDIST', 'TEXMFSYSVAR', 'TEXMFSYSCONFIG', 'TEXMFVAR', 'TEXMFCONFIG')))
+            if os.path.isabs(tree))
+        _TEX_TREES[finder] = trees
+    if finder and cited:
+        names.update(ask(*sorted(cited)))  # BibTeX says a name, not where it found it
+    # A link of the search folder leads to a file already named from the source's folder.
+    return {name for name in names | cited if os.path.isabs(name) and os.path.isfile(name)
+            and os.path.basename(name) != 'texmf.cnf'  # TeX's own settings, beside its folders
+            and not any(Path(place).is_relative_to(tree) for place in (name, os.path.realpath(name))
+                        for tree in (top, os.path.realpath(top), *trees))}
+
+
+def _missing_bibliographies(folder, contents, exe, env, deadline):
+    """The bibliographies the document asks for that are nowhere: latexmk then runs neither BibTeX nor Biber."""
+    if any(_written(folder, contents, '.blg')):
+        return []
+    named = dict.fromkeys(name.strip() for path in _written(folder, contents, '.aux', '.bcf')
+                          for _, piece, _ in _compiler_text(path)
+                          for names in re.findall(r'^\\bibdata\{(.*)\}$|<bcf:datasource type="file"[^>]*>([^<]*)<', piece, re.M)
+                          for name in ''.join(names).split(','))
+    finder = shutil.which('kpsewhich', path=os.path.dirname(exe) + os.pathsep + env.get('PATH', os.defpath))
+    if not finder or not any(named):
+        return []
+    missing = []
+    for name in named:
+        name = name if name.endswith('.bib') or not name else name + '.bib'
+        try:  # it prints the files found and says nothing of the others: ask for each alone
+            if name and subprocess.run([finder, name], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                       timeout=max(0.1, deadline - time.monotonic())).returncode:
+                missing.append({'file': None, 'line': None, 'message': f'The bibliography {name} was not found'})
+        except (OSError, subprocess.TimeoutExpired):
+            break
+    return missing
+
+
+_BESIDE = re.compile(rb'(?<![.\w])\./([^\\{}#%,\s"\]]+)')
+_WORD = re.compile(rb'[^\\{}#%,\s"\]]+')
+
+
+def _copy_beside(contents, search, folder, check):
+    r"""Copy what the sources name with ./ : TeX looks for such a name only where it runs, never in its search paths.
+    A folder (\graphicspath{{./figures/}}) stands for its files that the sources name. A name built by a command
+    (./fig\number), or the rest of the folder, stands for all that starts the same way, within the bytes an ordinary
+    build copies (revisions.assets). Returns the names of the copies."""
+    from .revisions import ASSET_BYTES
+    spelled = _spelled
+    named = tuple({spelled(os.fsdecode(name)) for path, data in contents.items()
+                   if Path(path).suffix.lower() in texfiles.SOURCES for name in _BESIDE.findall(data)})
+    # The words of the sources: \includegraphics{plot} says which file of \graphicspath{{./figures/}} is needed.
+    words = {spelled(os.fsdecode(word)) for path, data in contents.items()
+             if named and Path(path).suffix.lower() in texfiles.SOURCES for word in _WORD.findall(data)}
+    asked = lambda name: any(name.startswith(n) and name[len(n):] in words for n in named)
+    exact, others = [], []
+    # The search folder has none of the user's own links: following those it has reads the user's folders.
+    for current, folders, names in os.walk(search, followlinks=True) if named else ():
+        check()
+        here = Path(current).relative_to(search)
+        leads = lambda name: any((spelled((here / name).as_posix()) + '/').startswith(n)
+                                 or n.startswith(spelled((here / name).as_posix()) + '/') for n in named)
+        folders[:] = sorted(name for name in folders if not name.startswith('.') and leads(name))
+        for target in (here / name for name in sorted(names) if not name.startswith('.')):
+            whole = spelled(target.as_posix())
+            if target.as_posix() not in contents and whole.startswith(named):
+                (exact if any(name in named or asked(name) for name in (whole, spelled(target.with_suffix('').as_posix())))
+                 else others).append(target)
+    copied, left, wanted = set(), ASSET_BYTES, set(others)
+    for target in (*exact, *others):
+        check()
+        place = Path(folder, target)
+        try:
+            size = Path(search, target).stat().st_size
+            if target in wanted:
+                if size > left:
+                    continue  # LaTeX says so if the document needs it
+                left -= size
+            place.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(Path(search, target), place)
+            copied.add(target.as_posix())
+        except OSError:  # the same; it must not read half a file
+            place.unlink(missing_ok=True)
+    return copied
+
+
+def _bibliography_errors(path):
+    """The errors in the log of BibTeX ("message---line 7 of file refs.bib") or Biber ("ERROR - message")."""
+    found, before = [], ''
+    for line in (line for _, piece, _ in _compiler_text(path) for line in piece.splitlines()):
+        message, mark, place = line.partition('---')
+        where = re.fullmatch(r'line (\d+) of file (.+)', place)
+        if mark and (where or place.startswith('while reading file ')):
+            inside = where and not where[2].endswith('.aux')
+            found.append({'file': where[2] if inside else None, 'line': int(where[1]) if inside else None,
+                          'message': 'BibTeX: ' + (message or before).strip()[:300]})
+        elif 'ERROR - ' in line:
+            found.append({'file': None, 'line': None, 'message': 'Biber: ' + line.split('ERROR - ', 1)[1].strip()[:300]})
+        before = line
+    return found
+
+
+def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=False, *,
+                  folder=None, base=None, name='document', codec='utf-8'):
     """Compile with latexmk in a scratch folder: no shell escape, paranoid file access.
 
     `files` are template texts, written under their base names; `assets` are (relative path, bytes)
     pairs such as figures, written at that path so that \\includegraphics{figures/x} finds them.
+    With `folder`, the source's own, TeX also finds there every file `assets` leaves out (texfiles.expose, `base`), and
+    a bibliography error is a warning ('warnings'), as in a TeX editor: the PDF is kept. `name` is the document's name
+    in the scratch folder (revisions.job_name), `codec` the encoding `tex` is written in.
     With `synctex`, the result also has the SyncTeX data ('synctex', a file-backed gzip map) of a successful compile.
     In the desktop app's own TinyTeX (texlive.py), a package the log says is missing is installed
     and the compile starts again in a new scratch folder, within the same `timeout`."""
     deadline = time.monotonic() + max(0.1, timeout)
     tried, installed, notes = set(), [], []
     while True:
-        result = _compile_once(tex, files, max(0.1, deadline - time.monotonic()), assets, cancel, synctex)
+        result = _compile_once(tex, files, max(0.1, deadline - time.monotonic()), assets, cancel, synctex,
+                               folder, base, name, codec)
         bibliography_log = result.pop('bibliography_log', '')
         if result['ok'] or not result['available']:
             break
@@ -1444,27 +1697,62 @@ def compile_latex(tex, files=(), timeout=60, assets=(), cancel=None, synctex=Fal
     return result
 
 
-def _compile_once(tex, files, timeout, assets, cancel, synctex):
+def _compile_once(tex, files, timeout, assets, cancel, synctex, source=None, base=None, name='document',
+                  codec='utf-8'):
     """One latexmk run of compile_latex in a new scratch folder."""
     exe = texlive.compiler()
     if exe is None:
         return {'available': False, 'ok': False, 'errors': [], 'log': '', 'pdf': None}
     with tempfile.TemporaryDirectory(prefix='square-writeup-', dir=texfiles.scratch()) as folder:
-        contents = _compile_files(tex, files, assets)
-        for name, data in contents.items():
-            target = Path(folder, name)
+        top = folder
+        main, started, search, beside = name + '.tex', time.time_ns(), None, set()
+        contents = _compile_files(tex, files, assets, main, codec)
+        deadline = time.monotonic() + max(0.1, timeout)
+
+        def check():
+            if cancel is not None and cancel.is_set():
+                raise KeyboardInterrupt
+            if time.monotonic() > deadline:
+                raise TimeoutError
+        if source is not None:
+            try:
+                folder, search = texfiles.expose(folder, source, base, check)
+                beside = _copy_beside(contents, search, folder, check)
+            except TimeoutError:
+                return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
+                    {'file': None, 'line': None, 'message': "The source's folder holds too many files to be read in the "
+                     'time allowed. Move the document to a folder of its own.'}]}
+        for path, data in contents.items():
+            target = Path(folder, path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         env = dict(os.environ, TMPDIR=folder, openin_any='p', openout_any='p', shell_escape='f', max_print_line='1000')
+        if search is not None:
+            # Sources, bibliographies, then fonts and index styles: what a TeX editor finds in the folder it runs in.
+            for variable in ('TEXINPUTS', 'BIBINPUTS', 'BSTINPUTS', 'TFMFONTS', 'VFFONTS', 'T1FONTS', 'TTFONTS',
+                             'OPENTYPEFONTS', 'ENCFONTS', 'TEXFONTMAPS', 'INDEXSTYLE'):
+                env[variable] = f'.:{search}:' + env.get(variable, '')
+        # A biber.conf of the project can send Biber's output anywhere, over a user's file: only the user's own is read.
+        own, settings = os.path.expanduser('~/.biber.conf'), '--noconf'
+        if os.path.isfile(own):
+            env['SQUARE_BIBER_CONF'], settings = own, '--configfile="$SQUARE_BIBER_CONF"'
         # -norc: a user's latexmkrc may move document.log (for example $aux_dir), and the log is read below.
         command = [exe, '-norc', '-pdf', '-recorder', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
-                   '-no-shell-escape', *(['-synctex=1'] if synctex else []), 'document.tex']
+                   '-no-shell-escape', *(['-synctex=1'] if synctex else []),
+                   '-e', f"$biber = 'biber {settings} %O %S';",
+                   # -f goes on after a bibliography error, as a TeX editor does. An error of LaTeX itself is final:
+                   # another run would take as long to say the same.
+                   *(['-f', '-e', "$pdflatex = 'internal square_latex pdflatex %O %S'; "
+                      'sub square_latex { system(@_) and exit 12; return 0; }'] if search is not None else []), main]
         timed_out = False
         # What the compiler prints is also in document.log, which is read below: it goes nowhere else.
-        process = subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, start_new_session=True)
+        with _COMPILERS_LOCK:
+            if _LEAVING.is_set():
+                raise KeyboardInterrupt
+            process = subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+            _COMPILERS.add(process.pid)
         try:
-            deadline = time.monotonic() + max(0.1, timeout)
             while process.poll() is None:
                 if cancel is not None and cancel.is_set():
                     raise KeyboardInterrupt
@@ -1477,16 +1765,23 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
                 except subprocess.TimeoutExpired:
                     pass
         finally:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            with _COMPILERS_LOCK:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                _COMPILERS.discard(process.pid)
             process.wait()
-        log_path, pdf_path = Path(folder, 'document.log'), Path(folder, 'document.pdf')
+        # Before anything it says or shows is used: neither its log nor its PDF may carry such a file.
+        if search is not None and (name_read := texfiles.refused(_read_in_place(folder, main, search, contents), source, base)):
+            return {'available': True, 'ok': False, 'log': '', 'pdf': None, 'main': main, 'warnings': [], 'errors': [
+                {'file': None, 'line': None, 'message': f'The document reads {name_read}, which is hidden, behind a symbolic '
+                 'link or outside the folder the interface was started on. Copy it to a visible folder there.'}]}
+        log_path, pdf_path = Path(folder, name + '.log'), Path(folder, name + '.pdf')
         # The page of each label (\newlabel{key}{{number}{page}...}): how long each section runs. The first 500
         # labels are returned, each with the page of its last definition.
         pages = {}
-        for previous, piece, _ in _compiler_text(Path(folder, 'document.aux')):
+        for previous, piece, _ in _compiler_text(Path(folder, name + '.aux')):
             for m in re.finditer(r'\\newlabel\{([^{}]*)\}\{\{[^{}]*\}\{(\d+)\}', previous + piece):
                 if m.group(1) in pages or len(pages) < 500:
                     pages[m.group(1)] = int(m.group(2))
@@ -1509,30 +1804,45 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
             hyperref = hyperref or any(m.end() < len(window) or last
                                        for m in re.finditer(r'[/(]hyperref\.sty\b', window))
             if page_count is None:
-                written = re.search(r'Output written on document\.pdf \((\d+) pages?', window)
+                written = re.search(r'Output written on ' + re.escape(name) + r'\.pdf \((\d+) pages?', window)
                 page_count = int(written.group(1)) if written else None
             log = (log + piece)[-60000:]
-        produced = process.returncode == 0 and not timed_out and pdf_path.exists()
+        if search is not None:
+            log = log.replace(f'{search}/', '')  # the files read in place, named from the source's folder
+        # The last pass wrote its pages: only a tool beside LaTeX (BibTeX, an index) can have failed.
+        written = process.returncode == 0 or search is not None and page_count is not None and process.returncode > 0
+        produced = written and not timed_out and pdf_path.exists()
+        warnings = [] if process.returncode == 0 or search is None else [
+            error for path in sorted(_written(folder, contents, '.blg')) for error in _bibliography_errors(path)]
+        # A .bbl beside the source does without the .bib files, unless it lacks a reference.
+        if produced and search is not None and (name + '.bbl' not in contents or reference_diagnostics(log)['citations']):
+            warnings += _missing_bibliographies(folder, contents, exe, env, deadline)
         too_large = produced and pdf_path.stat().st_size >= PDF_LIMIT
         pdf = pdf_path.read_bytes() if produced and not too_large else None
         bibliography_log = ''
         if not produced and texlive.tlmgr() is not None:
-            for _, piece, _ in _compiler_text(Path(folder, 'document.blg')):
+            for _, piece, _ in _compiler_text(Path(folder, name + '.blg')):
                 bibliography_log = (bibliography_log + piece)[-20000:]
-        sync_path = Path(folder, 'document.synctex.gz')
+        sync_path = Path(folder, name + '.synctex.gz')
         sync = texfiles.PinnedFile(sync_path) if synctex and pdf is not None and sync_path.is_file() else None
         # A large PDF can still have a deliverable source ZIP. SyncTeX is optional.
-        used = _recorded_inputs(folder, contents) if produced else None
+        used = _recorded_inputs(folder, {*contents, *beside}, main, search) if produced else None
         figures = None if used is None else {
-            n: hashlib.sha256(contents[n]).hexdigest() for n in used if Path(n).suffix.lower() in GRAPHIC_SUFFIXES}
-        if sync:
+            n: hashlib.sha256(contents[n]).hexdigest() for n in used if n in contents and Path(n).suffix.lower() in GRAPHIC_SUFFIXES}
+        inputs = {}
+        if synctex and pdf is not None:
             # BibTeX opens some files outside TeX's recorder. When it is missing, track
             # every input for SyncTeX invalidation, never for publishing graphics.
+            read = (used or set()) | (_bibliography_files(folder, search, source, contents) if source is not None else set())
             inputs = {name: (figures or {}).get(name) or hashlib.sha256(data).hexdigest()
-                      for name, data in contents.items() if name != 'document.tex'
-                      and (used is None or name in used or Path(name).suffix in ('.bib', '.bst'))}
+                      for name, data in contents.items() if name != main
+                      and (used is None or name in read or source is None and Path(name).suffix in ('.bib', '.bst'))}
+            if source is not None:
+                inputs.update((file, _unchanged_digest(Path(source, file), started)) for file in read - set(contents))
+            inputs.update((file, _unchanged_digest(Path(file), started))
+                          for file in _outside_inputs(top, folder, main, contents, exe, env, deadline))
     errors = [{'file': name, 'line': int(line), 'message': message.strip()[:300]}
-              for name, line, message in texcheck.file_line_errors(log)]
+              for name, line, message in texcheck.file_line_errors(log, parents=source is not None)]
     if not errors:
         errors = [{'file': None, 'line': None, 'message': line[2:].strip()[:300]}
                   for line in log.splitlines() if line.startswith('! ')]
@@ -1545,14 +1855,29 @@ def _compile_once(tex, files, timeout, assets, cancel, synctex):
                           f'The compiled PDF must be smaller than {PDF_LIMIT // 1_000_000} MB. '
                           'Reduce the image sizes or compile the source ZIP locally.'})
     if not errors and pdf is None:
-        errors = [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
+        errors = warnings or [{'file': None, 'line': None, 'message': 'LaTeX produced no PDF; see the log'}]
     return {'available': True, 'ok': pdf is not None, 'errors': errors[:20], 'log': log, 'pdf': pdf,
             'pdf_too_large': too_large, 'figure_inputs': figures, 'printed_drawings': sorted(printed) if expected else None,
             'bibliography_log': bibliography_log,
             'references': reference_diagnostics(log) if pdf else {}, 'hyperref': hyperref,
             **({'unprintable': list(substitutions)} if conversion else {}),
-            'pages': pages, 'page_count': page_count,
-            **({'synctex': sync, 'input_digests': inputs if sync else {}} if synctex else {})}
+            'pages': pages, 'page_count': page_count, 'main': main, 'warnings': warnings[:20],
+            **({'synctex': sync, 'input_digests': inputs} if synctex else {})}
+
+
+def _unchanged_digest(path, started):
+    """The digest of a file TeX read in place, or '' (which matches no file) when it changed since `started`."""
+    try:
+        info = path.stat()
+        if info.st_ctime_ns >= started:  # not the date of the content, which can be any
+            return ''
+        with path.open('rb') as stream:
+            digest = hashlib.sha256()
+            while piece := stream.read(shutil.COPY_BUFSIZE):
+                digest.update(piece)
+            return digest.hexdigest()
+    except OSError:
+        return ''
 
 
 # -- the outline: what kind of document, what the material holds, what is missing --------------
@@ -3706,8 +4031,34 @@ def same_mathematics(before, after):
     return sorted(old) == sorted(new) or ''.join(sorted(old)) == ''.join(sorted(new))
 
 
+_DISPLAYS = {'equation', 'align', 'gather', 'multline', 'flalign', 'alignat'}
 _RELATION = re.compile(r'[=<>]|\\(?:le|ge|leq|geq|neq|ne|to|in|notin|subset|subseteq|supset|sim|simeq|approx|equiv|ll|gg|'
                        r'rightarrow|Rightarrow|iff|implies|mapsto|lesssim|gtrsim|leqslant|geqslant|longrightarrow)(?![A-Za-z])')
+
+
+# Fonts, structure and definitions: a repair that changes only these leaves the mathematics alone.
+_PLAIN_COMMANDS = (r'(?<!\\)\\[()]|\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}|\\(?:text\w*|[hm]box|operatorname|mathrm|mathbf|bold\w*|rm|bf|it|em|emph|item|par|noindent|label|(?:re)?newcommand'
+                   r'|providecommand|limits|displaystyle|centering|protect|enspace)(?![A-Za-z])')
+REPAIR_CHANGED = 'A repair of the LaTeX also changed the text. Check it: '
+
+
+def reworded(before, after):
+    """What a LaTeX repair changed in the text itself: words, numbers, symbols and references, without layout, fonts and the
+    names of environments. '' when only LaTeX changed."""
+    names = '|'.join(sorted(_THEOREM_LIKE | _DISPLAYS))
+    drop = re.compile(r'\\(?:begin|end|label)\s*\{[^{}]*\}|\\[A-Za-z]+\s*\{(?:' + names + r')\*?\}|' + _PLAIN_COMMANDS + '|' + _LAYOUT_TOKENS.pattern)
+    said = lambda lines: re.findall(r"\\[A-Za-z]+|[^\W_]+|[-=<>+*/|!'^()]", drop.sub(' ', '\n'.join(lines)))
+    old, new = (re.sub(r'(\\(?:le|ge|ne))q(?![A-Za-z])', r'\1', _uncommented(text)).split('\n') for text in (before, after))
+    changes = []
+    # Lines first: a long text with changes far apart is compared in seconds.
+    for kind, a, b, c, d in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if kind != 'equal':
+            gone, come = said(old[a:b]), said(new[c:d])
+            changes += [(gone[i:j], come[k:m]) for step, i, j, k, m in SequenceMatcher(None, gone, come, autojunk=len(gone) > 2000).get_opcodes()
+                        if step != 'equal']
+    show = lambda tokens: '"' + ' '.join(tokens)[:120] + '"' if tokens else 'nothing'
+    return '; '.join([f'{show(gone)} became {show(come)}' for gone, come in changes[:5]]
+                     + ([f'and {len(changes) - 5} more changes'] if len(changes) > 5 else []))
 
 
 def numbered(text, first=1, comments=True):
@@ -5205,7 +5556,7 @@ class WriteupRunner(ResearchRunner):
         if pieces is None:  # every call reads the whole material: for the estimate, an even split
             share = {s['heading']: material[:len(material) // max(1, len(outline['sections']))] for s in outline['sections']}
         else:
-            share = {piece['sections'][0]: piece['text'] for piece in pieces}
+            share = {heading: piece['text'] for piece in pieces for heading in piece['sections']}
         # About one call's output: the text, not the reasoning, well under the allowance (a section of a paper is
         # about one and a half times the notes it covers, plus its lead-in).
         output = min(output_limit(self.agent, 'writeup', self.WRITE_TOKENS),
@@ -5223,10 +5574,11 @@ class WriteupRunner(ResearchRunner):
                 continue
             last = units[-1] if units else None
             sub = section.get('level', 1) == 2 and last and not last.get('frame')  # a subsection stays with its section
-            if sub or (last and not last.get('frame') and last['estimate'] + estimate <= target
-                       and (whole or len(last['text']) + len(text) <= room * 0.6)):
-                last.update(sections=last['sections'] + [section['heading']], text=last['text'] + text,
-                            estimate=last['estimate'] + estimate)
+            added = '' if last and text in last['text'] else text  # two sections can start at the same place
+            if sub or (last and not last.get('frame') and last['estimate'] + 1500 + 1.5 * len(added) <= target
+                       and (whole or len(last['text']) + len(added) <= room * 0.6)):
+                last.update(sections=last['sections'] + [section['heading']], text=last['text'] + added,
+                            estimate=last['estimate'] + 1500 + 1.5 * len(added))
             else:
                 units.append({'sections': [section['heading']], 'text': text, 'estimate': estimate})
         parts = []
@@ -5270,7 +5622,7 @@ class WriteupRunner(ResearchRunner):
     def _section_pieces(self):
         """The material cut where the outline's sections start, as [{text, sections (headings)}] in order: a section
         starts where the first inventory item it covers is found (cut at the paragraph before); a section that cannot
-        be located goes with the one before. None when fewer than two sections can be located, or not in order."""
+        be located, or starts at the same place, goes with the one before. None with fewer than two places, or not in order."""
         outline, material = self.state['outline'], self._whole_material()
         where = {}
         for item in outline['inventory']:
@@ -5280,7 +5632,10 @@ class WriteupRunner(ResearchRunner):
                 where[item['id']] = found.start()
         starts = [min((where[c] for c in s['covers'] if c in where), default=None) for s in outline['sections']]
         located = [start for start in starts if start is not None]
-        if len(located) < 2 or located != sorted(located):
+        if located != sorted(located):
+            return None
+        located = sorted(set(located))  # an introduction often starts from the same item as the first section
+        if len(located) < 2:
             return None
         cuts = [max(0, material.rfind('\n\n', 0, start) + 2) for start in located[1:]]
         bounds = [0] + cuts + [len(material)]
@@ -6920,7 +7275,7 @@ class WriteupRunner(ResearchRunner):
         """Return true for a changed poster. Keep the look phase at every intermediate model checkpoint."""
         from . import images, pdf_figures
         look = self.state.setdefault('look', {'rounds': 0, 'seen': None, 'fixed': [], 'left': []})
-        body, data = self.state['body'], self._slide_pdf()
+        body, data = self.state['body'], self.verified_pdf()
         if not data or self.state['compile'].get('page_count') != 1:
             look.update(checked=0, seen=None, left=[])
             return
@@ -7975,9 +8330,9 @@ class WriteupRunner(ResearchRunner):
                                  'pages': result.get('pages') or {}, 'page_count': result.get('page_count'),
                                  'references': (result.get('references') or reference_diagnostics(result['log']))
                                  if result['ok'] else {}}
-        if (self._slides() or self._poster()) and result['pdf']:
+        if result['pdf']:
             self.state['compile']['pdf_sha256'] = hashlib.sha256(result['pdf']).hexdigest()
-            if result.get('printed_drawings') is not None:
+            if (self._slides() or self._poster()) and result.get('printed_drawings') is not None:
                 self.state['compile']['printed_drawings'] = result['printed_drawings']
         if self.state.get('conversion_source') and 'unprintable' in result:
             self.state['unprintable'] = result['unprintable']
@@ -9710,6 +10065,8 @@ class WriteupRunner(ResearchRunner):
             self.state['phase'] = 'check'
             return
         if result['complete'] and fixed and not empty_body(fixed) and len(fixed) >= 0.6 * len(body):
+            macros = [f for f in fixes if re.search(r'\\(?:(?:new|renew|provide)command|def|DeclareMathOperator)(?![A-Za-z])', '\n'.join(f['old']))]
+            self._tell_reworded(*('\n'.join([*(line for f in macros for line in f[side]), text]) for side, text in (('old', body), ('new', fixed))))
             self.state['body'] = tidy_numbering(self._take_bibtex(fixed), self._material_labels(), self._material_text())
             self.state['model_definitions'] = (self.state.get('model_definitions', '') + '\n' + definitions).strip()
             self.state.setdefault('document_fixes', []).extend(fixes)
@@ -9897,7 +10254,9 @@ class WriteupRunner(ResearchRunner):
     def _repair_guard(self, before, after):
         """Why a repaired text is refused, or '' when it only fixed LaTeX: the labels (a new one only for a reference
         that had none; one nothing refers to is removed afterwards by tidy_numbering), the citation keys, the figures,
-        the code listings, the theorem-like environments and the displays stay as they were, and the text does not shrink below 0.6 of its length."""
+        the code listings, the theorem-like environments and the displays stay as they were, and the text does not shrink below 0.6 of its length.
+        An environment that the broken text opened or closed only once may come back whole, with the text that was there:
+        LaTeX could not read it."""
         old, new = (_uncommented(before), _uncommented(after))
         labels = lambda text: {label.strip() for label in _LABEL.findall(text)}
         if labels(old) - labels(new):
@@ -9913,18 +10272,30 @@ class WriteupRunner(ResearchRunner):
         if listings(before) != listings(after):
             return 'the code listings changed'
         names = sorted(_THEOREM_LIKE | set(_EXERCISES) | set(self.state.get('theorems') or []), key=len, reverse=True)
-        environments = lambda text: sorted(re.findall(r'\\begin\{(' + '|'.join(map(re.escape, names)) + r')\*?\}', text))
-        if environments(old) != environments(new):
+        marks = lambda side, text: Counter(re.findall(r'\\' + side + r'\{(' + '|'.join(map(re.escape, names)) + r')\*?\}', text))
+        opened, come = marks('begin', old), marks('begin', new)
+        if not opened <= come <= opened | marks('end', old):
             return 'the theorem-like environments changed'
-        displays = lambda text: (len(re.findall(r'\\\[|\\begin\{(?:equation|align|gather|multline|flalign|alignat)\*?\}', text))
-                                 + text.count('$$') // 2)
-        if displays(old) != displays(new):
+        restored = come != opened
+        displays = lambda side, text: len(re.findall(
+            (r'\\\[' if side == 'begin' else r'\\\]') + r'|\\' + side + r'\{(?:' + '|'.join(_DISPLAYS) + r')\*?\}', text))
+        opened, dollars, come = displays('begin', old), old.count('$$'), displays('begin', new) + new.count('$$') // 2
+        if not opened + dollars // 2 <= come <= max(opened, displays('end', old)) + (dollars + 1) // 2:
             return 'the displays changed'
+        if (restored or come != opened + dollars // 2) and (changed := reworded(old, new)):
+            return 'a restored environment came with another text: ' + changed
         if len(after) < 0.6 * len(before):
             return 'the text got much shorter'
-        if doubled_labels(after, names) > doubled_labels(before, names):
+        if labels(new) - labels(old) and doubled_labels(after, names) > doubled_labels(before, names):
             return 'two labels on one display or statement'
         return ''
+
+    def _repair_notes(self):
+        return [w for w in self.state.get('warnings') or [] if w.startswith(REPAIR_CHANGED)]
+
+    def _tell_reworded(self, before, after):
+        if changed := reworded(before, after):
+            self.state['warnings'].append(REPAIR_CHANGED + changed + '.')
 
     def _repair_passages(self, last=True):
         """Repair the passage around each error line (its paragraph, widened until its environments balance, at most
@@ -9954,6 +10325,7 @@ class WriteupRunner(ResearchRunner):
             except ResearchBudget:
                 break
             if fixed is not None:
+                self._tell_reworded('\n'.join(lines[a:b + 1]), fixed)
                 lines[a:b + 1] = fixed.split('\n')
                 replaced += 1
         if not replaced:
@@ -10007,7 +10379,7 @@ class WriteupRunner(ResearchRunner):
         finally:
             images.bind(self.agent, own)
 
-    def _slide_pdf(self):
+    def verified_pdf(self):
         compiled = self.state['compile']
         pdf = delivery_folder(self.directory, self.state) / 'compiled.pdf'
         try:
@@ -10055,7 +10427,7 @@ class WriteupRunner(ResearchRunner):
         if self._poster():
             return self._look_poster()
         from . import images, pdf_figures
-        s, data = self.state, self._slide_pdf()
+        s, data = self.state, self.verified_pdf()
         if not data:
             s.pop('look', None)
             s['phase'] = 'check'
@@ -10124,7 +10496,7 @@ class WriteupRunner(ResearchRunner):
         issues.extend((w['line'] - first, 'too small to read', w['message'])
                       for w in beamer_shrink_warnings(self._compile_log()) if w['line'])
         found = look.get('left') if self._look_current() else []
-        if not (issues or found) or not (data := self._slide_pdf()):
+        if not (issues or found) or not (data := self.verified_pdf()):
             return False
         body = s['body']
         rows = body.split('\n')
@@ -10578,7 +10950,7 @@ class WriteupRunner(ResearchRunner):
         if choices := self._open_choices():
             parts.append('Decisions only you can make (for example two demands of the request that cannot both hold); '
                          'the document took one way, so say if you want the other: ' + '; '.join(choices) + '.')
-        parts += self._template_notes()
+        parts += self._template_notes() + self._repair_notes()
         if unmet:
             # Said first: the request was not done as asked, and what was produced instead.
             parts.insert(0, 'Not done as asked: ' + unmet + '.')
@@ -10594,6 +10966,7 @@ class WriteupRunner(ResearchRunner):
             parts.insert(0, 'Not done as asked: ' + unmet + '.')
         if retitled := self._title_note():
             parts.append(retitled)
+        parts += self._repair_notes()
         # Each TODO whole: cut at 200 characters, the message ended a sentence in the middle when it was the reply.
         todos = [' '.join(t.split()).rstrip('.') for t in todo_comments(s.get('body') or '') if t.strip()]
         if len(todos) == 1:
@@ -10638,7 +11011,9 @@ class WriteupRunner(ResearchRunner):
     def _proof_caveat(self):
         """One line when the material holds a proof from the Proof skill: a model reviewed it, nothing certified it."""
         conversation = '\n'.join(src['content'] for src in self._notes_in() if src['path'] == 'conversation.md')
-        if re.search(r'(?m)^## Proof result\b', conversation) or 'not a formal certification' in conversation:
+        # Saved conversations keep the earlier sentence.
+        if (re.search(r'(?m)^## Proof result\b', conversation) or SECOND_READER_LINE in conversation
+                or 'not a formal certification' in conversation):
             return ('The proof it writes out comes from a Proof job that a model reviewed; nothing certified it, so '
                     'check the argument before relying on it.')
         return ''
@@ -10717,7 +11092,7 @@ class WriteupRunner(ResearchRunner):
                     f'failed to compile ({len(compile_state.get("errors", []))} errors)' if compile_state else 'not compiled yet')
         if compile_state.get('ok') and self._compiled_references().get('unresolved'):
             compiled = 'PDF compiled with unresolved references'
-        out = ['# Summary' if s.get('variant') == 'summary' else '# Write-up', '',
+        out = ['# Summary' if s.get('variant') == 'summary' else '# Write-Up', '',
                '**Model draft: check the mathematics and the compiled document before using it.**', '',
                f'Status: `{s["status"]}`. Phase: `{s["phase"]}`. Job ID: `{s["id"]}`.', '',
                s.get('stop_reason', 'The write-up is in progress.'), '', '## Output', '',

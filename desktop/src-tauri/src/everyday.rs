@@ -88,6 +88,7 @@ pub fn plan(
     cwd: &Path,
     helper: &Path,
     python: &Path,
+    path_env: &str,
 ) -> Result<Plan, String> {
     let mut stages = parse::stages(script, true)
         .ok_or("This script requires the full shell. Review all steps before running.")?
@@ -96,7 +97,7 @@ pub fn plan(
     let mut result = Vec::new();
     while let Some(stage) = stages.next() {
         let piping = stage.quiet || stages.peek().is_some_and(|s| s.before == "|");
-        let mut op = restricted::plan(&stage.words, access, cwd, helper, python, piping)?;
+        let mut op = restricted::plan(&stage.words, access, cwd, helper, python, path_env, piping)?;
         if piping {
             let mut suffix = String::new();
             let mut runtime = vec![];

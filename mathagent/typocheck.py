@@ -320,6 +320,13 @@ def cited_spans(lines, a, b, labels):
     return out
 
 
+def unjudged(state):
+    """How many corrections a saved typo check proposed and did not look at again."""
+    lanes = state['typo_lanes']
+    return (sum(not e.get('judged') for e in lanes['edits']) + sum('triage' not in r for r in lanes['math'])
+            + sum('verdict' not in c for c in (lanes.get('words') or {}).get('candidates') or []))
+
+
 def triage_batches(remarks, indices):
     """The remarks to judge, in groups of neighbours: within TRIAGE_WINDOW lines of the group's first, at most
     TRIAGE_BATCH each, so that one excerpt serves them all."""
@@ -820,6 +827,16 @@ class TypoLanes:
             self._paragraphs_cache = {(a, b): [(max(a, x), min(b, y)) for x, y in paragraphs if x <= b and y >= a]
                                       for a, b in self._reading_spans()}
         return next((rows for (a, b), rows in self._paragraphs_cache.items() if a <= line <= b), [])
+
+    def _progress(self):
+        """The parts read, those of the language reading with those of the formula reading."""
+        progress = super()._progress()
+        if self._lanes_on():
+            answers = (self.state.get('typo_lanes') or {}).get('units') or {}
+            keys = [key for key, *_ in self._language_keys()]
+            progress['total'] += len(keys)
+            progress['completed'] += sum(bool((answers.get(key) or {}).get('answered')) for key in keys)
+        return progress
 
     def _language_keys(self):
         return [(f'W{sample}:{a}', a, b) for sample, found in enumerate(self._lane_units()) for a, b in found]
@@ -1467,20 +1484,26 @@ class TypoLanes:
                 out += [f'### {title}', ''] + ([note, ''] if note else []) + self._table(chosen, sid, name) + ['']
         return out
 
-    def _places_of(self, c, sid, *, mapped=False):
+    def _places_of(self, c, sid, *, mapped=False, linked=False):
         """Where a remark applies. A remark made at several places lists every line, never a part of them: a ticked
-        row is applied at each. `times` counts the places when a line holds more than one."""
+        row is applied at each. `times` counts the places when a line holds more than one. `linked`: as the report
+        writes them, each opening the file there; every one then says "line", which is how a reply's row is matched."""
+        def link(text, n):
+            return self._linked(text, sid, n, n) if linked else text
         lines = sorted(set(c.get('lines') or []))
         times = max(c.get('times') or 0, len(lines))
         if times > 1 and lines:
             if mapped or c.get('locations'):
                 locations = c.get('locations') or [(n, None) for n in lines]
-                places = [(self._where(sid, n, n) if mapped else f'line {n}') + (f', column {col}' if col else '')
+                places = [link((self._where(sid, n, n) if mapped else f'line {n}') + (f', column {col}' if col else ''), n)
                           for n, col in locations]
                 return f'{times} places: ' + '; '.join(places)
+            if linked:
+                return f'{times} places: ' + ', '.join(link(f'line {n}', n) for n in lines)
             return f'{times} places: line{"s" if len(lines) > 1 else ""} {", ".join(map(str, lines))}'
         place = self._place(sid, c['start_line'], c['end_line'])
-        return f'{place}, column {c["column"]}' if c.get('column') else place
+        place = f'{place}, column {c["column"]}' if c.get('column') else place
+        return self._linked(place, sid, c['start_line'], c['end_line']) if linked else place
 
     def _table(self, chosen, sid, block):
         """Keep exact row values separately from Markdown. The chat binds them only to the matching
@@ -1516,7 +1539,8 @@ class TypoLanes:
         last = [TICK] if editable and not question else []
         out = ['| ' + ' | '.join(headers + last) + ' |', '|' + '---|' * (len(headers) + len(last))]
         for row, comment in zip(rows, chosen):
-            line = '| ' + ' | '.join([cell(**field) for field in row] + last) + ' |'
+            shown = [cell(self._places_of(comment, sid, mapped=mapped, linked=bool(source.get('file')))), *[cell(**field) for field in row[1:]]]
+            line = '| ' + ' | '.join(shown + last) + ' |'
             out.append(line)
             if last:
                 key = hashlib.sha256(line.encode()).hexdigest()

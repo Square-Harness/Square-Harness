@@ -108,7 +108,7 @@ class UI:
         elif kind == 'end':
             self.stop()
             self.say('')
-        else:
+        elif kind != 'stage':  # what a private response is doing: the lines around it already say that work goes on
             self.stop()
             prefix = {'tool': '→ ', 'result': '  ', 'notice': 'Note: '}.get(kind, '')
             self.say(prefix + str(value))
@@ -152,7 +152,7 @@ HELP = '''Commands
   /help, /quit
 Ctrl+C pauses proof work at its saved checkpoint; /resume continues it.
 In ordinary chat, the unfinished turn is discarded. Approved actions remain.
-Sandboxed Python (Docker or the desktop sandbox; no network or files): /python-lab, and automatic checks in Explore, Proof and /review.
+Sandboxed Python (Docker or the desktop sandbox; no network or files): /python-lab, and automatic checks in Exploration, Proof and /review.
 Unsandboxed Python is opt-in (--allow-python) and approved per call.
 Manuscript writes require approval. Proof checkpoints save automatically in .mathagent/.
 Proof status means model review, never formal verification.
@@ -167,12 +167,13 @@ COMMAND_ALIASES = {'/python-lab': 'python_lab'}
 NOT_COMMANDS = ('sanity_check',)
 
 
-def parser():
+def parser(*, desktop_provider=None):
     p = argparse.ArgumentParser(description='Square Harness: a small local mathematics agent', allow_abbrev=False)
     p.add_argument('--version', action='version', version='Square Harness ' + __version__)
     p.add_argument('--backend', choices=('ollama', 'openai', 'llamacpp'), default='ollama',
                    help='Model protocol: ollama, openai (vLLM), or llamacpp (with exact context checks)')
-    p.add_argument('--api-profile', choices=API_PROFILES, default=None,
+    profiles = API_PROFILES + ((desktop_provider.profile,) if desktop_provider else ())
+    p.add_argument('--api-profile', choices=profiles, default=None,
                    help='OpenAI API dialect: default (vLLM), mlx, or a hosted provider (deepinfra, openrouter, mistral); '
                         'overrides SQUARE_OPENAI_PROFILE')
     p.add_argument('--model', default=None, help='Served model ID (default: qwen3.8:27b for Ollama; square-qwen for other servers)')
@@ -216,7 +217,7 @@ def parser():
                    help='Allow prompts, attached source text and tool context to be sent to the remote model --host')
     p.add_argument('--research-file', action='append', default=[], metavar='PATH', help='Pin a local manuscript/source for a report; repeat for multiple files')
     p.add_argument('--template-file', action='append', default=[], metavar='PATH',
-                   help='Write-up template (.sty, .cls, .tex or .bib) whose macros and style must be used; repeatable')
+                   help='Write-Up template (.sty, .cls, .tex or .bib) whose macros and style must be used; repeatable')
     p.add_argument('--research-rounds', type=int, default=5, help='Maximum report rounds (default: 5, High).')
     p.add_argument('--research-tokens', type=int, help='Cumulative generated-token ceiling per report (default: no cumulative ceiling)')
     p.add_argument('--research-input-tokens', type=int, help='Optional cumulative input-token ceiling per report (default: no cumulative ceiling)')
@@ -256,10 +257,10 @@ def parser():
     p.add_argument('--gui-concurrency', type=int, help=argparse.SUPPRESS)
     p.add_argument('--gui-model-concurrency', type=int, help=argparse.SUPPRESS)
     p.add_argument('--explore-literature', choices=('author', 'parallel', 'discovery', 'isolated', 'findings', 'evidence'),
-                   help='Experimental literature research for explicitly selected online Explore workers in the GUI. '
+                   help='Experimental literature research for explicitly selected online Exploration workers in the GUI. '
                         'Choose an author, reviewer, live discovery, isolated amendments, grouped findings or an evidence audit. Off by default.')
     p.add_argument('--explore-samples', type=int, default=1, metavar='N',
-                   help='Independent Explore readings of attached documents, combined by one more reading (1–5; '
+                   help='Independent Exploration readings of attached documents, combined by one more reading (1–5; '
                         'default: %(default)s). A conversation setting overrides it.')
     p.add_argument('--no-browser', action='store_true', help='With --gui, do not open a browser automatically')
     one_shot = p.add_mutually_exclusive_group()
@@ -291,12 +292,19 @@ def show_ledger(ui, store):
     ui.say(f'Proof directory: {store.directory}')
 
 
-def main(*, desktop_runtime=False, desktop_command=None):
+def main(*, desktop_runtime=False, desktop_command=None, desktop_provider=None):
     from . import runtime
-    p = parser()
+    p = parser(desktop_provider=desktop_provider)
     args = p.parse_args()
     try:
         runtime.configure(args, native=desktop_runtime, commands=desktop_command)
+        if desktop_provider:
+            from .api_profiles import register_desktop_provider
+            if (args.api_profile != desktop_provider.profile or args.host is not None
+                    or args.model not in (None, desktop_provider.default_model)):
+                raise ValueError('The desktop endpoint and model must match the connected profile.')
+            register_desktop_provider(desktop_provider)
+            args.provider_id = desktop_provider.provider_id
     except ValueError as exc:
         p.error(str(exc))
     try:
@@ -662,7 +670,7 @@ def main(*, desktop_runtime=False, desktop_command=None):
                         ui.say(f'{name}: {Path(__file__).parent / "skills" / name / "SKILL.md"}')
                     for skill in skill_catalog.catalog():
                         how = ({'tikz': '@tikz in the web app only'}.get(skill.name, '/python-lab only')
-                               if skill.invocation == 'explicit' else 'automatic in Explore, Proof and /review')
+                               if skill.invocation == 'explicit' else 'automatic in Exploration, Proof and /review')
                         ui.say(f'{skill.name} ({how}): {Path(__file__).parent / "skills" / skill.name / "SKILL.md"}')
                 elif command == '/experiments':
                     from .numerics.artifacts import ExperimentStore

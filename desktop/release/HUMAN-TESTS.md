@@ -87,9 +87,8 @@ dashboard after the tests.
    closes. Reopen: the work is there and can be resumed.
 9. **Offline.** Turn Wi-Fi off, open the app: your conversations open; a new
    question fails with a clear message. Turn Wi-Fi on again.
-10. **Updates.** **Workspace → Check for Updates…** says this build has no update
-    key and offers the Releases page. (Signed updates are tested on Linux with a
-    local test feed; a Mac update needs a signed release.)
+10. **Updates.** **Workspace → Check for Updates…** says that this build does not
+    look for updates and offers the release page.
 11. **Uninstall.** **Workspace → Model Provider… → Forget key** for each saved provider, quit, delete the
     app from Applications. Your folder (`~/SH test`) is still there. To remove
     everything else: `~/Library/Application Support/org.squareharness.desktop`.
@@ -102,8 +101,7 @@ Do steps 3 to 9 and 11 with the `.deb`, then with the AppImage (Linux paths:
 the app's data is in `~/.local/share/org.squareharness.desktop`).
 
 12. **.deb.** `sudo apt install ./Square-Harness-<version>-Linux-x86_64.deb`,
-    start it from the applications menu. **Workspace → Check for Updates…**
-    says to install the new `.deb` (expected).
+    start it from the applications menu.
 13. **AppImage.** `chmod +x` it and run it. If it says FUSE is missing, install
     `libfuse2t64` or run it with `--appimage-extract-and-run`.
 14. **Python Lab status on this kernel.** **Workspace → Python Lab Status**
@@ -112,12 +110,30 @@ the app's data is in `~/.local/share/org.squareharness.desktop`).
 15. **Signed update (AppImage).** Use two test versions signed with a
     disposable key and a local feed on `127.0.0.1`. Run the older version,
     start a long research task, then choose **Check for Updates…**,
-    **Download and Install**, **Restart Now**. Check the new version in
+    **Download** and restart. Check the new version in
     About and resume the paused research task.
     Repeat with a feed whose signature was altered: the dialog says the
     signature is not valid and nothing changes.
 16. **Uninstall.** `sudo apt remove square-harness` (or delete the AppImage);
     the work folder stays.
+
+## Release check
+
+Use the packages of the draft release, on a computer or account that never had
+Square Harness. On Linux, test the `.deb` and the AppImage. Write down the SHA-256 of
+each file you installed.
+
+1. Download the file with a browser and open it from there. On a Mac, macOS asks
+   once whether to open it and never says that it cannot check the app. For a
+   prerelease without Apple's certificate, use the commands of the runbook instead.
+2. Connect a model, ask a question, link a disposable project, accept one edit
+   and undo it.
+3. Restart the computer. The link and the history of changes are still there.
+4. Turn the network off and start the app. It opens without a message about updates.
+5. Once the feed offers the new version, start the previous public version in another
+   account and open some work. Choose **Later**, then **Check for Updates…** with a
+   file unsaved. The app names that file before it restarts. In a second copy,
+   choose **When I Quit** and press **⌘Q**. The next start is the new version.
 
 ## Both platforms before shipping
 
@@ -143,6 +159,12 @@ the app's data is in `~/.local/share/org.squareharness.desktop`).
   managed installation remains on disk without updates or package downloads.
 - Keep an unrelated sandboxed process active while cancelling a local job.
   Confirm the process survives and only the job’s descendants stop.
+- Dictate (not on an Intel Mac). Click the microphone, accept the download, and
+  allow the microphone when the system asks; if nothing records after that, click
+  again and note it. Speak, press Space: the text is at the cursor and not sent.
+  Then try Enter, Escape, two minutes of speech, unplugging or switching the
+  microphone while speaking, and refusing the permission in the system settings.
+  Afterwards no dictation process remains and the model's memory is free.
 
 - With a saved provider in the regular profile, open a separate Preview
   build. Check the flat icon, new folder prompt, empty provider setup and
@@ -157,7 +179,7 @@ a project. Compare the reply, result card and actual file. Try a collision
 and a directory link. Existing files must survive. Ask for an explanation
 without a file and confirm nothing is written.
 
-Leave a command pending in Ask and send a progress question. Check that
+Leave a command pending in **Ask first** and send a progress question. Check that
 the Assistant answers before approval. Repeat during execution. Check
 that the original command appears once, shows its purpose and permission
 reason, and reports its result once. Try Deny, Pause and Stop. Waiting
@@ -168,20 +190,24 @@ Use synthetic files and test repositories. Keep personal files, credentials
 and authenticated remotes out of the checks. Record any unavailable
 prerequisite separately on macOS and Linux.
 
-- Start with **Ask** next to the message box. Request `pwd`. Verify one
-  command line under the Assistant and a review card above the composer,
-  in the active theme, without another window. Check a narrow window too.
+- Start with **Commands: ask first** next to the message box. Request `pwd`.
+  Verify one request under the Assistant's reply, in place of its command
+  line, and the count of requests beside the command mode, in the active
+  theme, without another window. Check a narrow window too.
   Switch chats and return. The proposal should still be pending in the
   original chat. Choose **Deny** and check its saved status.
-- Choose **Ask**, inspect the workspace, cancel, then choose **Auto** and
+- Open the **Commands: ask first** picker, check its scope, close it, then choose **Auto** and
   **Enable Auto**. Verify **Auto** in another chat in the same workspace.
   Send fresh requests using both Enter and the send button. Try `pwd`,
-  `ls`, a text read and a search. For supported forms expect no prompt
-  when the helper is ready. Expand the line to inspect the command, folder,
-  decision, elapsed time, output and exit code. Check one line per job even
-  for fast completions, repeated identical commands and after reload.
+  `ls`, a text read, a search, `git status --short`, `git diff -- FILE` and,
+  on Linux, `python3 --version`. For supported forms expect no prompt
+  when the helper is ready. Open the line to inspect the command, its output,
+  its folder, who allowed it and, for one that failed, its exit code. Check one
+  line per job even for fast completions, repeated identical commands and after
+  reload.
 - Restart and check Auto with the same provider and key. Try a different
-  key, another provider and a legacy grant. Expect Ask. Change the GitHub
+  key and another provider. Expect Auto. Check a keyless connection uses
+  Ask temporarily. Reconnect with a key and verify Auto. Change the GitHub
   CLI login file with Auto enabled. Expect the next authenticated read to
   require review or renewal while a local inspection can still run.
 - Add a hidden file, a fake credential file, symlinks, a hard link and
@@ -201,18 +227,44 @@ prerequisite separately on macOS and Linux.
   sequences and issue listings, including one invalid field. Require
   review before any operation if a later command would write, change
   hosts or use unsanctioned options. Do not send real account data.
-- Enable Auto, restart and confirm that it returns for the same
-  folder and provider credential. Change provider or replace the key.
-  Expect a fresh choice. Check a different folder, a replacement at the original path,
-  and the effect of returning to Ask. Check that older, narrower grants
-  start in Ask. Verify all three choices share the normal theme in light
-  and dark mode. Open the picker in Full, choose Ask
-  without applying it, then submit a new message. Expect review.
+- Enable Auto, then check an unlinked chat, an existing linked chat,
+  a new composer and a second workspace. Check the reversible edit
+  opt-in across linked folders before and after restart. Replace a linked
+  folder and verify that it requires reconnection. Start a separate
+  profile with only old folder grants and expect Ask. Test both themes.
+  Selecting a mode without confirming must leave the saved mode intact.
 - In the test workspace confirm **Enable full access**. Use only a
   harmless new request to write a disposable file. Verify the Full label,
-  command trace and result without an approval card. A pending request
-  remains pending. Check limited and resumed turns still require review.
-  Verify Full ends on quit and workspace switch, with no saved grant.
+  command trace and result without an approval card. Verify pending commands in
+  another chat are cancelled on a mode change and running jobs continue.
+  Check limited and resumed turns still require review. Restart and check
+  Full returns in every eligible chat even with another provider and key.
+  Choose Ask from a new chat. Verify Ask everywhere after restart. Check a
+  failed removal warns about restart and offers **Clear saved access**.
+  Run several commands. Expand the count, inspect one result and close
+  the list. Check Stop, approvals and failed counts stay visible.
+  Reopen the chat and verify saved results still expand.
+  Use Files to browse storage, the folder name to reveal a linked
+  checkout, and its arrow to change the link.
+- In a linked chat attach a text specification and ask for an edit. Check
+  that the Assistant can consult it after inspecting the project and that
+  the change lands in the linked folder. Try attaching the same file to a
+  snapshot review. Expect a request to remove it before sending.
+- Use a temporary project with Full access. For an edit conditional on a
+  proof, inspect the saved plan. When it records a required verdict that
+  has not been reached, expect review before applying the edit or running
+  a command. Decline it and verify the original file is intact.
+- In a linked checkout ask for a plan, a repair with tests and a review
+  in ordinary chat. Check live progress, expand a completed checklist,
+  copy a plan and reopen a source passage. When the reply ends, each line it
+  showed must still be there, in the same order. Verify that a plan never
+  approves execution. Use the folder arrow and **Focus next message…**
+  to require read-only planning under Full. Try sending before confirming.
+  The message must wait for an explicit choice. Apply one part of an edit
+  and compare its line with the file. Change that file in another program and
+  look at the check that read it, then verify that **Undo…** preserves the
+  other program's change. Open each edit from the number of files beside the
+  command mode. Test narrow and wide layouts.
 - In a disposable checkout, inspect local history, status and diff. Include
   an edited visible file, a tracked file missing from disk, a staged
   deletion, a hidden file and an ignored file. Compare against Git in the
@@ -239,7 +291,7 @@ prerequisite separately on macOS and Linux.
 - Request a background script that prints a line, sleeps for 60 seconds
   and prints another line. Approve once. Expand its line for live output,
   switch chats and return. Check only the original chat and model can
-  retrieve it through `shell_status`. Switch to **Ask every time** and
+  retrieve it through `shell_status`. Switch to **Ask first** and
   verify the job continues and a fresh `pwd` now requires review. Wait for
   completion and check no automatic reply appeared. Repeat, cancel the
   wait, then use **Stop**. Check that the job’s process group stops, the
@@ -249,8 +301,8 @@ prerequisite separately on macOS and Linux.
   Expect refusal and the original workspace to stay active. Attempt to
   delete the chat and its project after a reply with a job still running.
   Verify that deletion waits for completion or Stop. Clear the jobs, enable
-  **Auto** and switch folders. Verify **Ask** in a new workspace and **Auto**
-  upon returning. Select **Full access**, quit and restart. Check **Ask**,
+  **Auto** and switch folders. Verify **Auto** in a new workspace and
+  upon returning. Select **Full access**, quit and restart. Check **Full**,
   no live controls on saved jobs and no replay of a command.
   Confirm a saved background start without a final result still shows that
   the outcome is unavailable.
