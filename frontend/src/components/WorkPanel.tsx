@@ -444,7 +444,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
   }
   const closePage = (key: string, byKeys = false) => {
     // A file with unsaved edits asks first, in front or not; nothing is lost silently.
-    if (/^(file|folder|result):/.test(key) && !mayClose(draftKey(key, chat, workspace))) return
+    if (/^(file|folder|result):/.test(key) && !mayClose(draftKey(key, chat, workspace), () => closePage(key, byKeys))) return
     const next = pages.filter((item) => item !== key)
     setPages(next)
     rememberNotebookPages(chat.id, next)
@@ -582,7 +582,7 @@ export function WorkPanel({ chat, fresh }: { chat: Chat; fresh: boolean }) {
     reopen: (source) => { refused.current.delete(source) } }), [space.room, pairs])
   const expanded = useNotebookExpanded()
   const closeNotebook = () => {
-    if ((route.viewer || selection?.tab === 'review' || route.result?.startsWith('changes:')) && !leaveFile()) return
+    if ((route.viewer || selection?.tab === 'review' || route.result?.startsWith('changes:')) && !leaveFile(undefined, closeNotebook)) return
     rememberWorkPanel({ open: false })
     // Reopened later, the notebook comes back beside the conversation, never over it by surprise.
     if (expanded) setNotebookExpanded(false)

@@ -179,11 +179,15 @@ function useCompared(chat: string, folder: string, row: ReviewRow | null) {
   return { read, error, Editor }
 }
 
+/** What Undo does while the text on screen is not saved, when it can: Keep then works as ever. */
+type Typing = { putBack?: () => void }
 /** Undo and Keep for the whole file. `why`: what stops them now. */
-const toolsOf = ({ folder, path, id, row, read, act, refuse }: { folder: string; path: string; id: string; row: ReviewRow | null; read: ReviewFile | null; act: Act; refuse: (path: string, why: string) => void }) => (why: string) => {
-  const button = (verb: 'keep' | 'undo', text: string, title: string, done: 'Kept' | 'Undone', className = '') =>
-    <button type="button" className={'btn btn-small' + className} aria-label={text + ' the whole file'} title={title} {...(!why && read && requestOf(verb, folder, [read]))}
-      onClick={() => why ? refuse(path, why) : act(done, new Map([[id, path]]))}>{text}</button>
+const toolsOf = ({ folder, path, id, row, read, act, refuse }: { folder: string; path: string; id: string; row: ReviewRow | null; read: ReviewFile | null; act: Act; refuse: (path: string, why: string) => void }) => (why: string, typing?: Typing) => {
+  const button = (verb: 'keep' | 'undo', text: string, title: string, done: 'Kept' | 'Undone', className = '') => {
+    const stop = typing && verb === 'keep' ? '' : why, here = verb === 'undo' && typing?.putBack
+    return <button type="button" className={'btn btn-small' + className} aria-label={text + ' the whole file'} title={title} {...(!stop && read && requestOf(verb, folder, [read]))}
+      onClick={() => here ? here() : stop ? refuse(path, stop) : act(done, new Map([[id, path]]))}>{text}</button>
+  }
   return row && read && <>
     {row.can_undo && button('undo', 'Undo', 'Put this file back as you last had it. Your own lines stay', 'Undone')}
     {row.can_keep && button('keep', 'Keep', 'Accept these changes. The file stays as it is', 'Kept', ' btn-primary')}
@@ -260,7 +264,7 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
   /** In the file's own tab: the whole text, in one column. `fresh`: it has just been opened, at no line in particular. */
   own?: boolean; fresh?: RefObject<boolean>
   file: ShownFile; read: ReviewFile | null; row: ReviewRow | null; shown: ReviewRow; name: string; path: string; folder: string; error: string
-  tools: (why: string) => ReactNode; diff: RefObject<DiffHandle | null>; act: Act; refuse: (path: string, why: string) => void
+  tools: (why: string, typing?: Typing) => ReactNode; diff: RefObject<DiffHandle | null>; act: Act; refuse: (path: string, why: string) => void
   DiffEditor: DiffEditorView }) {
   const { box, file, text, dirty, saves } = view
   const [layout, setLayout] = useState(chosenLayout), { split: two, room } = useSplit(box, null, layout), split = two && !own
@@ -271,18 +275,23 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
   const both = row ? found : alone, onDisk = !!file && (!row || read?.sha256 === file.sha256)
   // Another comparison waits until the text is the one on the disk, and is on screen: it never disturbs what is being typed.
   const [compared, setCompared] = useState<Compared | null>(null)
-  useEffect(() => { if (both && file?.text !== undefined && (!compared || onDisk && !dirty)) setCompared(both) }, [both, onDisk, dirty, !file])
+  useEffect(() => { if (both && file?.text !== undefined && (!compared || onDisk && (!dirty || both.now === compared.now))) setCompared(both) }, [both, onDisk, dirty, !file])
   const matched = !!compared && compared === both && onDisk && !dirty
+  // While the reader types: Keep only takes note, and what they typed stays as it is; Undo changes the text on screen, which
+  // is theirs to save. A file that was created or moved is put back on the disk, once it is saved.
+  const typing = !!compared && compared === both && onDisk && dirty && !!row, putsBack = typing && row.kind === 'modified'
   const why = matched ? '' : dirty ? SAVE_FIRST : LOOK_AGAIN
   const [blocks, setBlocks] = useState<Block[]>([])
   const { at, scrollTo, marks } = useBlocks(diff, box, blocks)
-  const acts: Acts | undefined = row && read ? { stamp: folder + read.digest, of: (index) => {
-    const carried = (verb: 'keep' | 'undo') => index === null ? undefined : requestOf(verb, folder, [read], [read.changes[index].id])
+  const acts: Acts | undefined = row && read ? { stamp: folder + read.digest + matched + typing, of: (index) => {
+    const carried = (verb: 'keep' | 'undo') => index === null || !(matched || typing && verb === 'keep') ? undefined : requestOf(verb, folder, [read], [read.changes[index].id])
     return [{ text: 'Undo', title: 'Put this change back as it was before, and keep the others', attributes: carried('undo') },
       { text: 'Keep', title: 'Accept this change, and leave the others to review', attributes: carried('keep') }]
   } } : undefined
   const refocus = useRef<number | null>(null)
-  const onAct = (block: number, button: number) => {
+  const onAct = (block: number, button: number, served: number | null) => {
+    if (!button && putsBack) { diff.current?.putBack(block); return }
+    if (typing && button && served !== null) { act('Kept', new Map([[read!.id, path]]), String(served)); return }
     if (!matched) { refuse(path, why); return }
     refocus.current = block
     act(button ? 'Kept' : 'Undone', new Map([[read!.id, path]]), String(block))
@@ -319,7 +328,7 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
       {view.build}
       {view.saveButton}
       {!own && <button type="button" className="btn btn-quiet btn-small" title="Open the file in its own tab" onClick={() => openViewer({ kind: 'folder', folder, path })}>Open file</button>}
-      {tools(why)}
+      {tools(why, typing ? { putBack: putsBack ? () => diff.current?.putBack() : undefined } : undefined)}
     </>} />
     <div className="changes-body">
       <div ref={box} {...saves} className="file-view changes-view" role="region" aria-label="The file with its changes" data-ready={compared && compared === both ? '' : undefined}>
@@ -328,8 +337,8 @@ function Live({ file: view, read, row, shown, name, path, folder, tools, diff, a
         {!row && !own && <p className="changes-state">Nothing left to review in this file.</p>}
         {row && both && !!both.blocks.length && both.before === both.now && <p className="changes-state">Only the line breaks changed (Windows or Unix), or the mark at the start of the file.</p>}
         {file && file.text === undefined ? <p className="muted">{file.note}</p> : file && compared ? <DiffEditor split={split} name={file.name} value={text} disk={file.text} readOnly={!file.editable} handle={view.editor} diff={diff}
-            compared={compared} server={matched && row ? compared.blocks : null} onBlocks={setBlocks} acts={acts} onAct={onAct} onChange={view.onText}
-            texPath={texPathOf(linkedKey(folder, path))} {...own && { file: linkedKey(folder, path), lines: view.lines }}
+            mine compared={compared} server={matched && row ? compared.blocks : null} onBlocks={setBlocks} acts={acts} onAct={onAct} onChange={view.onText}
+            conflicts={linkedKey(folder, path)} texPath={texPathOf(linkedKey(folder, path))} {...own && { file: linkedKey(folder, path), lines: view.lines }}
             onNumber={view.comment} overlay={view.quotes} margin={!!view.quotes} />
           : !error && <Loading />}
       </div>

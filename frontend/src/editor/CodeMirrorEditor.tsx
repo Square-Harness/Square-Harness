@@ -549,7 +549,9 @@ export default function CodeMirrorEditor({ name, value, onChange, autoFocus = fa
     if (late >= 0) { sent.current.splice(0, late); return }
     sent.current = [value]
     if (!view.current) return
-    replaceText(view.current, value.replace(/\r\n?/g, '\n'), was.value === was.disk && value === disk, before)
+    // Read again from the disk, or merged with it: no step to undo, or Cmd+Z would drop what the disk brought.
+    const reread = value === disk ? was.value === was.disk : disk !== was.disk
+    replaceText(view.current, value.replace(/\r\n?/g, '\n'), reread, before)
     marked.current = before
   }, [value, disk])
   useLayoutEffect(() => {

@@ -6,6 +6,7 @@ import { api, apiFetch, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFR
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeView } from '../components/CodeEditor'
 import { FileEditor, loadEditor } from '../editor/FileEditor'
+import { merge, merged } from '../editor/merge'
 import { fileSource, linePassage, QuoteMargin } from '../components/FileQuote'
 import type { EditorHandle } from '../editor/handle'
 import { QUOTE_SEND, ReplySelection, type Picked, type QuoteSend } from '../components/ReplyQuote'
@@ -16,7 +17,7 @@ import { NotebookDocument } from '../components/Notebook'
 import { NotesDocument, updateAsked, useAsked, type AskedQuestion, type NotesCell } from '../components/Notes'
 import { OfficeFilePreview } from '../components/OfficeFiles'
 import { PanelGrip, usePanelWidth, usePublishedWidth, useWide } from '../components/PanelResize'
-import { ago, bytes, displayPath } from '../format'
+import { ago, bytes, displayPath, plural } from '../format'
 import { actionOf, keysShown, useShortcuts } from '../shortcuts'
 import { filePanelWidth, rememberFilePanelWidth } from '../panels'
 import { replaceBlock, toggleTask, type NoteBlock } from '../notes'
@@ -884,7 +885,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       const route = parse(link.getAttribute('href') || '')
       const same = fileTabKey(route) === fileTabKey({ viewer: target })
       if (same || inTab && route.id && route.id === parse(window.location.hash).id) return
-      if (!leaveFile()) { event.preventDefault(); event.stopPropagation() }
+      if (!leaveFile(undefined, () => { if (link.isConnected) (link as HTMLAnchorElement).click(); else window.location.hash = link.getAttribute('href')! })) { event.preventDefault(); event.stopPropagation() }
     }
     document.addEventListener('click', guard, true)
     return () => document.removeEventListener('click', guard, true)
@@ -1285,6 +1286,17 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       setError((reason as Error).message)
     }
   }
+  /** The unsaved text and the version on the disk, put together in the editor and not saved. */
+  const mergeBoth = () => {
+    const base = file?.text, disk = theirs
+    if (!disk || disk.text === undefined || base === undefined) return
+    const both = merge(base, textNow.current(), disk.text)
+    if (!both) { setError('This file is too long to be merged here.'); return }
+    if (both.conflicts) merged.add(path)
+    setCompared(null); setError(''); setBefore(undefined)
+    show(disk, both.text); setStale(null)
+    setNote({ text: both.conflicts ? `Merged: ${plural(both.conflicts, 'conflict')} to settle in the text. Nothing is saved yet.` : 'Merged: the text holds your changes and those made on the disk. Nothing is saved yet.' })
+  }
   /** The version before the last changes made on the disk, and the file as it is now. */
   const showBefore = async () => {
     if (compared || !linked || before === undefined) { setCompared(null); return }
@@ -1384,6 +1396,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       <div>
         {theirs?.text !== undefined && <>
           {!inChanges && <button type="button" className="btn btn-small" aria-expanded={!!compared} onClick={() => void showChanges()}>{compared ? 'Back to my text' : 'Compare'}</button>}
+          {linked && !conflicting.left && theirs.editable && file?.text !== undefined && <button type="button" className="btn btn-small" disabled={saving} onClick={mergeBoth}
+            title="Put your changes and those made on the disk together. Where both changed the same lines, you choose">Merge</button>}
           {theirs.editable && <button type="button" className="btn btn-quiet btn-small" disabled={saving} onClick={() => void save(undefined, theirs)} {...saves(theirs.sha256)}
             title="Replace the file on disk with your text">Keep my text</button>}
           <button type="button" className="btn btn-quiet btn-small" onClick={reload} title="Drop your changes and show the file as it is on disk">Use the file on disk</button></>}

@@ -169,7 +169,7 @@ export async function showWritten(path: string, read: () => Promise<ViewedFile>)
   if (file.text !== undefined && clean() && !open!.state.saving) open!.put({ file, text: file.text })
 }
 /** The reader closes a viewer of this file: asks before its unsaved text is lost, not while another viewer shows it. */
-export const mayClose = (path: string) => !!opened.get(path)?.shared || leaveFile(path)
+export const mayClose = (path: string, again: () => void) => !!opened.get(path)?.shared || leaveFile(path, again)
 
 /** A file of the linked folder open in a viewer: its text on screen, and what becomes of a save of it, '' once it is
  * written or why it is not. */
@@ -195,10 +195,10 @@ if (globalThis.customElements?.get('square-commands')) {
   // What a click on Save, or its shortcut, writes: asked for by the bridge (command_bridge.js) as it sees the gesture.
   Object.defineProperty(window, 'squareFolderText', { value: textOf })
   // The user chose to save before leaving: the version each text replaces, then the saves, those the bridge took (`names`)
-  // and those of the workspace.
+  // and those of the workspace; or, for an edit that waits, these files `only`.
   Object.defineProperty(window, 'squareFolderBase', { value: (key: string) => drafts.get(key)?.base.sha256 })
   Object.defineProperty(window, 'squareSaveUnsaved', {
-    value: (names: string[]) => saveUnsaved([...names, ...keys.filter(inWorkspace)])
+    value: (names: string[], only = false) => saveUnsaved(only ? names : [...names, ...keys.filter(inWorkspace)])
       .then((failed) => failed.map(({ key, why }) => ({ name: linkedPath(key), why }))),
   })
 }
@@ -213,6 +213,8 @@ export const useUnsavedFiles = () => useSyncExternalStore(subscribe, unsavedKeys
 export const isLinked = (key: string) => key.startsWith('folder:')
 /** A write-up kept with its job is no file of the workspace yet. */
 const inWorkspace = (key: string) => !isLinked(key) && !key.startsWith('writeup:')
+/** Whether saveUnsaved can write it: a write-up is saved by its own viewer. */
+export const savable = (key: string) => isLinked(key) || inWorkspace(key)
 /** Those the Assistant can read for this conversation (null: a new one; undefined: none is wanted): the files of the
  * workspace, and of the folder linked to it now. A file of another conversation's folder, of one linked before, or of
  * a repository that is not linked, is not among them. */

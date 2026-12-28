@@ -6,15 +6,16 @@
 // before and the removed lines are read. The text belongs to whoever shows the editor, as with the file's own.
 
 import { historyField } from '@codemirror/commands'
-import { Change, Chunk, diff, getChunks, MergeView, presentableDiff, unifiedMergeView } from '@codemirror/merge'
-import { EditorState, Prec, StateEffect, StateField, Text, type EditorSelection, type Extension, type Range as Marked } from '@codemirror/state'
+import { Change, Chunk, diff, getChunks, getOriginalDoc, MergeView, presentableDiff, unifiedMergeView, updateOriginalDoc } from '@codemirror/merge'
+import { EditorState, Prec, StateEffect, StateField, Text, type Transaction, type EditorSelection, type Extension, type Range as Marked } from '@codemirror/state'
 import { BlockType, Decoration, EditorView, lineNumbers, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
 import type { EditorProps } from '../components/CodeEditor'
 import { plural } from '../format'
 import { languageOf, MAX_COLOURED, tokensIn, type Token } from '../highlight'
 import CodeMirrorEditor, { changesTo, colours, handOver, marks, takeOver, textOf, type Mount } from './CodeMirrorEditor'
-import { FileFollow } from './FileEditor'
+import { FileConflicts, FileFollow } from './FileEditor'
+import { followed } from './ownLines'
 import type { EditorHandle } from './handle'
 import './DiffEditor.css'
 
@@ -34,6 +35,8 @@ export type DiffHandle = {
   /** Whether lines still folded are among these characters. */
   folded: (from: number, to: number) => boolean
   focusRevert: (block: number) => boolean
+  /** Put a block back as it was before, or all of them, in the text on screen only. */
+  putBack: (block?: number) => void
 }
 
 /** Beyond this many differing characters in a stretch, a coarser comparison: CodeMirror's own value for its diffs. */
@@ -175,7 +178,8 @@ const besideField = StateField.define<DecorationSet>({
 /** `server`: the server's blocks, while the text is the one it compared; null: they are found as the text is typed. */
 type Told = { server: Block[] | null; revertable: boolean; acts?: Acts }
 const setTold = StateEffect.define<Told>()
-type Review = Told & { chunks: readonly Chunk[]; blocks: Block[] }
+/** `served`: for each block, its number among the server's, null when it is none of them. */
+type Review = Told & { chunks: readonly Chunk[]; blocks: Block[]; served: (number | null)[] }
 
 const IN_WORD = /[\p{L}\p{N}_]/u
 /** The words that differ, whole: "50" and "51", not "0" and "1". A line that is new or removed as a whole is not marked.
@@ -222,7 +226,7 @@ const wordMarks = (side: 'A' | 'B') => ViewPlugin.fromClass(class {
 }, { decorations: (plugin) => plugin.decorations })
 
 /** In one column, CodeMirror draws the removed lines as plain text: their numbers, colours and changed words are added. */
-const removedLines = (A: Text, tokens: Token[]) => ViewPlugin.fromClass(class {
+const removedLines = (before: Text, tokens: Token[], lineBefore: (doc: Text, at: number) => number | null) => ViewPlugin.fromClass(class {
   done = new WeakSet<Element>()
   constructor(readonly view: EditorView) { queueMicrotask(() => this.docViewUpdate(view)) }  // the first lines are drawn after it is made
   docViewUpdate(view: EditorView) {
@@ -239,21 +243,23 @@ const removedLines = (A: Text, tokens: Token[]) => ViewPlugin.fromClass(class {
     }
   }
   dress(box: HTMLElement, chunk: Chunk) {
-    const { from, to } = linesOf(A, chunk.fromA, chunk.toA), changed = [...words(chunk, A, 'A')]
+    const A = getOriginalDoc(this.view.state), { from, to } = linesOf(A, chunk.fromA, chunk.toA), changed = [...words(chunk, A, 'A')]
     const rows = [...box.querySelectorAll<HTMLElement>('.cm-deletedLine')], cut = box.querySelector('.cm-collapsedLines')
     rows.forEach((row, i) => {
       if (row.dataset.old) return
       const late = cut && cut.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING
       const number = late ? to - (rows.length - i) : from + i
       if (number < from || number >= to) return
-      row.dataset.old = String(number + 1)
-      const line = A.line(number + 1), text = row.querySelector('del')
+      const line = A.line(number + 1), text = row.querySelector('del'), first = lineBefore(A, number)
+      row.dataset.old = String((first ?? number) + 1)
       if (!text || !line.length) return
+      // The colours were found in the version before as it was read.
+      const shift = first === null ? 0 : line.from - before.line(first + 1).from
       // Cut wherever a colour or a changed word starts or ends.
-      let low = 0, high = tokens.length
-      while (low < high) { const middle = (low + high) >> 1; if (tokens[middle].to <= line.from) low = middle + 1; else high = middle }
+      let low = first === null ? tokens.length : 0, high = tokens.length
+      while (low < high) { const middle = (low + high) >> 1; if (tokens[middle].to + shift <= line.from) low = middle + 1; else high = middle }
       const own: Token[] = []
-      for (; low < tokens.length && tokens[low].from < line.to; low++) own.push(tokens[low])
+      for (; low < tokens.length && tokens[low].from + shift < line.to; low++) own.push({ ...tokens[low], from: tokens[low].from + shift, to: tokens[low].to + shift })
       const marked = changed.filter((part) => part.from < line.to && part.to > line.from)
       const cuts = [...new Set([line.from, line.to, ...[...own, ...marked].flatMap((part) => [part.from, part.to])])]
         .filter((at) => at >= line.from && at <= line.to).sort((a, b) => a - b)
@@ -286,9 +292,11 @@ function copyRemoved(event: ClipboardEvent) {
 /** What the editor hands to the one that takes its place, in the other layout or with another version before. */
 type Left = { compared: Compared; text: string; chunks: readonly Chunk[]; runs: [Run[], Run[]]; history: unknown; selection: EditorSelection; line: number; top: number; focused: boolean }
 
-export default function DiffEditor({ split, compared, server, onBlocks, onRevert, acts, onAct, diff: api, file, ...props }: EditorProps & {
+export default function DiffEditor({ split, compared, server, onBlocks, onRevert, acts, onAct, diff: api, file, conflicts, mine = false, ...props }: EditorProps & {
   /** The key of the file, when this stands for the file's own editor: names are followed there too. */
   file?: string
+  /** The key of the file, where the conflicts of a merge can be settled in its text. */
+  conflicts?: string
   /** As for the file's own editor: \cite and \ref are completed. */
   texPath?: string
   /** The version before on the left, the file on the right. */
@@ -303,7 +311,9 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
   onRevert?: (block: Block, index: number) => void
   /** In place of Revert, these for each change, and what a click on one asks: the change, then the button, by number. */
   acts?: Acts
-  onAct?: (block: number, button: number) => void
+  onAct?: (block: number, button: number, served: number | null) => void
+  /** What is typed outside the changes is the reader's own, and no change (ownLines.ts). */
+  mine?: boolean
   diff: RefObject<DiffHandle | null>
 }) {
   const own = useRef<EditorHandle>(null), handle = props.handle ?? own
@@ -311,7 +321,7 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
   const live = useRef({ onBlocks, onRevert, onAct, told })
   useLayoutEffect(() => { live.current = { onBlocks, onRevert, onAct, told } })
   const left = useRef<Left | null>(null)
-  const now = useRef<{ view: EditorView; review: StateField<Review>; runs: StateField<Run[]> } | null>(null)
+  const now = useRef<{ view: EditorView; review: StateField<Review>; runs: StateField<Run[]>; before: () => Text } | null>(null)
   const [A, tokens] = useMemo(() => {
     const language = languageOf(name), { before } = compared
     return [Text.of(before.split('\n')), language && before.length <= MAX_COLOURED ? tokensIn(before, language) : []] as const
@@ -325,7 +335,16 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
     const same = left.current?.text === doc ? left.current : null, before = same ?? takeOver(handle, doc, true)
     left.current = null
     const B = Text.of(doc.split('\n')), { now: seen, blocks, folds } = compared
-    let initial: Change[], runs: [Run[], Run[]]
+    // The version before, then with the lines the reader types: each has where its lines were (followed).
+    const from = new WeakMap<Text, (at: number) => number | null>()
+    const ahead = (text: string, last: Text) => {
+      const { before, line } = followed(compared, text), doc = before === textOf(last) ? last : Text.of(before.split('\n'))
+      from.set(doc, line)
+      return doc
+    }
+    const lineBefore = (doc: Text, at: number) => (from.get(doc) ?? ((at: number) => at))(at)
+    const A0 = mine ? ahead(doc, A) : A
+    let initial: Change[] | undefined, runs: [Run[], Run[]]
     if (same?.compared === compared) { initial = flat(same.chunks); runs = same.runs }
     else {
       const S = Text.of(seen.split('\n')), changes = changesTo(seen, doc)
@@ -335,20 +354,30 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
       const kept = folds.map((fold, id) => ({ id, a: run(A, fold.a, fold.count), b: run(S, fold.b, fold.count) }))
         .map(({ id, a, b }) => { const shown = { open: stay.some(({ from, to }) => from <= b.to && to >= b.from) }; return { id, a: { ...a, ...shown }, b: { ...b, ...shown } } })
         .filter(({ b }) => !changes.touchesRange(b.from, b.to))
-      runs = [kept.map(({ id, a }) => ({ id, ...a })), kept.map(({ id, b }) => ({ id, ...b, from: changes.mapPos(b.from, 1), to: changes.mapPos(b.to, -1) }))]
-      initial = changesIn(blocks, A, S)
+      const own = A0 === A ? null : changesTo(textOf(A), textOf(A0))
+      runs = [kept.map(({ id, a }) => ({ id, ...a, ...own && { from: own.mapPos(a.from, 1), to: own.mapPos(a.to, -1) } })), kept.map(({ id, b }) => ({ id, ...b, from: changes.mapPos(b.from, 1), to: changes.mapPos(b.to, -1) }))]
+      initial = own ? undefined : changesIn(blocks, A, S)
       // Unsaved text: compared from the file as the server read it.
-      if (!changes.empty) initial = flat(Chunk.updateB(Chunk.build(A, S, diffFrom(initial)), A, B, changes, SCAN))
+      if (initial && !changes.empty) initial = flat(Chunk.updateB(Chunk.build(A, S, diffFrom(initial)), A, B, changes, SCAN))
     }
     const toggle = (id: number, open: boolean) => {
       const { view, runs } = now.current!
       view.dispatch({ effects: setRuns.of(stateOf(view.state.field(runs)).set(id, open)) })
     }
     const revert = (index: number) => { const block = now.current!.view.state.field(review).blocks[index]; if (block) live.current.onRevert?.(block, index) }
-    const act = (index: number, button: number) => live.current.onAct?.(index, button)
+    const act = (index: number, button: number) => live.current.onAct?.(index, button, now.current!.view.state.field(review).served[index] ?? null)
+    const S = Text.of(seen.split('\n'))
+    const original = (state: EditorState) => split ? other?.state.doc ?? A0 : getOriginalDoc(state)
     const read = (state: EditorState, { server, revertable, acts }: Told): Review => {
-      const chunks = getChunks(state)?.chunks ?? []
-      return { chunks, server, revertable, acts, blocks: server ?? blocksIn(chunks, A, state.doc) }
+      const chunks = getChunks(state)?.chunks ?? [], A = original(state), found = server ?? blocksIn(chunks, A, state.doc)
+      const served = server ? found.map((_, i) => i) : mine ? found.map(({ a, b }) => {
+        const i = blocks.findIndex((block) => block.a.to - block.a.from === a.to - a.from && block.b.to - block.b.from === b.to - b.from
+          && (a.to > a.from ? lineBefore(A, a.from) === block.a.from : lineBefore(A, a.from - 1) === block.a.from - 1 || lineBefore(A, a.from) === block.a.from))
+        if (i < 0) return null
+        for (let k = 0; k < b.to - b.from; k++) if (state.doc.line(b.from + k + 1).text !== S.line(blocks[i].b.from + k + 1).text) return null
+        return i
+      }) : []
+      return { chunks, server, revertable, acts, blocks: found, served }
     }
     const review = StateField.define<Review>({
       create: (state) => read(state, live.current.told),
@@ -361,21 +390,27 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
     })
     const bars = EditorView.decorations.compute([review], (state) => state.field(review).revertable ? Decoration.set([...split ? besideRevert(state.field(review).blocks, state.doc, 'b') : [], ...state.field(review).blocks.map(({ a, b }, index) => {
       const label = b.to > b.from ? 'Revert the change at ' + said(b) : 'Put back the removed ' + said(a), last = b.from >= state.doc.lines
-      const { acts, server } = state.field(review)
-      const buttons = acts?.of(server && index).map((item) => ({ ...item, label: item.text + (b.to > b.from ? ' the change at ' + said(b) : ' the removal of ' + said(a)) }))
+      const { acts, served } = state.field(review)
+      const buttons = acts?.of(served[index] ?? null).map((item) => ({ ...item, label: item.text + (b.to > b.from ? ' the change at ' + said(b) : ' the removal of ' + said(a)) }))
       return Decoration.widget({ block: true, side: last ? 2 : -2, widget: buttons ? new Bar('diff-revert diff-acts', '', '', '', index, split ? 0 : 30, act, buttons)
         : new Bar('diff-revert', 'Revert', label, 'Put this change back as it was before, and keep the others', index, split ? 0 : 30, revert) })
         .range(last ? state.doc.length : state.doc.line(b.from + 1).from)
     })], true) : Decoration.none)
     const runsB = runsField(runs[1], toggle), runsA = runsField(runs[0], toggle)
     let other: EditorView | null = null, both: MergeView | null = null
-    const facing = ({ blocks, revertable }: Review) => other?.dispatch({ effects: setBeside.of(Decoration.set(revertable ? besideRevert(blocks, A, 'a') : [], true)) })
+    const facing = ({ blocks, revertable }: Review) => other?.dispatch({ effects: setBeside.of(Decoration.set(revertable ? besideRevert(blocks, other.state.doc, 'a') : [], true)) })
     // Side by side, the lines are measured again when a font comes after the first drawing (they wrap otherwise), and the space
     // that keeps the two face to face after each change of height: MergeView skips one that comes while it is about to
     // measure. A change of none of its options is the way to ask it.
     const again = () => { other?.requestMeasure(); view.requestMeasure() }
-    const level = EditorView.updateListener.of((update) => { if (update.heightChanged) both?.reconfigure({}) })
-    const follow = EditorView.updateListener.of(({ state, startState, view }) => {
+    // Not for the spaces it has just set: measured again before their line is, they would come and go without end.
+    const spaced = (transaction: Transaction) => !transaction.docChanged && transaction.effects.some((effect) => !effect.is(setRuns) && !effect.is(setBeside) && !effect.is(setTold))
+    const level = EditorView.updateListener.of((update) => { if (update.heightChanged && !update.transactions.some(spaced)) both?.reconfigure({}) })
+    const follow = EditorView.updateListener.of(({ state, startState, view, docChanged }) => {
+      if (mine && other && docChanged) {
+        const { doc } = other.state, next = ahead(textOf(state.doc), doc)
+        if (next !== doc) { other.dispatch({ changes: changesTo(textOf(doc), textOf(next)) }); from.set(other.state.doc, from.get(next)!); return }  // called again for it
+      }
       const value = state.field(review), chosen = state.field(runsB)
       // A run that a change has come into is no longer one.
       const spoilt = value.chunks === startState.field(review).chunks ? [] : chosen.filter(({ from, to }) => value.chunks.some((chunk) => chunk.fromB <= to && chunk.endB >= from))
@@ -387,20 +422,25 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
     })
     const file: Extension = [extensions, review, bars, runsB, wordMarks('B'), follow, before ? historyField.init(() => before.history) : []]
     const config = { diffConfig: diffFrom(initial), gutter: false, highlightChanges: false }
+    const own = EditorState.transactionExtender.of(({ docChanged, startState, newDoc }) => {
+      if (!docChanged) return null
+      const doc = getOriginalDoc(startState), next = ahead(textOf(newDoc), doc)
+      return next === doc ? null : { effects: updateOriginalDoc.of({ doc: next, changes: changesTo(textOf(doc), textOf(next)) }) }
+    })
     let view: EditorView, destroy: () => void
     if (split) {
       const merge = new MergeView({ parent, ...config, b: { doc: B, selection: before?.selection, extensions: [file, level] },
-        a: { doc: A, extensions: [marks, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), EditorState.readOnly.of(true), colours(name), runsA, besideField, level, wordMarks('A'),
+        a: { doc: A0, extensions: [marks, lineNumbers(), EditorView.lineWrapping, EditorState.tabSize.of(4), EditorState.readOnly.of(true), colours(name), runsA, besideField, level, wordMarks('A'),
           EditorView.contentAttributes.of({ 'aria-label': name + ' before the changes', 'aria-readonly': 'true' })] } })
       view = merge.b; other = merge.a; both = merge
       document.fonts.addEventListener('loadingdone', again)
       destroy = () => { document.fonts.removeEventListener('loadingdone', again); merge.destroy() }
     } else {
-      view = new EditorView({ parent, state: EditorState.create({ doc: B, selection: before?.selection, extensions: [file, removedCopy, removedLines(A, tokens),
-        unifiedMergeView({ original: A, ...config, mergeControls: false, syntaxHighlightDeletions: false })] }) })
+      view = new EditorView({ parent, state: EditorState.create({ doc: B, selection: before?.selection, extensions: [file, removedCopy, removedLines(A, tokens, lineBefore), mine ? own : [],
+        unifiedMergeView({ original: A0, ...config, mergeControls: false, syntaxHighlightDeletions: false })] }) })
       destroy = () => view.destroy()
     }
-    now.current = { view, review, runs: runsB }
+    now.current = { view, review, runs: runsB, before: () => original(view.state) }
     if (split) {
       view.dispatch({ effects: setTold.of(live.current.told) })  // its chunks came after its state
       facing(view.state.field(review))
@@ -442,8 +482,17 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
       button?.focus({ preventScroll: true })
       return !!button
     },
+    putBack: (index) => {
+      const { view, review, before } = now.current!, B = view.state.doc, A = before(), { blocks } = view.state.field(review)
+      view.dispatch({ userEvent: 'input', changes: blocks.filter((_, i) => index === undefined || i === index).map((block) => {
+        const { fromA, toA, fromB, toB } = spanOf(block, A, B)
+        return { from: fromB, to: toB, insert: A.slice(fromA, toA) }
+      }) })
+      view.focus()  // the button may have gone with the change; the text is now to save, or to undo
+    },
   }), [])
   const drawing = (split ? 'two' : 'one') + drawings.current.count
   return <><CodeMirrorEditor key={drawing} {...props} handle={handle} mount={mount} rows={A.lines} className=" code-editor-diff" />
-    {file && <FileFollow key={drawing + file} file={file} name={name} handle={handle} />}</>
+    {file && <FileFollow key={drawing + file} file={file} name={name} handle={handle} />}
+    {conflicts && <FileConflicts key={drawing + 'conflicts'} file={conflicts} handle={handle} readOnly={!!props.readOnly} />}</>
 }

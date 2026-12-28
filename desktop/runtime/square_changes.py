@@ -124,10 +124,13 @@ class Draft:
     writable: bool
     before: dict
     origin: square_review.Origin
+    asked: list = field(default_factory=list)  # the operations, to compute them again on the text the user saves
     warning: str = ''
     failure: str = ''
     reader: object = None
     preflight: bool = False
+    held: bool = False  # applies on its own once the unsaved text in its files is saved
+    rebased: bool = False  # the user saved other lines of its files meanwhile
     discarded: bool = False
     resolved: threading.Event = field(default_factory=threading.Event)
     result: dict | None = None
@@ -377,7 +380,7 @@ class Changes:
                            task_id=command.turn_id)
         draft = Draft(chat, command.turn_id, scope['epoch'], reader.scope, proposal, _existing(reader, images),
                       not command.read_only, before, square_review.Origin.capture(command, scope),
-                      warning=review_reason or '')
+                      warning=review_reason or '', asked=args['operations'])
         view = draft.preview()
         reader.authorize()
         with self.lock:
@@ -441,6 +444,39 @@ class Changes:
         finally:
             self._notify_outcome(draft.chat)
 
+    def _rebase(self, chat, scope, draft):
+        """Compute a waiting edit again on the text its files have now, once the user saved theirs. Each place it changes
+        must still be there, once. None when nothing changed, False when it cannot be done. What rewrites or deletes a whole file is left as it is: it would
+        take the user's text with it, and applying it says that the file changed."""
+        journal = self._journal(chat, scope, draft, draft.reader)
+        before = {path: journal.snapshot(path) for path in draft.before}
+        moved = {path for path in before if before[path] != draft.before[path]}
+        if not moved or draft.discarded:
+            return None
+        for op in draft.asked:
+            if {op.get('path'), op.get('to')} & moved and not op.get('edits'):
+                draft.warning = 'You changed this file since. Skip this edit, then ask for it again.'
+                return False
+        try:
+            proposal = propose(draft.proposal.description, draft.asked,
+                               {path: journal.read(path, before[path]) for path in before},
+                               draft.proposal.source_id, task_id=draft.turn)
+        except ValueError:
+            draft.warning = 'Your text changed where this edit applies. Skip it, then ask for it again.'
+            return False
+        draft.proposal, draft.before, draft.rebased, draft.warning, draft.failure = proposal, before, True, '', ''
+        return True
+
+    def _resume(self, chat, scope):
+        """An edit that only waited for the unsaved text of its files goes on once it is saved."""
+        for draft in self.pending.values():
+            if draft.chat != chat or not draft.held or draft.reader is None or _edited(scope, draft.before, self.drafts, self.folders):
+                continue
+            draft.held = False
+            if self._rebase(chat, scope, draft) is not False:
+                draft.preflight, draft.warning = True, ''
+            self._request(chat, 'change_event')
+
     def _write(self, scope, key, draft, candidate, live):
         _buffers(scope, candidate.files, self.drafts, self.folders)
         def verify_path(path):
@@ -467,6 +503,8 @@ class Changes:
         draft.origin.proof = draft.origin.receipt_digest(record)
         self.origins[key] = draft.origin
         draft.result = dict(id=key, status=record['status'], message=_message(record), files=record['files'])
+        if draft.rebased:
+            draft.result['message'] += ' The user had saved other lines of these files meanwhile: read them again before editing them.'
         if candidate.digest != draft.proposal.select().digest:
             draft.result.update(partial_selection=True,
                                 message='Only the selected changes were approved. Reinspect before continuing. '
@@ -547,6 +585,9 @@ class Changes:
                 raise ValueError('Link this folder again to do that.')
             result = self.folder.save(request, self._journal(chat, scope))
             return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name)
+        if request['verb'] == 'drafts':
+            with self.lock:
+                self._resume(chat, scope)
         # A read decides nothing. Never make an approval or an undo wait for it.
         # Nor for a commit, which lasts as long as its hooks do. The native part orders the writes of one repository.
         # Nor for LaTeX: only the PDF is written, under the journal's own lock.
@@ -656,7 +697,8 @@ class Changes:
         """To review: what the Assistant changed in this folder and the user has not decided on (square_review_state.py)."""
         def guard(paths):
             drafts = request.get('drafts')
-            if _edited(scope, paths, drafts if isinstance(drafts, list) else self.drafts, self.folders):
+            # Keep writes nothing in the file: what is being typed there is not in its way.
+            if verb != 'review_keep' and _edited(scope, paths, drafts if isinstance(drafts, list) else self.drafts, self.folders):
                 raise ValueError('Save your own edits first.')
 
         verb, journal = request['verb'], self._journal(chat, scope)
@@ -909,12 +951,15 @@ class Changes:
             try:
                 _buffers(scope, draft.before, folders=self.folders)
             except ValueError as exc:
-                draft.warning = str(exc)
+                draft.warning, draft.held = str(exc), True
                 self._request(chat, 'change_event')
                 return {'message': draft.warning}
             return _outcome(self._apply(scope, key, draft, draft.proposal.select(), draft.reader))
         if verb == 'preview':
-            return dict(id=key, **draft.preview(request.get('selected')))
+            selected = None if self._rebase(chat, scope, draft) else request.get('selected')
+            unsaved = [name for name in (scope.get('request') or {}).get('drafts') or ()
+                       if _edited(scope, draft.before, [name], self.folders)]
+            return dict(id=key, unsaved=unsaved, **draft.preview(selected))
         if draft.discarded:
             raise ValueError('You discarded this proposal. Ask for it again.')
         if verb == 'discard':

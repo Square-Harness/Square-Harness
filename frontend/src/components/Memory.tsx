@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
+import { agree } from '../agree'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, ApiError, type MemoryChange, type MemoryNote, type MemoryProposal, type MemoryRef, type MemoryType, type Personalization, type PreferenceProblem } from '../api'
 import { href } from '../router'
@@ -96,7 +97,7 @@ function NoteEditor({ target, saved, blocked, draft, onDraft, onDone, onStale, b
       </label>
       {data?.sources && <p className="field-hint">Written in a turn that had read files or web pages. Check that it says nothing a source put there.</p>}
       <div className="memory-editor-actions">
-        {saved && <><button type="button" className="btn btn-quiet" disabled={busy} onClick={() => { if (window.confirm('Delete this note? Its text is erased and cannot be put back.')) act(() => api.memoryDelete({ ...target, revision: data?.revision || '' })) }}><TrashIcon size={14} /> Delete</button>
+        {saved && <><button type="button" className="btn btn-quiet" disabled={busy} onClick={() => agree({ text: 'Delete this note? Its text is erased and cannot be put back.', yes: 'Delete' }, () => act(() => api.memoryDelete({ ...target, revision: data?.revision || '' })))}><TrashIcon size={14} /> Delete</button>
         <button type="button" className="btn btn-quiet" disabled={busy || dirty}
           onClick={() => act(() => beforeMove().then((ok) => ok ? api.memoryPromote({ ...target, revision: data?.revision || '' }) : Promise.reject(new Error('Your instructions could not be saved, so the note was not moved.'))))}
           title={target.scope === 'user' ? 'Add this text to your instructions at the top of this page, which the Assistant always follows, and remove the note'
@@ -139,12 +140,11 @@ function Notes({ notes, scope, project, open, onOpen, onClose, draft, onDraft, o
 function UnreadableNote({ target, problem }: { target: MemoryRef; problem: string }) {
   const [failure, setFailure] = useState('')
   const [busy, setBusy] = useState(false)
-  const remove = () => {
-    if (!window.confirm(`Delete ${target.name}? It cannot be read, and it cannot be put back.`)) return
+  const remove = () => agree({ text: `Delete ${target.name}? It cannot be read, and it cannot be put back.`, yes: 'Delete' }, () => {
     setBusy(true)
     setFailure('')
     api.memoryDelete({ ...target, revision: '' }).catch((reason) => { setFailure(message(reason)); setBusy(false) })
-  }
+  })
   return <div className="memory-note memory-note-unreadable">
     <span className="memory-note-text">{target.name}</span>
     <span className="field-hint">This file {problem}: the Assistant does not see it. Fix the file, or delete the note.</span>
@@ -466,14 +466,19 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   dirtyNow.current = dirty
   const opening = useRef(0)  // counts the times a note is opened or closed
   const saving = useRef(-1)  // the opening whose request is running
-  const mayDrop = () => !dirtyNow.current || window.confirm(saving.current === opening.current ? 'This note is still being saved. Leave without waiting?' : 'Discard your unsaved changes to this note?')
+  /** `then`, once the note holds nothing unsaved or the user agrees to lose it. */
+  const dropping = (then: () => void) => {
+    if (!dirtyNow.current) then()
+    else if (saving.current === opening.current) agree({ text: 'This note is still being saved. Leave without waiting?', yes: 'Leave' }, then)
+    else agree({ text: 'Discard your unsaved changes to this note?', yes: 'Discard' }, then)
+  }
   const show = (target: MemoryRef | null) => { opening.current++; dirtyNow.current = false; setDraft(null); setOpen(target) }
   const begin = () => {
     const mine = opening.current
     saving.current = mine
     return { end: () => { if (saving.current === mine) saving.current = -1 }, done: () => { if (opening.current === mine) show(null) } }
   }
-  const switchTo = (target: MemoryRef | null) => { if (mayDrop()) show(target) }
+  const switchTo = (target: MemoryRef | null) => dropping(() => show(target))
   const notes = { open, onOpen: switchTo, onClose: () => switchTo(null), draft, onDraft: setDraft, onDone: () => show(null), onStale: reload, begin, beforeMove: own.persist }
   // A note deleted elsewhere (or with its project) while it was being edited has no row left to show its text in.
   const lost = !!open && !!data && dirty && !(open.scope === 'user' ? data.user : data.projects.find((project) => project.id === open.project)?.notes || [])
@@ -490,19 +495,21 @@ export function MemorySettings({ onClose, initial = null }: { onClose: () => voi
   const leaving = useRef(false)
   const closed = useRef(false)  // an answer that comes after the page closed must not close the next one
   const close = (then?: () => void) => { closed.current = true; onClose(); then?.() }
-  const leave = (then?: () => void) => {
-    if (!mayDrop()) return
+  const leave = (then?: () => void) => dropping(() => {
     if (dirtyNow.current) show(null)  // agreed: not asked again below
     if (leaving.current) {  // the save this is waiting for has not answered
-      if (window.confirm('Your instructions are still being saved. Close without waiting?')) close(then)
+      agree({ text: 'Your instructions are still being saved. Close without waiting?', yes: 'Close' }, () => close(then))
       return
     }
     leaving.current = true
     void own.persist().finally(() => { leaving.current = false }).then((ok) => {
-      if (closed.current || !mayDrop()) return  // a note may have been typed in while this waited
-      if (ok || window.confirm(`Your instructions could not be saved: ${own.failure()}\n\nClose and lose what you typed in them?`)) close(then)
+      if (closed.current) return
+      dropping(() => {  // a note may have been typed in while this waited
+        if (ok) close(then)
+        else agree({ text: `Your instructions could not be saved: ${own.failure()}\n\nClose and lose what you typed in them?`, yes: 'Close' }, () => close(then))
+      })
     })
-  }
+  })
   // The rows shown open: the general notes at first, or the project of the note this page was opened on.
   const [opened, setOpened] = useState<string[]>([initial?.scope === 'project' && initial.project ? initial.project : 'user'])
   const flip = (key: string) => setOpened((keys) => keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key])

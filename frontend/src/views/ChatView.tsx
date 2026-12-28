@@ -21,7 +21,8 @@ import { ProjectSelector } from '../components/Projects'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, coverOf, NOTES_EXCLUDED, typedCall, validCall, type ModeCall, workerName } from '../modeCalls'
 import { ProjectHero, ProjectLists, StartHero, TaskShowcase } from './StartPage'
-import { givesWay } from '../whatItCanDo'
+import { agree } from '../agree'
+import { giveWay } from '../whatItCanDo'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
 import { aloneWidth, filesShown, filesWidth, madeToLink, SHOW_FILES, showConversation, workPreferences } from '../panels'
 import { ConversationTicks, SendFromPage } from '../components/TickTables'
@@ -159,6 +160,9 @@ const APPROVAL_BUTTONS = {
   start: { label: 'Approve', title: 'Allow this work once its prerequisites are ready' },
   start_after: { label: 'Approve and wait for other work', title: 'Also wait for independent work to finish' },
 }
+
+/** The last passage quoted with a comment: with nothing typed in the message box, it is the message. */
+const lastCommented = (quotes: ReplyQuote[]) => quotes.reduce((last, { comment }, at) => comment ? at : last, -1)
 
 export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: string | null; actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
@@ -320,11 +324,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       // Only a start page becomes the project's page; a conversation keeps its draft for when it is opened again.
       if (id) return
       if (sending) { event.preventDefault(); setSendError('Wait for the message to be sent before changing projects.'); return }
-      if ((draft.trim() || attachments.length) && !window.confirm('Start a new conversation in this project? Your unsent message and attachments will be cleared.')) {
-        event.preventDefault(); return
+      const clear = () => {
+        discardStaged()
+        setDraft(''); setAttachments([]); setSelectedCall(null); setSendError(''); createdChat.current = null
       }
-      discardStaged()
-      setDraft(''); setAttachments([]); setSelectedCall(null); setSendError(''); createdChat.current = null
+      if (!draft.trim() && !attachments.length) { clear(); return }
+      event.preventDefault()
+      agree({ text: 'Start a new conversation in this project? Your unsent message and attachments will be cleared.', yes: 'Clear and start' },
+        () => { clear(); (event as CustomEvent<() => void>).detail() })
     }
     window.addEventListener('square-new-project-chat', prepare)
     return () => window.removeEventListener('square-new-project-chat', prepare)
@@ -657,8 +664,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     const sentQuotes = free && (text === undefined || reply) ? quotes : []
     let quoted = reply ? [...sentQuotes, reply] : sentQuotes, body = content
     if (quoted.length && !body.trim()) {
-      let at = quoted.length - 1
-      while (at >= 0 && !quoted[at].comment) at--
+      const at = lastCommented(quoted)
       if (at >= 0) { body = quoted[at].comment; quoted = quoted.map((quote, index) => index === at ? { ...quote, comment: '' } : quote) }
     }
     // Resolves to whether the message was sent: a button that sends for the user keeps what it holds otherwise.
@@ -934,14 +940,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     window.addEventListener(ASK_AGAIN, heard)
     return () => window.removeEventListener(ASK_AGAIN, heard)
   }, [])
-  const tryExample = (example: string) => {
-    if (!givesWay(draft)) return
+  const tryExample = (example: string) => giveWay(draft, () => {
     setDraft(example)
     const field = composer.current?.querySelector<HTMLTextAreaElement>('textarea')
     field?.focus()
     // Its end, once the text is in the field: what follows is what changes it.
     requestAnimationFrame(() => field?.setSelectionRange(example.length, example.length))
-  }
+  })
   // A worker's page sends to this conversation (the corrections ticked on a typo check's). The same function on every
   // render: a new one would render the page's whole report again.
   const sender = useRef(send)
@@ -1077,7 +1082,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       </div>
       {/* Only the desktop shell defines this element and handles command decisions. */}
       {commands && createElement('square-commands', { key: 'commands', chat: id || '' })}
-      <form key="composer" className="composer" ref={composer} onSubmit={submit} onKeyDown={pageKeys}>
+      <form key="composer" className="composer" data-quote-message={free ? quotes[lastCommented(quotes)]?.comment : undefined} ref={composer} onSubmit={submit} onKeyDown={pageKeys}>
         {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}

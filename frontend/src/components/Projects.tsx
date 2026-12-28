@@ -17,8 +17,8 @@ const SHOWN = 6
 /** Open a project: its page is the start page of a new conversation in it. The open composer can ask first before
  * leaving an unsent message behind. */
 export function openProject(id: string) {
-  if (!window.dispatchEvent(new Event('square-new-project-chat', { cancelable: true }))) return
-  setProjectFilter(id); goStart(id)
+  const open = () => { setProjectFilter(id); goStart(id) }
+  if (window.dispatchEvent(new CustomEvent('square-new-project-chat', { cancelable: true, detail: open }))) open()
 }
 
 /** Projects are folders of conversations, listed above them. The open project holds its conversations under its

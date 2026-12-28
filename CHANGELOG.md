@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fixed in Square Desktop: closing a file with unsaved text, deleting a note of Memory or a project's file, and leaving
+  an unsent message answered “yes” by themselves. Square asks again, and a file can be saved as it is closed.
+- In Square Desktop, the lines you type in a file left to review are yours at once: never coloured as the Assistant's,
+  nor touched by **Undo**. **Keep** and **Undo** work while your text is not saved.
+- In Square Desktop, when a file changes on disk while you type in it, **Merge** puts both versions together and asks
+  only about the lines that both changed. An edit of the Assistant that waited for your unsaved text has
+  **Save and apply**: it is worked out again on your text.
+- Fixed: the comparison of two versions could flicker without end in a narrow notebook.
+- Fixed in Square Desktop: a message sent with the comments of files and an empty box lost the access of its conversation.
 - In Square Desktop, **Reply** works on an answer that used the linked folder. It was refused with
   “This answer uses private folder evidence”.
 - In Square Desktop, the line of an edit, or of a command that changed files, has **Open in editor** beside

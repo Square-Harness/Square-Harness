@@ -12,7 +12,7 @@ import { Square, type Variant } from '../components/Square'
 import { goStart, href } from '../router'
 import { useApp } from '../store'
 import { guideOf } from '../workerGuide'
-import { givesWay, partName, SEVERAL, TASKS, type Doer, type Task } from '../whatItCanDo'
+import { giveWay, partName, SEVERAL, TASKS, type Doer, type Task } from '../whatItCanDo'
 
 /** Who does a task: each worker by its one name and, when it can be called, its @; the other parts by name. */
 export function DoneBy({ by }: { by: Doer[] }) {
@@ -52,9 +52,7 @@ export function AboutView({ actions, onMenu }: { actions?: ReactNode; onMenu?: (
   const project = app.projects?.some((item) => item.id === app.projectFilter) ? app.projectFilter : null
   const tryIt = (example: string) => {
     // A new conversation has one message box: what was written there and not sent is replaced only once agreed.
-    if (!givesWay(loadDraft(null))) return
-    saveDraft(null, example)
-    goStart(project)
+    giveWay(loadDraft(null), () => { saveDraft(null, example); goStart(project) })
   }
   return (
     <div className="chat about-page">

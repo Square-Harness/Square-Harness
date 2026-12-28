@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
+import { agree } from './agree'
 import { setRise } from './pageMotion'
 import { useKeptStore } from './keptTabs'
 import { madeToLink, rememberWorkPanel, workPreferences } from './panels'
@@ -232,7 +233,7 @@ export function href(mode: Route['mode'], id?: string | null, tab?: string | nul
 export function openWorkPanel(tab: WorkTab, selected: string | null = null, automatic = false) {
   const route = parse(window.location.hash)
   if (!route.id || !CHAT_MODES.includes(route.mode)) return
-  if (!automatic && route.viewer && !leaveViewer()) return
+  if (!automatic && route.viewer && !leaveViewer(() => openWorkPanel(tab, selected))) return
   if (!automatic) rememberWorkPanel(tab === 'files' || tab === 'review' ? { open: true } : { open: true, tab })
   const url = automatic ? href(route.mode, route.id, route.tab, route.from, { tab, selected }, route.viewer, route.result)
     : href(route.mode, route.id, route.tab, route.from, { tab, selected })
@@ -327,7 +328,7 @@ export function openViewer(target: ViewerTarget, { replace = false, keep = false
     if (target.lines) window.dispatchEvent(new Event(REVEAL_LINES))
     return
   }
-  if (!keep && route.viewer && fileTabKey(route) !== fileTabKey({ viewer: target }) && !leaveViewer()) return
+  if (!keep && route.viewer && fileTabKey(route) !== fileTabKey({ viewer: target }) && !leaveViewer(() => openViewer(target, { replace, keep, note }))) return
   say()
   if (replace) {
     window.history.replaceState(null, '', url)
@@ -344,7 +345,7 @@ export function openFile(path: string) {
 export function openResult(result: string) {
   const route = parse(window.location.hash)
   if (!route.id || !CHAT_MODES.includes(route.mode)) return false
-  if ((route.result === result && !route.viewer) || (route.viewer && !leaveViewer())) return true
+  if ((route.result === result && !route.viewer) || (route.viewer && !leaveViewer(() => openResult(result)))) return true
   window.location.hash = href(route.mode, route.id, route.tab, route.from, route.panel, undefined, result)
   return true
 }
@@ -358,7 +359,7 @@ export function resultHref(mode: Mode, chat: string, result: string) {
 export function closeFile() {
   const route = parse(window.location.hash)
   if (!route.viewer && !route.result) return
-  if (route.viewer && !leaveViewer()) return
+  if (route.viewer && !leaveViewer(closeFile)) return
   window.location.hash = href(route.mode, route.id, route.tab, route.from, route.panel, undefined, route.viewer ? route.result : undefined, route.project)
 }
 
@@ -411,17 +412,19 @@ export function filesDeleted(paths: string[]) {
   closeGoneTabs(paths.map((path) => 'file:' + path))
 }
 
-/** True when the viewer may be replaced: nothing unsaved (in `path`, or in any file), or the reader agreed to drop
- * the changes. */
-export function leaveFile(path?: string) {
+/** True when the viewer may be replaced: nothing is unsaved (in `path`, or in any file). Else false, and the reader is asked:
+ * `again` does what was refused, once the text is saved or they agreed to lose it. */
+export function leaveFile(path: string | undefined, again: () => void) {
   const files = path === undefined ? [...unsaved.keys()] : unsaved.has(path) ? [path] : []
   if (!files.length) return true
-  if (!window.confirm(`Leave ${files.map(fileName).join(', ')} without saving your changes?`)) return false
-  for (const file of files) dropUnsavedFile(file)
-  return true
+  agree({ text: `Leave ${files.map(fileName).join(', ')} without saving your changes?`, yes: 'Don’t save', unsaved: files }, () => {
+    for (const file of files) dropUnsavedFile(file)
+    again()
+  })
+  return false
 }
 
 /** Leaving the viewer for another view of the same conversation: nothing is lost while the notebook keeps it. */
-function leaveViewer() {
-  return viewerKept || leaveFile()
+function leaveViewer(again: () => void) {
+  return viewerKept || leaveFile(undefined, again)
 }

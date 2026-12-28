@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Installed before the workspace loads. Only this closure receives desktop IPC.
-(invoke) => {
+(invoke, saveTyped) => {
   const attach = Function.call.bind(Element.prototype.attachShadow)
   const listen = Function.call.bind(EventTarget.prototype.addEventListener)
   const create = document.createElement.bind(document)
@@ -1633,6 +1633,23 @@
         refresh(s)
       }
     }
+    // The user's text first, then the edit, computed again on it. It is applied when it still says the same as what they
+    // clicked on, else shown again; so it is when they had taken a part of it (`some`). The save alone lets an edit that needed no approval go on: nothing is left to do then.
+    async function saveThenApply(view, some) {
+      const same = other => JSON.stringify(changedFiles(other, false).map(file => [file.path, file.parts.map(part => part.rows.filter(row => row.kind !== 'same').map(row => [row.kind, row.text]))]))
+      const mine = ++latest
+      error.textContent = ''
+      s.busy = true
+      let next, why = ''
+      try {
+        why = await saveTyped(view.unsaved)
+        if (!why) next = await ask({verb:'preview'})
+      } catch (reason) { why = told(reason) } finally { s.busy = false }
+      if (mine !== latest || !current()) return
+      if (next?.status !== 'proposed') { error.textContent = why; s.changeStamp = null; return refresh(s) }
+      if (some || next.unsaved.length || next.warning || same(next) !== same(view)) { draw(next); return }
+      commit({verb:'apply', digest:next.digest})
+    }
     const skip = () => button(s, waiting ? 'Skip' : 'Discard', '', () => commit({verb:'discard'}))
     // WebViews can silently decline a download: a copy to select stays in the view.
     function offerPatch(patch) {
@@ -1807,7 +1824,7 @@
       function settle() {
         if (!confirm) return
         const some = chosen.size < parts.length ? ' ' + chosen.size + ' of ' + parts.length : ''
-        set(confirm, (undoing ? whole ? 'Undo all' : 'Undo' : 'Apply') + some + (waiting ? ' and continue' : ''))
+        set(confirm, (undoing ? whole ? 'Undo all' : 'Undo' : view.unsaved?.length ? 'Save and apply' : 'Apply') + some + (waiting ? ' and continue' : ''))
         hold(s, confirm, !digest || !whole && !chosen.size)
       }
       said.replaceChildren()
@@ -1818,7 +1835,7 @@
       else if (proposed) actions.append(skip())
       else if (view.can_review) said.append(button(s, view.retry_review ? 'Ask again for a second reading…' : 'Ask for a second reading…', 'quiet', review))
       if (undoing || proposed && view.writable) {
-        confirm = button(s, '', 'approve', () => commit({verb:undoing ? 'undo' : 'apply', digest, ...selection()}))
+        confirm = button(s, '', 'approve', () => view.unsaved?.length ? saveThenApply(view, chosen.size < parts.length) : commit({verb:undoing ? 'undo' : 'apply', digest, ...selection()}))
         follow.push(settle)
         actions.append(confirm)
         settle()

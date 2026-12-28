@@ -28,6 +28,9 @@ export async function loadDiffEditor() {
 /** Cmd+click and the shortcuts for places, beside an editor just drawn. */
 export const FileFollow = ({ file, name, handle }: { file: string; name: string; handle: NonNullable<EditorProps['handle']> }) => Follow ? <Follow {...{ file, name, handle }} /> : null
 
+/** The buttons of the conflicts left in a text, beside an editor just drawn. */
+export const FileConflicts = ({ file, handle, readOnly }: { file: string; handle: NonNullable<EditorProps['handle']>; readOnly: boolean }) => Conflicts ? <Conflicts {...{ file, handle, readOnly }} /> : null
+
 /** The file whose \cite and \ref are completed, when it is one (a format: .tex). */
 export const texPathOf = (file: string) => /\.tex$/i.test(file) && !file.startsWith('writeup:') ? file : undefined
 

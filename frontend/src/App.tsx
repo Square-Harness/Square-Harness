@@ -8,6 +8,7 @@ import { DropZone } from './components/DropZone'
 import { FeedbackButton } from './components/Feedback'
 import { ShareButton } from './components/Share'
 import { Login, Reconnect } from './components/Login'
+import { AgreeHost } from './components/Agree'
 import { MemoryHost } from './components/Memory'
 import { JobNavigation } from './components/JobNavigation'
 import { PreferenceWarning } from './components/Memory'
@@ -162,6 +163,7 @@ export function App() {
       <ApprovalDialog />
       <DropZone />
       <MemoryHost />
+      <AgreeHost />
       {reconnect}
     </div>
   )

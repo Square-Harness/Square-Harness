@@ -53,7 +53,7 @@
     if (!reply.ok) throw Error(data.error || 'Unable to open the edits.')
     return data
   }
-  const {permission, pending, sent, linkNested} = mount(invoke)
+  const {permission, pending, sent, linkNested} = mount(invoke, names => saveTyped(names))
   let awaiting
   Object.defineProperty(window, 'squareCodePending', {value:pending})
   Object.defineProperty(window, 'squareCodeSent', {value:receipt => {
@@ -533,6 +533,21 @@
     })()
     return { __proto__:null, files:saves, compiled }
   }})
+  /** Save the unsaved texts of the files an edit waits for, on a real click in the card (command_card.js), as a click on
+   * their own Save would. Gives why one was not saved. */
+  const saveTyped = async names => {
+    const files = { __proto__:null, length:0 }
+    for (let i = 0; i < names.length; i++) {
+      const file = textOf(names[i], window.squareFolderBase?.(names[i]))
+      if (!file?.sha256) return 'Save your text in the editor first.'
+      files[files.length++] = file
+    }
+    taken = { __proto__:null, saves:files }
+    const saving = window.squareSaveUnsaved(names, true)  // it takes them at once, or never
+    taken = undefined
+    const failed = await saving
+    return failed.length ? failed[0].name + ': ' + failed[0].why : ''
+  }
   // The user chose to save before leaving, in a dialog of the app (main.rs). `word` proves it to the native part, which
   // refuses any other. Then the page saves its files as for a click, and the app closes only once all of them are saved.
   let leaving
@@ -643,8 +658,10 @@
           !(target.matches?.('.reply-quote-bubble textarea') && (event.metaKey || event.ctrlKey))) return
     } else if (!target.closest?.('form.composer button[type=submit], .reply-quote-bubble button[data-quote-send]')) return
     const box = target.closest('form.composer, .reply-quote-bubble')?.querySelector('textarea')
-    if (!box?.value.trim()) return
-    const active = { chat:currentChat(), epoch:state.epoch, text:box.value.trim(), inspection:state.inspection }
+    // With nothing typed in it, the message is what the user wrote under a passage, shown above the box.
+    const text = box && (box.value.trim() || box.closest('form.composer')?.dataset.quoteMessage)
+    if (!text?.trim()) return
+    const active = { chat:currentChat(), epoch:state.epoch, text, inspection:state.inspection }
     gesture = active
     setTimeout(() => { if (gesture === active) gesture = undefined }, 0)
   }
