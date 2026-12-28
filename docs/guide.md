@@ -992,14 +992,17 @@ format on a Mac.
 
 If the file changed on disk while you were editing, nothing is written.
 **Compare** shows both texts, **Keep my text** replaces the version you were
-told of and **Use the file on disk** drops your changes. If the file changes
+told of and **Use the file on disk** drops your changes. **Merge** puts both together
+in the editor, without saving: a line that both changed is shown as a conflict, with
+**Keep mine**, **Keep theirs** and **Keep both** above it. If the file changes
 once more, Square asks again. Closing the tab, leaving the conversation or
 quitting asks before losing unsaved changes; **Save and Quit** saves them all first,
 and the app stays open if one cannot be saved. They are kept in memory only: a
 crash loses them. If the folder is no longer linked, **Save** writes the file where
 it is, without linking the folder or letting the Assistant read it. If the file was
 deleted, **Save it again here** puts it back, with its line breaks and permissions. The Assistant cannot write over a file with unsaved changes:
-save or discard them, then apply its edit from the card.
+its edit waits in a card. **Save and apply** saves your text, then works the edit out
+again on it. If you changed the very lines it edits, the card says so and nothing is applied.
 
 **Browsing and searching the linked folder.** The list of files opens when you link
 a folder. Later, open the notebook and click
@@ -1027,7 +1030,11 @@ a file to compare it, inline or side by side. Point at it, or reach it with the
 arrow keys, to open it, discard its changes, stage it (**+**) or unstage it
 (**−**). Type a message, then click **Commit** or press **⌘Enter** (Ctrl+Enter).
 The checks of your repository run, their output is shown when they refuse the commit,
-and your message is kept until a commit succeeds. **Stop** ends a long one.
+and your message is kept until a commit succeeds. **Stop** ends a long one. When the next
+commit holds files you have not reviewed, a line above says how many: you can commit anyway.
+
+**Reply** works in these comparisons, on removed lines too. The Assistant is told which
+version the passage comes from.
 
 **Discard** asks first, then gives the file back as it is staged, or else as it was last
 committed. **Undo** brings back the text it replaced, as long as you have not changed the
@@ -1044,7 +1051,7 @@ commit. Changes that you did not commit go with you. When the other branch would
 one, Git refuses, nothing moves, and its answer is shown. It also refuses a branch that is
 open in another folder (a worktree).
 
-The arrow beside **Commit** holds **Amend last commit**, which replaces its message and adds
+The arrow beside **Commit** holds **Commit and push…**, **Amend last commit**, which replaces its message and adds
 what is staged, and **Undo last commit**, which takes it off the branch and leaves all it held
 staged. For a merge, you are back just before its commit: commit again to finish it, or abandon it. Square
 warns you when a server already has that commit.
@@ -1057,7 +1064,8 @@ deleted, **Use one version of the file**, on its row, takes a whole side. Then c
 first keeps them in Git's stash, as they are and as they were staged, and gives you the
 command that brings them back in a terminal. Finish or abandon a rebase in a terminal.
 
-**More Git actions** (**⋯**) holds **Fetch**, **Pull** and **Push**. Square contacts the
+**More Git actions** (**⋯**) holds **Fetch**, **Pull** and **Push**. **Push**, **Pull** or
+**Publish branch…** also stands beside **Commit** when there is something to send or receive. Square contacts the
 server only when you click one of them. Fetch brings the commits of the server and changes
 none of your files. Pull moves your branch forward to them. If you both have new commits, or if
 it would write over a text that you did not commit or save, it changes nothing and says why:
@@ -1120,7 +1128,8 @@ back and forward between the places you were at.
 **LaTeX in the linked folder (Square Desktop).** **Compile**, ⌘S, the way between source and
 PDF, and both side by side work as in the workspace. Only your own click
 or shortcut compiles. The PDF is written beside its `.tex`; the `.aux` and `.log` files stay out
-of your folder. A PDF that Square did not make is replaced only if you agree. A document that
+of your folder. A PDF made neither by Square nor by a command of the Assistant in this
+conversation is replaced only if you agree. A document that
 reads a file Square keeps closed (such as `.env`) or a file outside the linked folder is
 refused: to use shared files above it, link the folder that holds both. LaTeX has no network there.
 Your own LaTeX packages are read. This needs macOS for now. You can save and undo while it compiles; if you unlink the folder meanwhile, no PDF
@@ -1233,8 +1242,8 @@ that you correct and save counts as reviewed. The line at the top lists all the 
 with **Undo all** and **Keep all**. In the conversation, **Open in editor** on the line of an edit opens
 its file at the first change left to review, or **To review** when several files are left;
 **Review all** does the same for a whole reply, and **Review … files** in **Contents** for
-the whole folder. Save your own edits of a
-file before you keep or undo its changes. If a file changed since it was shown, Square asks
+the whole folder. The lines you type yourself are never part of the Assistant's changes. What LaTeX
+writes beside a document, and build output, are folded on one line. If a file changed since it was shown, Square asks
 you to look at it again. Files of a repository that is not linked are never listed.
 
 **Files changed by a command.** Square compares the linked folder before and after each
