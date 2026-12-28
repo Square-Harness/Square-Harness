@@ -6,7 +6,6 @@ import { api, apiFetch, ApiError, fileDownloadUrl, fileRawUrl, isFileQuote, REFR
 import { PdfView, type PdfHandle, type PdfPoint } from '../components/PdfView'
 import { CodeView } from '../components/CodeEditor'
 import { FileEditor, loadEditor } from '../editor/FileEditor'
-import { merge, merged } from '../editor/merge'
 import { fileSource, linePassage, QuoteMargin } from '../components/FileQuote'
 import type { EditorHandle } from '../editor/handle'
 import { QUOTE_SEND, ReplySelection, type Picked, type QuoteSend } from '../components/ReplyQuote'
@@ -1287,7 +1286,8 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     }
   }
   /** The unsaved text and the version on the disk, put together in the editor and not saved. */
-  const mergeBoth = () => {
+  const mergeBoth = async () => {
+    const { merge, merged } = await import('../editor/merge')  // comes with the editor: this page does without it
     const base = file?.text, disk = theirs
     if (!disk || disk.text === undefined || base === undefined) return
     const both = merge(base, textNow.current(), disk.text)
