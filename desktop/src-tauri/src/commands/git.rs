@@ -327,6 +327,8 @@ struct Taken {
     path: String,
     /// The mode, the name and the stage of each side, as the index had them.
     stages: Vec<(String, String, String)>,
+    /// What the index holds since: the side that was taken, or nothing.
+    chosen: Option<(String, String)>,
     /// What the merge was about (`Work::about`): the conflict belongs to no other.
     about: String,
 }
@@ -1429,23 +1431,27 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// The settings with which no hook runs while files of another commit come in, and whether one would have. A hook can
+    /// A command that runs no hook while files of another commit come in, and whether one would have run. A hook can
     /// be, or call, a file that this very commit brings, by a link or by its name: nothing tells which ones do, and the
     /// user was asked about none of those.
-    fn without_hooks(&self) -> Result<(Vec<String>, bool), String> {
+    fn without_hooks(&self, args: &[&str]) -> Result<(Command, bool), String> {
         const RUN: [&str; 4] = ["post-checkout", "post-merge", "post-index-change", "reference-transaction"];
         let settings = self.settings()?;
         let folder = self.hooks(settings.iter().any(|(_, key, ..)| key == "core.hookspath"))?;
         let mut left = RUN.iter().any(|name| folder.join(name).metadata().is_ok_and(|info| info.is_file() && info.mode() & 0o111 != 0));
-        let mut options = vec!["core.hooksPath=/dev/null".to_owned()];
+        let mut command = self.command(&["core.hooksPath=/dev/null", "submodule.recurse=false"], args);
+        let mut named = 0;
         for (_, key, value, _) in &settings {
             // A hook can be a setting too, `hook.<name>.command`, for the events of `hook.<name>.event`.
             if let Some(name) = key.strip_prefix("hook.").and_then(|key| key.strip_suffix(".event")) {
                 left |= RUN.contains(&value.as_str());
-                options.push(format!("hook.{name}.enabled=false"));
+                // Not with `-c`, which ends a name at its first "=".
+                command.env(format!("GIT_CONFIG_KEY_{named}"), format!("hook.{name}.enabled")).env(format!("GIT_CONFIG_VALUE_{named}"), "false");
+                named += 1;
             }
         }
-        Ok((options, left))
+        command.env("GIT_CONFIG_COUNT", named.to_string());
+        Ok((command, left))
     }
 
     /// Go to another branch as `git switch` does, never by force: Git refuses when a change that is not committed would be
@@ -1470,11 +1476,9 @@ impl<'a> Work<'a> {
             }
             self.unsaved(head, &there, drafts, "it is not the same on the other branch")?;
         }
-        let (settings, left) = self.without_hooks()?;
-        let settings: Vec<_> = settings.iter().map(String::as_str).collect();
         let quiet = ["-q", "--no-progress", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules"];
-        let args = [&["switch"][..], &quiet, &[branch]].concat();
-        let ended = self.long(self.command(&settings, &args), Stdio::null(), answer)?;
+        let (command, left) = self.without_hooks(&[&["switch"][..], &quiet, &[branch]].concat())?;
+        let ended = self.long(command, Stdio::null(), answer)?;
         if self.branch()?.as_deref() == Some(&full) {
             let note = match ended.well {
                 false => Some("Git had something to say after that."),
@@ -1615,7 +1619,7 @@ impl<'a> Work<'a> {
             let mut fields = head.split(' ').map(str::to_owned);
             (path == entry.path).then_some((fields.next()?, fields.next()?, fields.next()?))
         });
-        let taken = Taken { item: entry.item.clone(), path: entry.path.clone(), stages: stages.collect(), about: self.about()? };
+        let mut taken = Taken { item: entry.item.clone(), path: entry.path.clone(), stages: stages.collect(), chosen: None, about: self.about()? };
         let known = conflicts.get(entry.path.as_bytes()).filter(|(ours, _, theirs)| *ours == entry.index && *theirs == entry.head);
         let Some((ours, width, theirs)) = known.filter(|_| self.version(&entry.path) == entry.file) else {
             return Err(refusal("changed", CHANGED));
@@ -1662,6 +1666,7 @@ impl<'a> Work<'a> {
             Some((mode, oid)) => format!("{mode} {oid}\t{}\0", entry.path),
             None => format!("0 {}\t{}\0", "0".repeat(*width), entry.path),
         }.as_bytes())?;
+        taken.chosen.clone_from(chosen);
         answer.taken = Some(taken);
         if !entry.text {
             let _ = self.run(self.command(&[], &["update-index", "-q", "--refresh"]), None, None);
@@ -1670,10 +1675,19 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Names the merge under way, or whatever left files in conflict.
+    /// Names the merge under way, or whatever left files in conflict: a stash, which stays until it is dropped, or the
+    /// commits of `git merge --squash`.
     fn about(&self) -> Result<String, String> {
-        let heads = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].map(|name| fs::read(self.place.git.join(name)).ok());
-        Ok(format!("{:x}", Sha256::digest(json!([self.head()?, heads]).to_string())))
+        let heads = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "SQUASH_MSG"].map(|name| fs::read(self.place.git.join(name)).ok());
+        let stash = if heads.iter().all(Option::is_none) { self.at_ref("refs/stash")? } else { None };
+        Ok(format!("{:x}", Sha256::digest(json!([self.head()?, heads, stash]).to_string())))
+    }
+
+    /// Whether the conflict can come back: the same merge, and the index as `take` left it.
+    fn can_return(&self, taken: &Taken) -> Result<bool, String> {
+        let (_, index, conflicts) = self.index(None)?;
+        let path = taken.path.as_bytes();
+        Ok(self.about()? == taken.about && !conflicts.contains_key(path) && index.get(path) == taken.chosen.as_ref())
     }
 
     /// Put back in conflict what `take` had resolved, before the runtime gives the text back: a commit would hold the side
@@ -1682,8 +1696,7 @@ impl<'a> Work<'a> {
         if self.at(&taken.item).as_ref() != Some(&taken.path) || taken.item.starts_with("../") {
             return Err(refusal("denied", OUTSIDE));
         }
-        let (_, _, conflicts) = self.index(None)?;
-        if self.about()? != taken.about || conflicts.contains_key(taken.path.as_bytes()) {
+        if !self.can_return(taken)? {
             return Ok(());
         }
         let known = |(mode, oid, stage): &(String, String, String)| {
@@ -1923,7 +1936,7 @@ impl<'a> Work<'a> {
     }
 
     /// Ask a server what it has. No file changes, and no branch of the user's.
-    fn bring(&self, remote: &str, answer: &mut Answer) -> Result<(), Refusal> {
+    fn bring(&self, remote: &str, pull: bool, answer: &mut Answer) -> Result<(), Refusal> {
         self.addresses(remote, false)?;
         let settings = self.settings()?;
         let key = format!("remote.{remote}.fetch");
@@ -1933,7 +1946,8 @@ impl<'a> Work<'a> {
             return Err(refusal("server", "This server is set to write elsewhere than in its own branches here. Use Git in a terminal."));
         }
         let args = ["fetch", "-q", "--no-progress", "--no-recurse-submodules", "--no-auto-gc", "--", remote];
-        let ended = self.long(self.command(&[], &args), Stdio::null(), answer)?;
+        let command = if pull { self.without_hooks(&args)?.0 } else { self.command(&[], &args) };
+        let ended = self.long(command, Stdio::null(), answer)?;
         if ended.stopped {
             return Err(refusal("stopped", "This was stopped. Your files and your branch are as they were."));
         }
@@ -1958,7 +1972,7 @@ impl<'a> Work<'a> {
 
     fn fetch(&self, answer: &mut Answer) -> Result<(), Refusal> {
         let (remote, _) = self.followed()?;
-        self.bring(&remote, answer)?;
+        self.bring(&remote, false, answer)?;
         answer.server = json!({"did":"fetch", "remote":remote});
         Ok(())
     }
@@ -1974,7 +1988,7 @@ impl<'a> Work<'a> {
         }
         let (remote, kept) = self.followed()?;
         let kept = kept.ok_or_else(|| refusal("server", "This branch follows no branch of a server, so there is nothing to pull."))?;
-        self.bring(&remote, answer)?;
+        self.bring(&remote, true, answer)?;
         // The server took time.
         self.still()?;
         if self.head()?.as_deref() != Some(shown) || self.branch()?.as_ref() != Some(&branch) {
@@ -1992,12 +2006,10 @@ impl<'a> Work<'a> {
         let mut note = None;
         if new > 0 {
             self.unsaved(shown, &there, drafts, "the server has another version of it")?;
-            let (mut settings, left) = self.without_hooks()?;
-            settings.push("submodule.recurse=false".to_owned());
-            let settings: Vec<_> = settings.iter().map(String::as_str).collect();
-            note = left.then_some(NO_HOOK);
             let args = ["merge", "-q", "--ff-only", "--commit", "--no-squash", "--no-autostash", "--no-overwrite-ignore", "--no-progress", &there];
-            let ended = self.long(self.command(&settings, &args), Stdio::null(), answer)?;
+            let (command, left) = self.without_hooks(&args)?;
+            note = left.then_some(NO_HOOK);
+            let ended = self.long(command, Stdio::null(), answer)?;
             if self.head()?.as_deref() != Some(&there) {
                 return Err(if ended.stopped {
                     refusal("stopped", "This was stopped, and your branch is the same. Some files may already be new: look at the list.")
@@ -2537,7 +2549,10 @@ impl Commands {
             }
             Task::Act(act, seen) => (act, seen),
         };
-        let result = if trusted != Some(true) {
+        let back = |taken: &Taken| work.can_return(taken).unwrap_or(true);
+        let result = if matches!(act, Act::GitUndo { .. }) && !seen.conflicts.iter().any(back) {
+            Ok(()) // nothing to put back in Git
+        } else if trusted != Some(true) {
             Err(refusal("denied", TURN_ON))
         } else {
             let long = matches!(act, Act::GitCommit { .. } | Act::GitAmend { .. } | Act::GitSwitch { .. } | Act::GitBranch { .. }

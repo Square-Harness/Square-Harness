@@ -18,6 +18,7 @@ up leaves its files in Git's stash.
 """
 from base64 import b64encode
 from contextlib import suppress
+import os
 import uuid
 
 from mathagent.tools import MAX_BYTES
@@ -71,7 +72,7 @@ def _kept(status, journal, entries):
             if pairs is None or pairs[0] == pairs[1]:
                 raise ValueError
             journal.keeps(path, *pairs)
-            if journal.fixed(path):  # nothing could be written there, and the native part says so before it does anything
+            if not os.access((journal.root / path).parent, os.W_OK):  # the native part says so before it does anything
                 raise ValueError
             journal.snapshot(path)  # not a file with an access list or another name, which Git replaces all the same
             texts[path], entry['text'] = pairs, True
