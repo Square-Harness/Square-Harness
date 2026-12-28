@@ -6487,6 +6487,76 @@ release. The feed is not signed, so the app opens no address from it: it sends p
 to the release on GitHub. `SQH_UPDATER_ENDPOINT` and `SQH_UPDATER_INSECURE_TEST` make test builds
 for a feed on this computer, and `cargo xtask` refuses them with a release tag.
 
+### Desktop dictation
+
+The desktop chat has a microphone in the composer. Speech is transcribed on
+the computer by Parakeet TDT 0.6B V3 (NVIDIA; INT8 ONNX by istupakov,
+CC BY 4.0, through onnx-asr), language detected automatically. The text
+comes once, after the stop. The web interface has no dictation.
+
+- `desktop/src-tauri/src/dictation.js` defines `square-dictation`: the
+  button, the first-click and settings dialogs, the states. ⌘D (Ctrl+D on
+  Linux) starts and stops; while recording, Space or Enter stops instead of
+  typing or sending, and Escape cancels, unless it closes the field's `@`
+  menu. While transcribing, Enter waits. The key that stopped is swallowed
+  until it is released. Only trusted clicks and keys act: the elements have
+  no public method that does, the DOM functions they use are captured before
+  the page loads (also the getters that say which key was pressed), and each
+  request is signed (HMAC) and counted, so another script of the page can
+  neither make one nor send one again. Such a script could still place the
+  microphone under a real click. The script
+  computes the signature itself: a `CryptoKey` reaches a promise, which a
+  replaced `Promise.prototype.constructor` can read. For the same reason,
+  what a button does never goes through an array iterator. It polls the
+  worker's `level` once per frame for the volume, and gives the page one
+  `dictation` event with `{chat, text}`.
+  The same script defines `square-dictation-settings`, which
+  `Personalization.tsx` places.
+- `ChatView.tsx` places the element in the composer field and writes the
+  text at the caret (`writeDictated`). If the conversation was closed
+  meanwhile, the event goes to its microphone if it is open again, else to
+  the document, and the text to the end of that conversation's saved draft.
+  The element ends a recording when its conversation changes.
+- `dictation.rs` checks the window, the chat origin, the signature and the
+  request's count, opens the native folder pickers and runs requests one at
+  a time off the async runtime. A cancel, a page load and the app's exit kill
+  the worker. So does the end of a recording, or one that could not start,
+  which frees the model's memory.
+  A request that a later cancel has overtaken is refused, so the microphone
+  never opens after Escape.
+- `desktop/runtime/dictation.py`, copied into the bundle by `xtask`, owns
+  the microphone (PortAudio through sounddevice, 16 kHz mono, in memory
+  only) and the model. The microphone opens at once; a thread loads the model
+  meanwhile, then transcribes a piece as soon as 25 s have come, cut at the
+  quietest moment between 15 and 25 s. The model needs this: in one block its
+  memory grows with length, it drops whole sentences past a few minutes, and
+  onnx-asr refuses more than 400 s. If a piece fails, the others are still
+  written, with a notice. `level` also returns the text so far, which
+  `dictation.js` writes if the worker dies. The worker answers one JSON line per request
+  on a private copy of stdout, so a library that prints cannot
+  desynchronise it.
+
+The model is never downloaded without the user's click. It is looked for
+where it was chosen, in Square's data folder (or the folder chosen for the
+install) and in the Hugging Face download cache, never across the disk. Every
+file is checked by size and SHA-256 before first use; later uses skip the
+digest while size and modification times are unchanged. An external model
+is used in place and never moved or deleted. A download goes to a new hidden
+folder beside the target (`tempfile.mkdtemp`), recorded in the worker's
+settings before the first byte, then checked and renamed. The next attempt
+cleans an interrupted download through that record, if the recorded folder
+has the name `mkdtemp` gives it. Every cleanup goes through `discard`: it
+removes only the model's own files, then the folder if it is empty.
+**Delete current model** requires the record of a finished Square download and
+unchanged files. **Install** repairs an incomplete copy only under the same record.
+
+ONNX Runtime has no Intel macOS wheel, so the Intel build says dictation is
+unavailable. On Linux, sounddevice needs the system PortAudio
+(`libportaudio2`, a dependency of the deb package). macOS asks for
+microphone access with the text in `desktop/src-tauri/Info.plist`; under
+the hardened runtime it also requires the entitlement in
+`desktop/src-tauri/Entitlements.plist`, a file that must hold no XML comment.
+
 ### Hosted provider profiles (DeepInfra, OpenRouter, Mistral)
 
 Use explicit provider error identifiers for billing and service state.

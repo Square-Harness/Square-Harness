@@ -159,6 +159,12 @@ each file you installed.
   managed installation remains on disk without updates or package downloads.
 - Keep an unrelated sandboxed process active while cancelling a local job.
   Confirm the process survives and only the job’s descendants stop.
+- Dictate (not on an Intel Mac). Click the microphone, accept the download, and
+  allow the microphone when the system asks; if nothing records after that, click
+  again and note it. Speak, press Space: the text is at the cursor and not sent.
+  Then try Enter, Escape, two minutes of speech, unplugging or switching the
+  microphone while speaking, and refusing the permission in the system settings.
+  Afterwards no dictation process remains and the model's memory is free.
 
 - With a saved provider in the regular profile, open a separate Preview
   build. Check the flat icon, new folder prompt, empty provider setup and

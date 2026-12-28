@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 import { createElement, startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { api, ApiError, isFileQuote, type AskedQuestion, type CardAnswers, type CardRunState, type RunAction, type Chat, type ConversationState, type LiveStep, type LiveTurn, type OfficeOutput, type ReplyQuote, type RouteMode, type TranscriptItem, type TurnButton } from '../api'
 import { activeTasks, assistantStep, capacityFull, chatWork, commandActivity, taskById } from '../concurrency'
 import { assistantResumable, routeActivity } from '../assistant'
@@ -19,7 +20,7 @@ import { ModelMark, ThinkingLine } from '../components/ModelMark'
 import { PaneFigure } from '../components/Figures'
 import { ProjectSelector } from '../components/Projects'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
-import { callName, callPayload, coverOf, NOTES_EXCLUDED, typedCall, validCall, type ModeCall, workerName } from '../modeCalls'
+import { callName, callPayload, coverOf, NOTES_EXCLUDED, typedCall, updateCall, validCall, type ModeCall, workerName } from '../modeCalls'
 import { ProjectHero, ProjectLists, StartHero, TaskShowcase } from './StartPage'
 import { givesWay } from '../whatItCanDo'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
@@ -75,6 +76,18 @@ let carriedDraft: { destination: string | null; draft: string; attachments: stri
  * meanwhile hears how it ended, so that it neither offers the sent text again nor loses a failed message. */
 type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
 const SETTLED = 'square-message-settled'
+/** `text` put into a draft at `at`, a space apart from the words around it. */
+function withDictated(draft: string, at: number, text: string) {
+  const left = draft.slice(0, at), right = draft.slice(at)
+  const before = left && left.trimEnd() === left ? ' ' : '', after = right && right.trimStart() === right ? ' ' : ''
+  return { draft: left + before + text + after + right, caret: left.length + before.length + text.length }
+}
+// Desktop dictation whose conversation was closed before its text was ready: the text goes into the saved draft.
+globalThis.document?.addEventListener('dictation', (event) => {
+  if (event.target !== document) return
+  const { chat, text } = (event as CustomEvent<{ chat: string; text: string }>).detail, saved = loadDraft(chat)
+  saveDraft(chat, withDictated(saved, saved.length, text).draft)
+})
 /** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
 const unsent = (now: string, sent: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now)
 
@@ -212,6 +225,27 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const [draft, setDraft] = useState(() => kept?.draft || loadDraft(id))
   useEffect(() => { saveDraft(id, draft) }, [id, draft])
   const [selectedCall, setSelectedCall] = useState<ModeCall | null>(() => mode === 'free' ? typedCall(draft, true) : null)
+  /** Only the desktop shell defines this element (desktop/src-tauri/src/dictation.js): it records and transcribes. */
+  const dictation = globalThis.customElements?.get('square-dictation')
+  // The caret of a restored draft is at its start until the user clicks in it: dictated text goes to the end.
+  useLayoutEffect(() => {
+    const box = dictation && composer.current?.querySelector('textarea')
+    if (box && document.activeElement !== box) box.setSelectionRange(box.value.length, box.value.length)
+  }, [dictation])
+  /** The text goes where the caret is now, or after a message being sent, which then leaves the box. Selected text
+   * stays, and the caret of another field is left alone. */
+  const writeDictated = (text: string) => {
+    const box = composer.current?.querySelector('textarea'), now = box ? box.value : draft
+    const next = withDictated(now, box && !sending ? box.selectionEnd : now.length, text)
+    flushSync(() => {
+      setDraft(next.draft)
+      setSelectedCall((call) => updateCall(now, next.draft, call))
+    })
+    const active = document.activeElement
+    if (!box || active !== box && active?.matches('input, textarea, [contenteditable]')) return
+    box.focus()
+    box.setSelectionRange(next.caret, next.caret)
+  }
   const [attachments, setAttachments] = useState<string[]>(kept?.attachments || [])
   // Passages of replies, and of files in the viewer beside the conversation, quoted in the next message (Reply,
   // components/ReplyQuote.tsx, FileQuote.tsx), shared with the viewer (quoteDrafts.ts); the quote whose chip was
@@ -1019,7 +1053,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         <PinnedImages key="pinned" paths={attachments} pending={staged.current} onRemove={sending ? undefined : detach} />
         {hasImages && app.status?.image_support === false && <p key="images" className="error-note">This model cannot read images. Remove the images or use a vision-capable model.</p>}
         {/* While work runs, Enter still sends a message, but nothing is drawn for it: the field ends at Pause and Stop. */}
-        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '')} ref={fieldBox}>
+        <div key="field" className={'composer-field' + (!start && keyed ? ' composer-field-keyed' : '') + (dictation ? ' composer-field-dictation' : '')} ref={fieldBox}>
           {free ? <ModeMessage value={draft} onChange={setDraft} call={selectedCall} onCall={setSelectedCall}
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
               : free && (conversation?.busy || conversation?.step?.live) ? 'You can still chat with Square Harness while a process is running.' : undefined}
@@ -1058,6 +1092,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             </button>
           )}
           </div>}
+          {dictation && createElement('square-dictation', { key: 'dictation', chat: id || '',
+            ondictation: (event: CustomEvent<{ text: string }>) => writeDictated(event.detail.text) })}
         </div>
         {start && chips}
         </div>

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The desktop app can dictate a message: click the microphone in the message field (or press ⌘D, Ctrl+D on Linux),
+  speak, then press Space or Enter. The text appears at the cursor and is not sent; Escape cancels. Speech is transcribed
+  on the computer, offline, by NVIDIA's Parakeet TDT 0.6B V3 model (660 MB, downloaded once when you agree) or by a copy
+  you already have, and the model leaves memory after each dictation. Personalization shows the model in use and its
+  folder, and lets you change, install or delete it (Square only deletes a copy it installed). Not available on Intel Macs.
+
 ## 1.6.0 — 2026-12-26
 
 - A review shows when proofs were left unchecked. In Square Code, command

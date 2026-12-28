@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 #[cfg(not(target_os = "linux"))]
 use tauri::webview::DownloadEvent;
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 use tauri_plugin_opener::OpenerExt;
 use url::{Origin, Url};
@@ -75,6 +75,11 @@ pub fn build<'a>(
         .title("Square Harness")
         .inner_size(1280.0, 860.0)
         .min_inner_size(420.0, 480.0)
+        // Dictation records in its own worker (dictation.rs). A page never gets the microphone or the camera.
+        .on_permission_request(|_, kind| match kind {
+            PermissionKind::Microphone | PermissionKind::Camera => PermissionResponse::Deny,
+            _ => PermissionResponse::Default,
+        })
         .on_navigation(move |url| match route(url, &nav_origin) {
             Route::Inside => true,
             Route::Browser => {

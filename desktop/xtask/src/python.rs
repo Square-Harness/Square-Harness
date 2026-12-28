@@ -258,6 +258,7 @@ from importlib.metadata import distribution
 for package in ('pypdf','openpyxl','python-docx','xlsxwriter','defusedxml'):
     assert distribution(package).version
 import square_desktop, github_read, square_compatible, square_inspection, square_git, square_files
+import dictation
 import square_changes, square_journal, square_review, square_events
 assert github_read.schema()['function']['name'] == 'github_read'
 assert files('mathagent').joinpath('desktop_launch.json').is_file()
@@ -358,6 +359,7 @@ pub fn build(desktop: &Path, target: &str) -> Result<()> {
     for module in [
         "square_desktop.py",
         "github_read.py",
+        "dictation.py",
         "square_compatible.py",
         "square_inspection.py",
         "square_git.py",

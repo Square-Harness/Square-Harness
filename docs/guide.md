@@ -1239,6 +1239,36 @@ Completion sends no automatic reply. After restarting, a saved record may
 show only that the job started. The standalone web server and terminal
 have no desktop command tools. Python Lab retains its own sandbox and limits.
 
+**Dictation.** On a Mac with Apple silicon and on Linux, you can dictate a
+message instead of typing it. Click the microphone at the end of the message
+field, or press ⌘D (Ctrl+D on Linux), and speak French, English or another
+language the model knows. While it records, the microphone turns ink blue
+and bars beside it follow the volume it hears. Press Space, Enter, ⌘D or the
+microphone again to stop. A second or two later the text appears at the
+cursor. It is not sent, so you can correct it first. Escape cancels and
+leaves your draft as it was. You can speak for as long as you like.
+
+- **The first click** records nothing. It asks which speech model to use. If
+  Square Harness finds the Parakeet model on your computer, it offers to use
+  it where it is. Otherwise it offers to download it once (660 MB, the same
+  space on disk). **Change folder** picks where it goes; **Use an existing
+  model…** picks a copy you already have. Nothing is downloaded until you
+  click.
+- **Your voice stays on your computer.** It is transcribed there, even
+  offline, kept in memory only and never saved or sent to your model
+  provider. The first dictation asks for access to the microphone.
+- **Mathematics** comes out as words ("x au carré", "x squared"). Check
+  proper names and single letters, which the model mishears most often.
+- **Memory.** A dictation takes about 1.5 GB of memory, freed when it ends.
+- **Settings** are under **Personalization**, or a right-click on the
+  microphone: the model in use and its folder, **Show in Finder**, **Change
+  model** and **Forget this model**. Forgetting offers **Stop using this
+  model**, which keeps its files, or **Delete current model**, only for a copy
+  Square Harness downloaded itself. A copy you chose elsewhere is never
+  deleted.
+- Dictation is not available on Intel Macs. On Linux it needs PortAudio
+  (`libportaudio2`), which the `.deb` installs.
+
 **The Workspace menu.**
 
 - **Change Folder…** switches to another work folder, keeping your connection.
