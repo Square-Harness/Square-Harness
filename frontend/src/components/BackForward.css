@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+.work-places { flex: none; align-self: center; display: flex; margin: -8px 2px 0 -8px; }
+.work-panel-head .work-places .icon-btn { width: 24px; }
+.work-places .icon-btn[aria-disabled=true] { opacity: .4; cursor: default; background: none; }
+/* In a narrow notebook the name of the open file needs this room more: the shortcuts still work. */
+.work-panel-bar:has(.work-places) { container: notebook-bar / inline-size; }
+@container notebook-bar (max-width: 430px) { .work-places { display: none; } }

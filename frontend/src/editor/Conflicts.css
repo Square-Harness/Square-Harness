@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+/* The conflicts of a merge in a file (Conflicts.tsx), in the desktop app. */
+.conflict-choice { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 6px 1px; font: var(--small); color: var(--text-2); }
+.conflict-choice button { padding: 1px 0; border: 0; border-radius: 4px; background: none; color: var(--ink); font: var(--small); font-weight: 700; cursor: pointer; }
+.conflict-choice button:hover { text-decoration: underline; }
+.conflict-choice button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.cm-line.conflict-mark { background: var(--track); color: var(--text-3); }
+.cm-line.conflict-mine { background: var(--green-soft); }
+.cm-line.conflict-theirs { background: var(--code-bg); }
+.cm-line.conflict-base { background: var(--ochre-soft); }
+.conflict-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 5px 12px; border-bottom: 1px solid var(--line); background: var(--sheet); color: var(--text); font: var(--small); }

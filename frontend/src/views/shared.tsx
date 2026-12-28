@@ -478,6 +478,7 @@ function stepLine(name: string, args: Record<string, unknown>, receipt: Record<s
     case 'start_writeup': return did('Start') + ' the planned write-up'
     case 'change_file_plan': return did('Note') + ' what your message changes for the file'
     case 'propose_changes': return did('Propose') + ' edits' + (text('description') ? ': ' + short(text('description')) : '')
+    case 'propose_commit': return did('Propose') + ' a commit'
     case 'update_plan': return did('Update') + ' its list of steps'
     case 'present_plan': return did('Propose') + ' a plan'
     case 'report_code_findings': return did('Report') + ' the findings of a review'

@@ -30,6 +30,9 @@ export const NotebookIcon = (p: IconProps) => <Icon {...p}>
 </Icon>
 export const MenuIcon = (p: IconProps) => <Icon {...p}><path d="M4 7h16M4 12h16M4 17h16" /></Icon>
 export const PlusIcon = (p: IconProps) => <Icon {...p}><path d="M12 5v14M5 12h14" /></Icon>
+export const MinusIcon = (p: IconProps) => <Icon {...p}><path d="M5 12h14" /></Icon>
+/** A branch of a Git repository. */
+export const BranchIcon = (p: IconProps) => <Icon {...p}><circle cx="7" cy="5.5" r="2.2" /><circle cx="7" cy="18.5" r="2.2" /><circle cx="17" cy="8.5" r="2.2" /><path d="M7 8v8M17 11c0 4-10 2-10 5" /></Icon>
 export const PauseIcon = (p: IconProps) => <Icon {...p}><path d="M9 6v12M15 6v12" /></Icon>
 // A filled square, the notebook's end-of-proof mark: stop for good.
 export const StopIcon = (p: IconProps) => <Icon {...p}><rect x="6.5" y="6.5" width="11" height="11" rx="1" fill="currentColor" /></Icon>
@@ -66,6 +69,8 @@ export const OutlineIcon = (p: IconProps) => <Icon {...p}><path d="M4 6h1M8 6h12
 export const PanelRightIcon = (p: IconProps) => <Icon {...p}><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M14.5 4.5v15" /><path d="M8 10l2 2-2 2" /></Icon>
 /** Two arrows pointing outwards, to the top right and the bottom left: expand a panel. */
 export const ExpandIcon = (p: IconProps) => <Icon {...p}><path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6" /></Icon>
+/** A frame in two halves: two files side by side. */
+export const SideBySideIcon = (p: IconProps) => <Icon {...p}><path d="M3 5h18v14H3zM12 5v14" /></Icon>
 /** The same arrows pointing inwards: bring an expanded panel back to its size. */
 export const RestoreIcon = (p: IconProps) => <Icon {...p}><path d="M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5" /></Icon>
 /** A ring binder, spine and rings at the left: a project, as distinct from the workspace folder. */

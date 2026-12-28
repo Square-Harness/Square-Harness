@@ -7,9 +7,17 @@ The private folder is supplied by the native application, per chat and binding.
 A journal entry records intent before the first write. Each file gets a durable
 pending record before the atomic rename. Interrupted work is observed, never
 replayed from a saved request. Git and the shell are not involved.
+
+`save`, `create` and `rename` are the user's own actions. A save replaces the file in the same way. They leave no entry:
+they are not changes of the Assistant's, to list or to undo. A rename leaves a note (`.moved`), so that the changes still
+to review follow the file. What the user undoes or redoes is an entry too, marked `by`: see square_review_state.py.
+
+What a command changed is an entry marked `by: command`, written by square_snapshot.py from the photo it took before. All
+that Square itself writes while a photo is open is told to it (`_aside`), so that it is never taken for the command's.
 """
 
 from contextlib import contextmanager, ExitStack, suppress
+import codecs
 import ctypes
 import errno
 import fcntl
@@ -19,22 +27,31 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import sys
 import tempfile
 import threading
 import time
-from unicodedata import normalize
 from uuid import uuid4
 
+from mathagent.revisions import typed_version
 from mathagent.source_views.changes import _lines, _matcher, restore
 from mathagent.source_views.contracts import Selection, Target, path_valid, valid_digest
-from mathagent.tools import MAX_BYTES
-from square_files import Files, _DIR, _OPEN, _directory, _identity, _kind, _protected, _version
+from mathagent.tools import MAX_BYTES, decode_text
+from square_files import Files, _DIR, _OPEN, _directory, _identity, _kind, _protected, _version, same_name
 
 
 _lock = threading.RLock()
+
+
+# A record that cannot be read or does not have the expected shape. It must stop nothing but itself.
+MALFORMED = (OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
+class Changed(ValueError):
+    """The file is no longer the one the user was shown. Nothing was written."""
 
 
 def _require(condition, reason='The file or folder changed. Review the current files again.'):
@@ -65,17 +82,39 @@ def _image(pair):
     return {'digest': _digest(data), 'mode': mode}
 
 
-def _validate(paths):
+def _validate(paths, directory=False):
     # Reject even partial case/normalization aliases, including missing ancestors.
     seen = {}
     for path in sorted(paths):
-        _require(path_valid(path) and not _protected(path), 'Invalid or protected target.')
+        _require(path_valid(path) and not _protected(path, directory), 'Invalid or protected target.')
         key = ''
         parts = path.split('/')
         for i, part in enumerate(parts):
-            key += '/' + normalize('NFD', part).casefold()
+            key += '/' + same_name(part)
             value = (part, i == len(parts) - 1)
             _require(seen.setdefault(key, value) == value, 'Conflicting file or folder paths.')
+
+
+def _new_name(path, directory):
+    """A path the user typed, for something that is not there yet."""
+    _require(path_valid(path) and path.rpartition('/')[2].strip() and path.isprintable(), 'This name cannot be used.')
+    _require(not _protected(path, directory), 'Square leaves this name out: it is one of Git’s own files, dependencies, build output or '
+                                              'files that may hold secrets, which it does not create here.')
+
+
+def _typed(name, pair, text=None):
+    """The bytes of an existing file once the page's `text` replaces its own. Without `text`, only check that this file
+    can be edited there: typed back to what it was, it must be the same file, byte for byte."""
+    data, mode = pair
+    _require(mode & 0o200, 'This file is write-protected.')
+    shown, encoding = decode_text(data, name)
+    _require(encoding is None, 'Square writes only UTF-8 files here.')
+    _require(typed_version(shown.replace('\r\n', '\n').replace('\r', '\n'), data, name) == data,
+             'Square could not write this file back exactly as it is.')
+    if text is not None:
+        data = typed_version(text, data, name)
+        _check_data(data, mode)
+    return data
 
 
 def _rename(src, name, dst, target, exchange):
@@ -108,6 +147,33 @@ def _check_volume(fd):
     _require(lasting and exchange == 0xc0000,
              'The format of this disk does not support safe edits. Move the project to an APFS disk, '
              'or export the patch.')
+
+
+def owner(storage, chat):
+    """What the private folder of a conversation says of whose it is, without saying it."""
+    return sha256(json.dumps([str(storage), chat]).encode()).hexdigest()
+
+
+def private_folder(profile, storage, chat, root, folder):
+    """Where the journal of a conversation and its linked folder is. The identity of the folder holds a device number,
+    which can change at a restart. This name does not."""
+    key = sha256(json.dumps([str(storage), chat, str(root), folder]).encode()).hexdigest()
+    return Path(profile) / ('changes-' + key)
+
+
+def place(root, folder):
+    """The name, in a photo, of the folder it is of."""
+    return sha256(json.dumps([str(root), folder]).encode()).hexdigest()
+
+
+def file_stamp(info):
+    """Whether a file is still the very same, without reading it."""
+    return [info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_mode]
+
+
+def born(info):
+    """When a file was made, in nanoseconds, or its last change where the disk does not say."""
+    return int(getattr(info, 'st_birthtime', info.st_mtime) * 10**9)
 
 
 def _sync(folder):
@@ -269,48 +335,67 @@ def _inverse(original, applied, current):
 
 
 class Journal:
-    def __init__(self, directory, root, identity, authorize, *, folder, before_write=None):
+    def __init__(self, directory, root, identity, authorize, *, folder, before_write=None, nested=False, owner=None):
         self.directory = Path(directory)
         self.root = Path(root)
         # Live checks use the device number too. Records keep inodes only, since every entry is on
         # the volume of the root, and `folder`, the native name of this folder across restarts.
         self.identity = tuple(identity)
         self.folder = folder
+        self.nested = nested  # a repository inside the linked folder, whose private directory it shares
+        self.owner = owner  # see `owner` above: what tells this directory from others once the conversation is deleted
         self._authorize = authorize
         self.before_write = before_write
+        self._dates = {}  # when each record was created, which never changes
         self.files = Files(self.root, Selection('local', (Target('', 'tree'),)), authorize,
                            lambda paths: set(), identity=self.identity)
 
     def authorize(self):
         _require(self._authorize() is not False, 'This folder permission is no longer available.')
 
+    def _private(self, write):
+        """Check the journal's directory. `write`: make it when there is none."""
+        private = self.directory.resolve()
+        _require(private.is_absolute() and not private.is_relative_to(self.root)
+                 and not self.root.is_relative_to(private), 'The journal must be outside the linked folder.')
+        if write:
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.directory.exists():
+            info = self.directory.lstat()
+            _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                     and not info.st_mode & 0o077, 'A private journal directory is required.')
+            fd = os.open(self.directory, _DIR)
+            try:
+                _plain_access(fd)
+            finally:
+                os.close(fd)
+            if write and self.owner and not (self.directory / 'chat').exists():
+                with suppress(OSError):  # without it, `erase` in square_changes.py finds this directory by its records
+                    _persist(self.directory / 'chat', self.owner.encode())
+
     @contextmanager
-    def _locked(self, *, write=False):
+    def _locked(self, *, write=False, wait=None):
+        """`wait`: seconds after which a folder that another process holds is given up. None: until it is free."""
         self.authorize()
         # Directory lock also covers other chats/processes linked to this root.
         with _lock, self.files._root() as root:
-            fcntl.flock(root, fcntl.LOCK_EX)
-            self.authorize()
-            private = self.directory.resolve()
-            _require(private.is_absolute() and not private.is_relative_to(self.root)
-                     and not self.root.is_relative_to(private), 'The journal must be outside the linked folder.')
-            if write:
-                self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if self.directory.exists():
-                info = self.directory.lstat()
-                _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
-                         and not info.st_mode & 0o077, 'A private journal directory is required.')
-                fd = os.open(self.directory, _DIR)
+            end = None if wait is None else time.monotonic() + wait
+            while True:
                 try:
-                    _plain_access(fd)
-                finally:
-                    os.close(fd)
+                    fcntl.flock(root, fcntl.LOCK_EX | (0 if end is None else fcntl.LOCK_NB))
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > end:
+                        raise
+                    time.sleep(.01)
+            self.authorize()
+            self._private(write)
             yield
 
     @contextmanager
-    def _parent(self, path, create=None, expected=None):
+    def _parent(self, path, create=None, expected=None, directory=False):
         """Check exact spelling, all ancestors and the root again on exit."""
-        _validate([path])
+        _validate([path], directory)
         parts = path.split('/')
         with self.files._root() as fd, ExitStack() as stack:
             parents = []
@@ -378,7 +463,68 @@ class Journal:
         return self.directory / (operation_id + '.json')
 
     def _save(self, record):
-        _persist(self._path(record['operation_id']), _encode(record))
+        # The note of a save in progress is not an entry: nothing lists it.
+        path = self._path(record['operation_id'])
+        _persist(path.with_suffix('.saving') if record.get('saving') else path, _encode(record))
+
+    def notes(self, *kinds):
+        """Every record of these kinds, whole or not."""
+        return [p for p in self.directory.glob('*') if p.suffix in kinds and re.fullmatch('[0-9a-f]{32}', p.stem)]
+
+    def clock(self):
+        """A date after every record so far: they are read back in order, and the clock of the computer can go back."""
+        for note in self.notes('.json', '.keep', '.moved'):
+            if note.name not in self._dates:
+                with suppress(*MALFORMED):
+                    created = json.loads(note.read_bytes())['created']
+                    self._dates[note.name] = created if type(created) is int else 0
+        latest = max(self._dates.values(), default=0)
+        return max(time.time_ns(), latest + 2)  # 2: `_aside` puts what came just before a record between the two
+
+    # The commands running in this folder (square_snapshot.py)
+
+    def photos(self):
+        """The open photos of this folder, whichever conversation runs the command."""
+        if self.nested:
+            return []
+        return [mark.parent for mark in self.directory.parent.glob('changes-*/photo-*/' + place(self.root, self.folder))]
+
+    def _tell(self, photo, events, pairs=(), at=None):
+        """Add what just happened to a photo. What cannot be told makes the photo useless: what the command did is then listed
+        without Undo, rather than with one that would erase what is written here."""
+        there = self if photo.parent == self.directory else Journal(
+            photo.parent, self.root, self.identity, self._authorize, folder=self.folder)
+        try:
+            for pair in pairs:
+                if pair is None or not (there.directory / _digest(pair[0])[7:]).exists():
+                    there._store(pair)
+            last = max((int(note.stem) for note in photo.glob('*.event')), default=0)
+            note = photo / f'{last + 1:08}.event'
+            at = at if at and there is self else there.clock()
+            _persist(note, _encode([dict(event, at=at) for event in events]))
+            return note
+        except (OSError, ValueError):
+            (photo / 'state.json').unlink(missing_ok=True)
+
+    @contextmanager
+    def _aside(self, path, pair, at=None):
+        """Around a write of Square's own: tell the open photos what the file held just before, which may be the work of
+        the command, and what is written, which is not. `at`: the date of the record that this write belongs to."""
+        photos, notes = self.photos(), []
+        if photos:
+            found, seen = self._observe(path)
+            event = dict(path=path, seen=_image(seen), written=_image(pair), when=found.get('changed'),
+                         born=born((self.root / path).lstat()) if seen else None)
+            notes = [self._tell(photo, [event], (seen, pair), at) for photo in photos]
+        try:
+            yield
+        except (ValueError, OSError):
+            # In doubt, it stays told: the text of the user's is then never given to the command.
+            with suppress(ValueError, OSError):
+                if notes and _unchanged(self._observe(path)[0], found):
+                    for note in filter(None, notes):
+                        note.unlink(missing_ok=True)
+            raise
 
     def _store(self, pair):
         image = _image(pair)
@@ -515,8 +661,12 @@ class Journal:
                         return _copy_attributes(source, target)
                     finally:
                         os.close(source)
-        with suppress(FileNotFoundError), open(self._kept(record, path), 'rb') as kept:
-            _copy_attributes(kept.fileno(), target)
+        # `attributes`: the operation that deleted this file, and the name it had then, when this one puts it back.
+        deleted = record['metadata'].get('attributes')
+        for kept in (self._kept(record, path), deleted and self._kept({'operation_id': deleted[0]}, deleted[1])):
+            if kept:
+                with suppress(FileNotFoundError), open(kept, 'rb') as source:
+                    return _copy_attributes(source.fileno(), target)
 
     def _prepare(self, record, path, pair, goal, parent, leaf, temporary):
         """Write the new file, with the group, permissions and attributes of the old one, beside it."""
@@ -530,7 +680,7 @@ class Journal:
                 self._attributes(record, path, fd)
                 source = path if goal is not None else next(
                     (src for src, dst in record['metadata'].get('moves', ()) if dst == path), path)
-                group = record['entries'][source]['before'].get('group')
+                group = record['entries'][source]['before'].get('group') or record['metadata'].get('group')
                 if group is not None and os.fstat(fd).st_gid != group:
                     try:
                         os.fchown(fd, -1, group)
@@ -549,6 +699,11 @@ class Journal:
         return after
 
     def _commit(self, record, path, before, pair, goal):
+        # A new entry comes after what a running command had already done to the file.
+        with self._aside(path, pair, None if goal is not None or record.get('saving') else record['created'] - 1):
+            self._exchange(record, path, before, pair, goal)
+
+    def _exchange(self, record, path, before, pair, goal):
         self.authorize()
         if goal is None and self.before_write is not None:
             _require(self.before_write(path) is not False, 'This target is no longer permitted.')
@@ -589,6 +744,17 @@ class Journal:
                 os.fsync(temporary)
         _require(self._resolve(record))
 
+    def _remove_empty(self, parent, leaf, identity):
+        self.authorize()
+        try:
+            if os.stat(leaf, dir_fd=parent, follow_symlinks=False).st_ino != identity:
+                return False
+            os.rmdir(leaf, dir_fd=parent)
+        except OSError:
+            return False  # Nonempty or changed outside the transaction.
+        os.fsync(parent)
+        return True
+
     def _prune(self, record, paths):
         # A create may also have introduced missing ancestors. Only remove
         # empty directories created by this operation, deepest first.
@@ -598,15 +764,8 @@ class Journal:
             with self._parent(folder) as (parent, leaf, _):
                 if parent is None:
                     continue
-                self.authorize()
-                try:
-                    info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
-                    if info.st_ino != record['made'][folder]:
-                        continue
-                    os.rmdir(leaf, dir_fd=parent)
-                except OSError:
-                    continue  # Nonempty or changed outside the transaction.
-                os.fsync(parent)
+                if not self._remove_empty(parent, leaf, record['made'][folder]):
+                    continue
                 del record['made'][folder]
                 for path, entry in record['entries'].items():
                     if path.startswith(folder + '/') and entry.get('undone'):
@@ -646,6 +805,15 @@ class Journal:
             return result
         return self._receipt(record)
 
+    @staticmethod
+    def _outcome(rows):
+        states = {row['status'] for row in rows}
+        if states & {'conflict', 'unknown'} or ('unchanged' in states and states & {'applied', 'partial'}):
+            return 'needs_recovery'
+        if 'undone' in states and not states & {'applied', 'partial'}:
+            return 'undone'
+        return states.pop() if len(states) == 1 else 'partial'
+
     def _receipt(self, record):
         rows = []
         pending = record.get('pending')
@@ -672,14 +840,7 @@ class Journal:
             rows.append(dict(path=path, before=before['digest'], after=after['digest'],
                              actual=current and current['digest'], status=status, undone='undone' in entry,
                              can_undo=bool(not pending and 'current' in entry and not entry.get('undone'))))
-        states = {row['status'] for row in rows}
-        if states & {'conflict', 'unknown'} or ('unchanged' in states and states & {'applied', 'partial'}):
-            status = 'needs_recovery'
-        elif 'undone' in states and not states & {'applied', 'partial'}:
-            status = 'undone'
-        else:
-            status = states.pop() if len(states) == 1 else 'partial'
-        result = dict(operation_id=record['operation_id'], status=status, metadata=record['metadata'],
+        result = dict(operation_id=record['operation_id'], status=self._outcome(rows), metadata=record['metadata'],
                       files=rows, created=record['created'])
         if pending:
             result['recovery_path'] = str(Path(pending['path']).parent / pending['stage'])
@@ -723,43 +884,485 @@ class Journal:
             return self._receipt(record), patch.decode('utf-8')
 
     def list(self):
+        """The Assistant's changes, latest first. An entry that cannot be read is said to be so, and hides no other."""
         with self._locked():
-            records = [self._receipt(self._load(p.stem)) for p in self.directory.glob('*.json')
-                       if re.fullmatch('[a-f0-9]{32}', p.stem)]
-            return sorted(records, key=lambda r: r['created'], reverse=True)
+            records, undos = [], {}
+            for note in self.notes('.json'):
+                try:
+                    record = self._load(note.stem)
+                    if by := record['metadata'].get('by'):
+                        if by == 'undo':  # in To review, whose undo is an operation of its own
+                            for path, entry in record['entries'].items():
+                                if 'current' in entry:
+                                    undos[path] = max(undos.get(path, 0), record['created'])
+                        continue  # what the user undid or redid
+                    records.append(self._receipt(record))
+                except MALFORMED:
+                    self.authorize()  # a permission withdrawn is not a damaged entry
+                    with suppress(OSError):
+                        records.append(dict(
+                            operation_id=note.stem, status='needs_recovery', files=[], created=note.lstat().st_mtime_ns,
+                            metadata=dict(description='This entry of the change journal cannot be read.', turn_id='',
+                                          kinds={}, moves=[], additions=0, deletions=0)))
+            records.sort(key=lambda r: r['created'], reverse=True)
+            self._reviewed(records, undos)
+            return records
+
+    def _reviewed(self, records, undos):
+        """A change taken back whole in To review is undone in its own record too: the file is as this change found it,
+        or as an earlier one did that is undone with it. `undos`: the latest of those undos, by path."""
+        gone = {}
+        for record in reversed(records):
+            for row in record['files']:
+                path = row['path']
+                if (row['status'] == 'conflict' and row['can_undo'] and undos.get(path, 0) > record['created']
+                        and row['before'] in (row['actual'], gone.get(path, ''))):
+                    row.update(status='undone', undone=True, can_undo=False)
+                    gone[path] = row['after']
+                    record['status'] = self._outcome(record['files'])
 
     def apply(self, operation_id, before, after, metadata):
         _require(before and before.keys() == after.keys(), 'Each changed path needs an explicit precondition.')
+        with self._locked(write=True):
+            return self._apply(operation_id, before, after, metadata)
+
+    def _apply(self, operation_id, before, after, metadata):
         _validate(after)
         images = {path: _image(pair) for path, pair in after.items()}
         fingerprint = _digest(_encode([before, images, metadata]))
+        with self.files._root() as root:
+            _check_volume(root)
+        if self._path(operation_id).exists():
+            record = self._load(operation_id)
+            _require(record['request'] == fingerprint, 'This operation ID already refers to another change.')
+            if record.get('retained'):
+                record = self._load(operation_id, recover=True)
+            return self._receipt(record)
+        entries = {}
+        before = dict(before)
+        for path, pair in after.items():
+            # Looking at a file before approving its change can update its dates.
+            found, current = self._observe(path)
+            _require(_unchanged(found, before[path]))
+            before[path] = found
+            _require(current != pair and (current is None or pair is None or current[1] == pair[1]),
+                     'A change must preserve the permissions of an existing file.')
+            entries[path] = dict(before=before[path], after=images[path], goal=self._store(current))
+            self._store(pair)
+        for src, dst in metadata.get('moves', []):
+            _require(src in after and dst in after and after[src] is None and after[dst] is not None,
+                     'Incomplete move.')
+        record = dict(operation_id=operation_id, created=self.clock(), root=str(self.root),
+                      folder=self.folder, metadata=metadata, request=fingerprint, entries=entries, made={})
+        self._save(record)
+        return self._run(record, before, after)
+
+    def keeps(self, path, before, after):
+        """Refuse what `apply` could not write, or give back, for this text of the user's (a discard in Git's panel)."""
+        _validate([path])
+        for data, mode in (before, after):
+            _check_data(data, mode)
+        with self.files._root() as root:
+            _check_volume(root)
+
+    def _attempt(self, operation_id, before, after, metadata):
+        """Apply a change of the user's own, under the lock. Whether it is written, and what went wrong if anything did:
+        an answer without an error does not mean that it is written, and what fails once it is does not undo it."""
+        reason = ''
+        try:
+            reason = self._apply(operation_id, before, after, metadata).get('reason', '')
+        except (OSError, ValueError) as error:
+            reason = getattr(error, 'strerror', None) or str(error)
+        with suppress(*MALFORMED):
+            record = self._load(operation_id, recover=True)
+            return all('current' in entry for entry in record['entries'].values()), reason
+        return False, reason
+
+    def discard(self, operation_id, path, before, after, conflict=None):
+        """Write `after` in the place of the user's own text `before`, which `discards` lists until it is given back.
+        `conflict`: the one in Git that this resolved, which comes back with the text."""
         with self._locked(write=True):
+            seen, pair = self._observe(path)
+            _require(pair == before)
+            return self._attempt(operation_id, {path: seen}, {path: after}, {
+                'by': 'discard', 'description': '', 'turn_id': '', 'moves': [], 'kinds': {path: 'discard'},
+                'additions': 0, 'deletions': 0, **({'conflict': conflict} if conflict else {})})
+
+    def give_back(self, operation_id):
+        """Undo a discard. Whether the text is back, and what went wrong, by the rule of `_attempt`."""
+        try:
+            reason = self.undo(operation_id).get('reason', '')
+        except OSError as error:
+            reason = error.strerror or str(error)
+        with suppress(*MALFORMED), self._locked():
+            record = self._load(operation_id, recover=True)
+            return all(entry.get('undone') for entry in record['entries'].values()), reason
+        return False, reason
+
+    def _discarded(self, operation_id):
+        """The one file of a discard, whose text was not given back. The user undoes nothing else from Git's panel."""
+        record = self._load(operation_id)
+        _require(record['metadata'].get('by') == 'discard', 'This is not a discard.')
+        (path, entry), = record['entries'].items()
+        _require(not entry.get('undone'), 'This was given back already.')
+        return record, path, entry
+
+    def discarded(self, operation_id):
+        with self._locked():
+            return self._discarded(operation_id)[1]
+
+    def discarded_conflict(self, operation_id):
+        """The conflict to put back in Git before this text, None when there is none or the text cannot come back."""
+        with self._locked():
+            record, path, entry = self._discarded(operation_id)
+            ready = 'current' in entry and _unchanged(self._observe(path)[0], entry['current'])
+            return record['metadata'].get('conflict') if ready else None
+
+    def discarded_text(self, operation_id):
+        """The text that a discard replaced, to read when it can no longer be put back in its file."""
+        with self._locked():
+            _, path, entry = self._discarded(operation_id)
+            return path, self._pair(entry['before'])[0].decode('utf-8')
+
+    def discards(self):
+        """The texts that a discard replaced in this folder and that were not given back, the latest first. `ready`: the
+        file is still as the discard left it. And how many entries cannot be read: they hide no other."""
+        with self._locked():
+            found, unreadable = [], 0
+            for note in self.notes('.json'):
+                try:
+                    if json.loads(note.read_bytes())['metadata'].get('by') != 'discard':
+                        continue
+                    record = self._load(note.stem)
+                    (path, entry), = record['entries'].items()
+                    # In doubt, it is listed: the text can be read.
+                    if entry.get('undone') or 'current' not in entry and not record.get('pending'):
+                        continue
+                    now = None
+                    with suppress(OSError, ValueError):
+                        now = self._observe(path)[0]
+                    found.append(dict(operation=note.stem, path=path, created=record['created'],
+                                      ready=now is not None and 'current' in entry and _unchanged(now, entry['current'])))
+                except MALFORMED:
+                    self.authorize()  # a permission withdrawn is not a damaged entry
+                    unreadable += 1
+            return sorted(found, key=lambda row: row['created'], reverse=True), unreadable
+
+    def fixed(self, path):
+        """Why `save` would refuse this file whatever the text, '' when it can be edited."""
+        try:
+            with self._parent(path) as (parent, leaf, _):
+                _require(parent is not None, 'This file is no longer in the folder.')
+                pair = _read(parent, leaf)[1]
+                _require(pair is not None, 'This file is no longer in the folder.')
+                _typed(leaf, pair)
+                _check_volume(parent)
+                _require(os.access('.', os.W_OK, dir_fd=parent), 'The folder of this file is write-protected.')
+        except UnicodeDecodeError:
+            return 'Square writes only UTF-8 files here.'
+        except (ValueError, OSError) as error:
+            return str(error)
+        return ''
+
+    def save(self, path, digest, text, breaks='', mode=0o644, mark=False):
+        """Replace the file whose digest the user was shown by the text they typed in it, and give the new bytes. Digest
+        None: the file is gone, and they put it back with the line breaks, the permissions and the byte-order mark it had
+        (`breaks`, `mode`, `mark`), never over another one."""
+        _require((digest is None or isinstance(digest, str)) and isinstance(text, str), 'Invalid save request.')
+        _require(len(text) <= MAX_BYTES, 'This text exceeds the text file budget.')
+        _validate([path])
+        with self._locked(write=True):
+            self._settle()
+            before, pair = self._observe(path)
+            if before['digest'] != digest:
+                raise Changed('This file is no longer in the folder.' if pair is None else 'This file changed on disk.')
+            if pair is None:
+                data = text.replace('\n', {'crlf': '\r\n', 'cr': '\r'}.get(breaks, '\n')).encode()
+                data = codecs.BOM_UTF8 + data if mark else data
+                _check_data(data, mode)
+            else:
+                data = _typed(path.rpartition('/')[2], pair, text)
+                if data == pair[0]:
+                    return data
             with self.files._root() as root:
                 _check_volume(root)
-            if self._path(operation_id).exists():
-                record = self._load(operation_id)
-                _require(record['request'] == fingerprint, 'This operation ID already refers to another change.')
-                if record.get('retained'):
-                    record = self._load(operation_id, recover=True)
-                return self._receipt(record)
-            entries = {}
-            before = dict(before)
-            for path, pair in after.items():
-                # Looking at a file before approving its change can update its dates.
-                found, current = self._observe(path)
-                _require(_unchanged(found, before[path]))
-                before[path] = found
-                _require(current != pair and (current is None or pair is None or current[1] == pair[1]),
-                         'A change must preserve the permissions of an existing file.')
-                entries[path] = dict(before=before[path], after=images[path], goal=self._store(current))
-                self._store(pair)
-            for src, dst in metadata.get('moves', []):
-                _require(src in after and dst in after and after[src] is None and after[dst] is not None,
-                         'Incomplete move.')
-            record = dict(operation_id=operation_id, created=time.time_ns(), root=str(self.root),
-                          folder=self.folder, metadata=metadata, request=fingerprint, entries=entries, made={})
-            self._save(record)
-            return self._run(record, before, after)
+            after = data, pair[1] if pair else mode
+            record = dict(operation_id=uuid4().hex, saving=True, created=time.time_ns(), root=str(self.root),
+                          folder=self.folder, metadata={}, made={},
+                          entries={path: dict(before=before, after=_image(after), goal=None)})
+            note = self._path(record['operation_id']).with_suffix('.saving')
+            try:
+                self._commit(record, path, before, after, None)
+            except (ValueError, OSError):
+                # The disk says whether it was written: what fails after the rename does not undo it. A copy that
+                # cannot be cleaned up now keeps its note, for the next save.
+                written, now = False, None
+                with suppress(ValueError, OSError):
+                    written = self._release(record)
+                    note.unlink(missing_ok=True)
+                if not written:
+                    with suppress(ValueError, OSError):
+                        now = self._observe(path)[0]
+                    if now is not None and now['digest'] != digest:
+                        raise Changed('This file changed on disk.') from None
+                    raise
+            else:
+                with suppress(OSError):
+                    note.unlink(missing_ok=True)
+            return data
+
+    def publish(self, path, data, digest):
+        """Write a file that Square made, a PDF: the whole of it takes the place of the one whose SHA-256 is `digest`, or of
+        nothing (None). FileExistsError when another one is there. Not an edit of a text: nothing to review, and the marks
+        that the system or another application put on the old one (opened, downloaded, tags) stop nothing."""
+        _validate([path])
+        with self._locked(write=True):
+            self._settle()
+            with self._parent(path) as (parent, leaf, _):
+                _require(parent is not None, 'The folder to put it in does not exist.')
+                _check_volume(parent)
+                changed = FileExistsError(errno.EEXIST, 'This file changed on disk')
+                before = self._held(parent, leaf)
+                if (before and before[0]) != digest:
+                    raise changed
+                stage = '.square-stage-' + uuid4().hex
+                fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+                note, done, theirs = self.directory / (stage[14:] + '.publishing'), False, False
+                try:
+                    with os.fdopen(fd, 'wb') as stream:
+                        _persist(note, _encode(dict(root=str(self.root), folder=self.folder, path=path, stage=stage,
+                                                    made=os.fstat(fd).st_ino, old=before and before[1].st_ino, digest=digest)))
+                        stream.write(data)
+                        stream.flush()
+                        if before:
+                            with suppress(ValueError, OSError):
+                                with open(os.open(leaf, _OPEN, dir_fd=parent), 'rb') as old:
+                                    _copy_attributes(old.fileno(), fd)
+                            with suppress(OSError):
+                                os.fchown(fd, -1, before[1].st_gid)
+                        os.fchmod(fd, stat.S_IMODE(before[1].st_mode) & 0o777 if before else 0o644)
+                        os.fsync(fd)
+                    self.authorize()
+                    _rename(parent, stage, parent, leaf, bool(before))
+                    if before:
+                        theirs = True  # until it is known to be the old one
+                        try:
+                            same = self._held(parent, stage)[0] == digest
+                        except (ValueError, OSError, TypeError):
+                            same = False  # a link, a folder, or a file that cannot be read
+                        if not same:
+                            _rename(parent, stage, parent, leaf, True)  # another program put it there meanwhile: it stays
+                        theirs = False
+                        if not same:
+                            raise changed
+                    done = True
+                finally:
+                    try:
+                        if not theirs and (before or not done):
+                            os.unlink(stage, dir_fd=parent)
+                        os.fsync(parent)
+                        note.unlink(missing_ok=True)
+                    except OSError:
+                        pass  # the note is still there, for the next write (`_settle`)
+                # It is written: a command under way did not do it.
+                with suppress(ValueError, OSError):
+                    info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                    for photo in self.photos():
+                        self._tell(photo, [dict(path=path, stamp=file_stamp(info), when=info.st_ctime_ns)])
+
+    def _held(self, parent, name):
+        """(SHA-256, state) of a file of any kind, None when there is none."""
+        try:
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        _require(_kind(info, self.identity[0]) == 'file' and info.st_uid == os.geteuid(),
+                 f'{name} is a link, has another name elsewhere, or belongs to another user, so Square does not replace it.')
+        digest = sha256()
+        with open(os.open(name, _OPEN, dir_fd=parent), 'rb') as stream:
+            while piece := stream.read(shutil.COPY_BUFSIZE):
+                digest.update(piece)
+        return digest.hexdigest(), info
+
+    def _unpublish(self, note):
+        """What `publish` left beside a file, cut short. Its own copy goes, and so does the version it replaced; a file that
+        another program wrote is left there."""
+        record = json.loads(note.read_bytes())
+        if record['root'] != str(self.root) or record['folder'] != self.folder:
+            return
+        _require(re.fullmatch(r'\.square-stage-[a-f0-9]{32}', record['stage']))
+        with self._parent(record['path']) as (parent, _, _):
+            _require(parent is not None)
+            held = self._held(parent, record['stage'])
+            if held:
+                _require(held[1].st_ino == record['made'] or [held[1].st_ino, held[0]] == [record['old'], record['digest']])
+                os.unlink(record['stage'], dir_fd=parent)
+                os.fsync(parent)
+        note.unlink(missing_ok=True)
+
+    @staticmethod
+    def _free(parent, name, source=None):
+        """Refuse a name that is taken, or that another disk would take for one that is. `source` is the item renamed."""
+        _require(parent is not None, 'The folder to put it in does not exist.')
+        for found in os.listdir(parent):
+            _require(found == source or same_name(found) != same_name(name), f'“{found}” already exists.')
+
+    @contextmanager
+    def _placing(self, name):
+        """Say what the disk says: once the name is there, nothing that fails afterwards undoes it."""
+        done = []
+        try:
+            yield lambda: done.append(True)
+        except FileExistsError:
+            if not done:
+                raise ValueError(f'“{name}” already exists.') from None
+        except (ValueError, OSError):
+            if not done:
+                raise
+
+    def create(self, path, directory):
+        """An empty file, or an empty folder, where there is nothing."""
+        _new_name(path, directory)
+        name = path.rpartition('/')[2]
+        with self._placing(name) as done, self._locked(write=True), self._parent(path, directory=directory) as (parent, name, _):
+            self._free(parent, name)
+            self.authorize()
+            if directory:
+                os.mkdir(name, 0o755, dir_fd=parent)
+            else:
+                with self._aside(path, (b'', 0o644)):
+                    os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=parent))
+            done()
+            os.fsync(parent)
+
+    @contextmanager
+    def _item(self, path):
+        """An existing file or folder that Square shows: its folder, its name, what it is."""
+        with self._parent(path) as (parent, name, _):
+            _require(parent is not None, 'This is no longer in the folder.')
+            try:
+                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                raise ValueError('This is no longer in the folder.') from None
+            kind = _kind(info, self.identity[0])
+            _require(kind and name in os.listdir(parent), 'Square does not follow links and handles regular files and folders only.')
+            if kind == 'directory':
+                _validate([path], True)
+                with _directory(parent, name):  # not another repository
+                    pass
+            yield parent, name, info, kind
+
+    def rename(self, path, to):
+        """Another name, or another place in the folder, never over anything. Returns the kind of what was renamed."""
+        with self._placing(to.rpartition('/')[2] if isinstance(to, str) else '') as done, self._locked(write=True):
+            self._settle()  # while the notes of a save cut short still name the right folder
+            with self._item(path) as (parent, name, info, kind):
+                _new_name(to, kind == 'directory')
+                _require(not to.startswith(path + '/'), 'A folder cannot go inside itself.')
+                with self._parent(to, directory=kind == 'directory') as (target, new, _):
+                    beside = target is not None and _identity(os.fstat(target)) == _identity(os.fstat(parent))
+                    self._free(target, new, name if beside else None)
+                    if beside and new == name:
+                        return kind
+                    self.authorize()
+                    event = dict(moved=[path, to], when=info.st_ctime_ns)
+                    notes = [self._tell(photo, [event]) for photo in self.photos()]
+                    try:
+                        _rename(parent, name, target, new, False)
+                    except (ValueError, OSError):
+                        for note in filter(None, notes):
+                            note.unlink(missing_ok=True)
+                        raise
+                    done()
+                    if kind == 'file':  # its new date is the rename's
+                        event['stamp'] = file_stamp(os.stat(new, dir_fd=target, follow_symlinks=False))
+                        for note in filter(None, notes):
+                            with suppress(OSError):
+                                _persist(note, _encode([dict(json.loads(note.read_bytes())[0], **event)]))
+                    os.fsync(target)
+                    os.fsync(parent)
+                    self._moved(path, to)
+        return kind
+
+    def _moved(self, path, to):
+        """Without this note, a change to review shows its file as gone: nothing is lost, and the rename stands."""
+        # The Assistant changes nothing in a nested repository.
+        if not self.nested and (self.notes('.json') or self.photos()):
+            note = dict(operation_id=uuid4().hex, created=self.clock(), root=str(self.root), folder=self.folder,
+                        moved=[path, to])
+            _persist(self._path(note['operation_id']).with_suffix('.moved'), _encode(note))
+
+    def contents(self, path):
+        """What the trash would take: the item itself, and for a folder how much is in it. `hidden` counts what Square
+        does not show there, without looking inside."""
+        with self._locked(), self._item(path) as (parent, name, info, kind):
+            files = hidden = 0
+            if kind == 'directory':
+                def closed(_):
+                    nonlocal hidden
+                    hidden += 1
+                for _, folders, leaves, fd in os.fwalk(name, dir_fd=parent, onerror=closed):
+                    for leaf in leaves:
+                        if _protected(leaf) or _kind(os.stat(leaf, dir_fd=fd, follow_symlinks=False), self.identity[0]) != 'file':
+                            hidden += 1
+                        else:
+                            files += 1
+                    for folder in list(folders):
+                        try:
+                            _require(not _protected(folder, True)
+                                     and _kind(os.stat(folder, dir_fd=fd, follow_symlinks=False), self.identity[0]) == 'directory')
+                            with _directory(fd, folder):
+                                pass
+                        except (ValueError, OSError):
+                            hidden += 1
+                            folders.remove(folder)
+            return {'identity': list(_identity(info)), 'modified': info.st_mtime_ns, 'size': info.st_size,
+                    'kind': 'tree' if kind == 'directory' else 'file', 'files': files, 'hidden': hidden}
+
+    def _settle(self):
+        """Clean up after a save that was cut short: the file is whole, old or new, but a copy may lie beside it."""
+        for note in self.directory.glob('*.publishing'):
+            with suppress(ValueError, OSError, KeyError, TypeError):
+                self._unpublish(note)
+        for note in self.directory.glob('*.saving'):
+            try:
+                record = json.loads(note.read_bytes())
+                if record['root'] == str(self.root) and record['folder'] == self.folder:
+                    self._release(record)
+                    note.unlink()
+            except (ValueError, OSError, KeyError, TypeError):
+                pass  # One that cannot be verified is left alone, and stops nothing.
+
+    def _release(self, record):
+        """Remove the second copy a save leaves beside the file. Whether the file holds the text saved. The copy goes
+        only if it is that text or what it replaced: what another program wrote meanwhile goes back in its place."""
+        if 'pending' not in record:
+            return 'current' in record['entries'][next(iter(record['entries']))]
+        pending = record['pending']
+        path, stage, before, after = (pending[key] for key in ('path', 'stage', 'before', 'after'))
+        _require(re.fullmatch(r'\.square-stage-[a-f0-9]{32}', stage))
+        with self._parent(path) as (parent, leaf, _):
+            _require(parent is not None)
+            written = not pending['preparing'] and _matches(_read(parent, leaf)[0], after)
+            try:
+                info = os.stat(stage, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                return written
+            _require(info.st_ino == pending['directory'])
+            with _directory(parent, stage) as temporary:
+                held = None if pending['preparing'] else _read(temporary, 'image')[0]
+                if held and held['digest'] and not _matches(held, after) and not _matches(held, before):
+                    _require(written)
+                    _rename(temporary, 'image', parent, leaf, True)
+                    written = False
+                    _require(_matches(_read(temporary, 'image')[0], after))
+                try:
+                    os.unlink('image', dir_fd=temporary)
+                except FileNotFoundError:
+                    pass
+            os.rmdir(stage, dir_fd=parent)
+            os.fsync(parent)
+        return written
 
     def _taken_back(self, path, entry, look):
         """A path as `look` finds it, and as the undo of this entry leaves it."""

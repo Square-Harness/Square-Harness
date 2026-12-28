@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{ipc::CapabilityBuilder, AppHandle, Manager, WebviewWindow, Wry};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
@@ -109,6 +109,23 @@ enum Request {
         gesture: [u8; 16],
         request: Value,
     },
+    CommandTrash {
+        chat: String,
+        epoch: String,
+        id: String,
+    },
+    CommandLeft {
+        chat: String,
+        gesture: [u8; 16],
+        request: Value,
+        leaving: Option<String>,
+    },
+    CommandLeave {
+        #[serde(rename = "chat")]
+        _chat: String,
+        leaving: String,
+        failed: Vec<(String, String)>,
+    },
     CommandList {
         chat: String,
     },
@@ -116,11 +133,29 @@ enum Request {
         chat: String,
         epoch: String,
     },
+    CommandFolders {
+        chat: String,
+        epoch: String,
+        project: Vec<String>,
+    },
+    CommandKnown {
+        chat: String,
+        epoch: String,
+        id: String,
+        path: PathBuf,
+    },
+    CommandNested {
+        chat: String,
+        epoch: String,
+        path: String,
+    },
     CommandReveal {
         chat: String,
         epoch: String,
         #[serde(default)]
         file: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
     },
     CommandRead {
         chat: String,
@@ -168,11 +203,12 @@ enum Request {
         chat: String,
         id: String,
     },
+    CommandLatex {
+        chat: String,
+    },
 }
 
 fn authorized(window: &WebviewWindow<Wry>, chat: &str) -> Result<Commands, String> {
-    let app = window.app_handle();
-    let launcher = app.state::<crate::Launcher>();
     let url = window
         .url()
         .map_err(|_| "Cannot determine the active chat.")?;
@@ -189,12 +225,24 @@ fn authorized(window: &WebviewWindow<Wry>, chat: &str) -> Result<Commands, Strin
             .strip_prefix("free/")
             .and_then(|path| path.split('/').next()),
     };
+    if visible_chat != Some(chat) {
+        return Err(RETURN.into());
+    }
+    session(window)
+}
+
+const RETURN: &str = "Return to the original conversation to review this command.";
+
+/// The main window on the live origin, whatever it shows.
+fn session(window: &WebviewWindow<Wry>) -> Result<Commands, String> {
+    let app = window.app_handle();
+    let launcher = app.state::<crate::Launcher>();
+    let url = window.url().map_err(|_| RETURN)?;
     if window.label() != "main"
         || url.path() != "/"
-        || visible_chat != Some(chat)
         || launcher.origin.read().unwrap().as_ref() != Some(&url.origin())
     {
-        return Err("Return to the original conversation to review this command.".into());
+        return Err(RETURN.into());
     }
     let commands = app.state::<Active>().commands.lock().unwrap().clone();
     Ok(commands)
@@ -224,12 +272,60 @@ pub async fn chat_command(
         } => {
             return authorized(&window, &chat)?.change_ticket(chat, epoch, gesture, request);
         }
+        Request::CommandLeft {
+            chat,
+            gesture,
+            request,
+            leaving,
+        } => {
+            // Leaving, the window can show a page that is no conversation. Its word came from the user's own answer.
+            let session = match &leaving {
+                Some(word) if crate::saving(word) => session(&window)?,
+                Some(_) => return Err("Save the files again.".into()),
+                None => authorized(&window, &chat)?,
+            };
+            return session.left_ticket(&chat, gesture, request, leaving.is_some());
+        }
+        Request::CommandLeave {
+            leaving, failed, ..
+        } => {
+            session(&window)?;
+            crate::saved(app, &leaving, &failed)?;
+        }
+        Request::CommandTrash { chat, epoch, id } => {
+            let item = authorized(&window, &chat)?.trash_item(&chat, &epoch, &id)?;
+            let (title, text) = item.question();
+            // Only this button's own answer is a yes. The dialog closed in any other way moves nothing.
+            let accepted = window
+                .dialog()
+                .message(text)
+                .title(title)
+                .kind(MessageDialogKind::Warning)
+                .parent(&window)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Move to Trash".into(),
+                    "Cancel".into(),
+                ))
+                .blocking_show();
+            if accepted {
+                let session = authorized(&window, &chat)?;
+                session.trash_move(item, crate::trash::system)?;
+            }
+            return Ok(serde_json::json!({"moved":accepted}));
+        }
         Request::CommandList { chat } => return authorized(&window, &chat)?.list(&chat),
-        Request::CommandReveal { chat, epoch, file } => {
+        Request::CommandReveal {
+            chat,
+            epoch,
+            file,
+            path,
+        } => {
             let commands = authorized(&window, &chat)?;
-            let (item, workspace) = match file {
-                Some(name) => commands.linked_item(&chat, &epoch, &name)?,
-                None => (Some(commands.linked_directory(&chat, &epoch)?), false),
+            // `path` is one item of the folder, exactly. `file` is a name as a reply wrote it.
+            let (item, workspace) = match (path, file) {
+                (Some(path), _) => (Some(commands.linked_entry(&chat, &epoch, &path)?), false),
+                (None, Some(name)) => commands.linked_item(&chat, &epoch, &name)?,
+                (None, None) => (Some(commands.linked_directory(&chat, &epoch)?), false),
             };
             let shown = item.is_some();
             if let Some(item) = item {
@@ -261,6 +357,20 @@ pub async fn chat_command(
                 let path = path.into_path().map_err(|e| e.to_string())?;
                 return authorized(&window, &chat)?.picked(&chat, &epoch, &path);
             }
+        }
+        Request::CommandFolders {
+            chat,
+            epoch,
+            project,
+        } => return authorized(&window, &chat)?.folders(&chat, &epoch, &project),
+        Request::CommandKnown {
+            chat,
+            epoch,
+            id,
+            path,
+        } => return authorized(&window, &chat)?.known(&chat, &epoch, &id, &path),
+        Request::CommandNested { chat, epoch, path } => {
+            return authorized(&window, &chat)?.nested(&chat, &epoch, &path)
         }
         Request::CommandLink { chat, epoch, token } => {
             authorized(&window, &chat)?.link(&chat, &epoch, token)?;
@@ -307,6 +417,12 @@ pub async fn chat_command(
             let session = authorized(&window, &chat)?;
             session.check_chat(&id, &chat)?;
             session.stop(&id)?;
+        }
+        Request::CommandLatex { chat } => {
+            authorized(&window, &chat)?;
+            let main = app.clone();
+            app.run_on_main_thread(move || crate::tex_settings(&main))
+                .map_err(|e| e.to_string())?;
         }
         Request::CommandFolder { chat, id } => {
             let session = authorized(&window, &chat)?;

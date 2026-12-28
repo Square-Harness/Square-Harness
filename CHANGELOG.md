@@ -2,6 +2,116 @@
 
 ## Unreleased
 
+- Closing a file with unsaved text offers **Save** in the browser too, and a **●** marks its tab. **Merge** also works on
+  the files of the workspace.
+- Fixed in Square Desktop: closing a file with unsaved text, deleting a note of Memory or a project's file, and leaving
+  an unsent message answered “yes” by themselves. Square asks again, and a file can be saved as it is closed.
+- In Square Desktop, the lines you type in a file left to review are yours at once: never coloured as the Assistant's,
+  nor touched by **Undo**. **Keep** and **Undo** work while your text is not saved.
+- In Square Desktop, when a file changes on disk while you type in it, **Merge** puts both versions together and asks
+  only about the lines that both changed. An edit of the Assistant that waited for your unsaved text has
+  **Save and apply**: it is worked out again on your text.
+- In Square Desktop, **Push**, **Pull** or **Publish branch** stands beside **Commit** when there is something to send or
+  to receive, and the list of **Commit** has **Commit and push…**. Square shows where before it sends.
+- In Square Desktop, **Reply** works in **Changes** too, removed lines included: the Assistant is told which version the
+  passage comes from.
+- In Square Desktop, **Changes** says how many files of the next commit you have not reviewed yet, and selects the file
+  open beside it. In **To review**, what LaTeX writes beside a document, and build output, are folded on one line.
+- In Square Desktop, compiling no longer asks to replace a PDF that a command of the Assistant has just built.
+- Fixed: the **Reply** button was hidden behind an expanded notebook.
+- In Square Desktop, **Reply** works on an answer that used the linked folder. It was refused with
+  “This answer uses private folder evidence”.
+- In Square Desktop, the line of an edit, or of a command that changed files, has **Open in editor** beside
+  **Undo…**: each change is there with **Keep** and **Undo**. **Review all** does it for a whole reply.
+  In **Changes**, **Review** does the same for each file. An edit of several files says **Review … files**,
+  and each of its files can be undone alone in the conversation. A file you undid is folded there.
+- In Square Desktop, a reply sent at once from under a passage (⌘↵, or **Send reply**) keeps the access of the
+  conversation. In **Auto** and **Full access**, it asked for every command and edit.
+- In Square Desktop, a LaTeX file with changes left to review can be compiled from its own tab.
+- Two versions of a file stand side by side only where the notebook has room for both: in a narrow one the
+  changes are in one column. The notebook's buttons no longer cover its tabs.
+- In Square Desktop, the list of the linked folder's files opens narrow and leaves the conversations in view.
+- In Square Desktop, undoing the commit of a merge goes back to the merge, so that committing again finishes it.
+- **Compile** works from a chapter: it builds the main document, and asks which one when there
+  are several. LaTeX errors name the right file and line, with the cause in plain words, and a
+  PDF older than its source says so.
+- A LaTeX document can no longer run a command through the name of an index or a bibliography.
+- In Square Desktop, LaTeX compiles in the linked folder: the PDF is written beside its source,
+  with ⌘S, source and PDF side by side and the way from one to the other. Files outside the folder and
+  closed files are not used. If LaTeX is not ready, a button opens its settings.
+- In a wide notebook, a LaTeX source and its PDF can stand side by side. **Compile** opens them
+  this way and first saves the document's other open files: its chapters and its bibliography.
+  If one cannot be saved, nothing is compiled and the file is named.
+- In the PDF viewer, type the zoom you want. **Fit** fits the page to the panel's width.
+- In **View changes**, click a line number to comment on that line in your next message.
+- In Square Desktop, **Reply** also works on the files of the linked folder and in **To review**.
+  The Assistant is told which folder the passage comes from. If the passage or its folder is no
+  longer there, nothing is sent and Square says why.
+- In a LaTeX file, `\cite{` lists the bibliography, searched by key, author, title or year, and
+  `\ref{` the labels of the document. Unsaved changes count. In Square Desktop, this also works
+  in the linked folder.
+- In Square Desktop, files the Assistant changed in the linked folder are marked **to
+  review**, and open with their changes coloured in the editor. Keep or undo a change, a
+  file or everything, and redo what you undid. Lines you type in Square stay. **Review … files** in
+  the notebook's **Contents** lists them.
+- In Square Desktop, files changed while a command of the Assistant's ran are listed for
+  review too, with **Undo** where Square knows the earlier text and the reason elsewhere.
+  Deleting a conversation erases the
+  copies Square kept to undo its changes.
+- In Square Desktop, **Changes**, beside **Files**, shows what Git sees in the linked
+  folder: compare, stage, unstage or discard files, and commit with a message. A
+  discarded text can be undone, even after a restart, and anything else goes to the Trash.
+  Stage, unstage or discard one change alone, change or create a branch, and amend or undo
+  the last commit. Fetch, pull (fast-forward only), push and publish a branch, never by
+  force. Settle a merge conflict by conflict in the editor, then finish or abandon the merge.
+  Hooks do not run when you change branch or pull.
+  The Assistant can suggest a commit; only your click makes it. Under the lists,
+  **Graph** shows the commits of every branch, and what each one changed.
+- In Square Desktop, go to a definition in Python and Julia files, follow
+  `\input`, `\ref` and `\cite` in LaTeX, and go back and forward between places.
+- In Square Desktop, repositories inside the linked folder are listed, marked **Not
+  linked**. Open and edit their files yourself, or click **Link** to give the
+  Assistant access.
+- Linking a folder in Square Desktop shows its files at once, and ⌘W closes the
+  notebook tab in front before the window. An open file with no unsaved changes
+  follows the disk by itself: the new lines are marked, and **What changed**
+  compares it with the version before.
+- Drag files to move them in the linked folder, resize or fold its list with ⌘B,
+  see build folders, and show any item in your file manager. The list follows the disk.
+- Unsaved text is found again when you link the same folder again, and can be saved in
+  a folder that is no longer linked. **Save and Quit** saves everything first.
+- Workspace files have the same three choices as linked files when they change on disk,
+  and a message waits while one has unsaved changes.
+- The conversation list folds when the conversation is too narrow, and a click on the
+  conversation gives it more room.
+- Fixed: Markdown task boxes that did not change on screen, a closing bracket put on the
+  next line, and Shift+Tab removing the whole indentation.
+- Correct a revised file directly in **View changes**, inline or side by side.
+  The file's own tab shows the same text and unsaved changes.
+- In Square Desktop, a reply's links open files of the linked folder beside
+  the chat, and its images appear in the reply. Edit a text file there and
+  press **Save** or **⌘S**. If the file changed on disk meanwhile, nothing
+  is written: compare the two, keep your text or use the file on disk. The
+  Assistant does not write over a file you have unsaved changes in, and
+  closing the app asks first when changes are not saved.
+- In Square Desktop, browse the linked folder beside the chat: the folder
+  button of the notebook lists its files, with a mark on those changed or
+  new since the last commit. **⌘P** finds a file by name and **⇧⌘F**
+  searches the text of all files (Ctrl on Windows and Linux).
+- In Square Desktop, create, rename, move or send to the Trash a file or folder of
+  the linked folder, from the **+** and **⋯** of its list. Nothing is replaced,
+  and Square asks before the Trash, naming the unsaved changes that would go.
+- In Square Desktop, a message waits when files of the linked folder have unsaved
+  changes: **Save and send**, **Send anyway** or **Not now**. A dot marks those files.
+- In Square Desktop, **Link folder** lists the folders already used in the project,
+  then the recent ones, and links one in a click; **Explore…** opens the system's
+  picker. Click the linked folder's name to browse it in Square; **Show in
+  Finder** is in the menu beside it. Square asks before you leave a folder that has
+  unsaved changes.
+- Change the keys for finding in a file, saving and searching conversations
+  in **Personalization** → **Shortcuts**. Saving a file again while a save
+  is still under way now saves your latest text.
+
 ## 1.6.0 — 2026-12-26
 
 - A review shows when proofs were left unchecked. In Square Code, command

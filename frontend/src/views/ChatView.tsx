@@ -13,7 +13,7 @@ import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
 import { ModeMessage } from '../components/ModeMessage'
 import { BlockFileChat } from '../components/BlockFile'
-import { QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
+import { desktopTurn, QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type DesktopTurn, type QuoteSend } from '../components/ReplyQuote'
 import { adoptNewQuotes, dropNewQuotes, useDraftQuotes } from '../quoteDrafts'
 import { ModelMark, ThinkingLine } from '../components/ModelMark'
 import { PaneFigure } from '../components/Figures'
@@ -21,9 +21,10 @@ import { ProjectSelector } from '../components/Projects'
 import { ImageGallery, isImagePath, PinnedImages } from '../components/ImageAttachments'
 import { callName, callPayload, coverOf, NOTES_EXCLUDED, typedCall, validCall, type ModeCall, workerName } from '../modeCalls'
 import { ProjectHero, ProjectLists, StartHero, TaskShowcase } from './StartPage'
-import { givesWay } from '../whatItCanDo'
+import { agree } from '../agree'
+import { giveWay } from '../whatItCanDo'
 import { clampPanel, NOTEBOOK_BESIDE, useWide } from '../components/PanelResize'
-import { showConversation, workPreferences } from '../panels'
+import { aloneWidth, filesShown, filesWidth, madeToLink, SHOW_FILES, showConversation, workPreferences } from '../panels'
 import { ConversationTicks, SendFromPage } from '../components/TickTables'
 import { chatNow, keptChat } from '../chatAhead'
 import { adoptChat, BELOW_OUT, ghostOut, glide, HERO_OUT, reducedMotion, rememberField, RISE, RISE_TIME, takeField, takeRise } from '../pageMotion'
@@ -34,6 +35,8 @@ import { WorkLine } from '../components/WorkLine'
 import { useDropTarget } from '../drop'
 import { recentMessages, rememberMessage, useRecall } from '../recall'
 import { ASK_AGAIN, joinDraft, loadDraft, saveDraft, type AskAgain } from '../drafts'
+import { hasFolder, repositoryOf, tellDrafts } from '../folder'
+import { saveUnsaved, useUnsavedFiles, useUnsavedHere, type NotSaved } from '../fileDrafts'
 import { artifactsOf, displayOf, placedArtifacts, type Artifact } from '../artifacts'
 import { RunChart } from '../components/Chart'
 import { literalUnderscores } from '../mathtext'
@@ -44,9 +47,11 @@ import { WorkspaceSwitch } from '../components/Shell'
 import { FolderBrowser } from '../components/FolderBrowser'
 import { NotebookButton, WorkPanel } from '../components/WorkPanel'
 import { FilePanel } from './FileView'
+import { showFilesInEditor } from '../toReview'
 import { OfficeOutputCards } from '../components/OfficeFiles'
 import { ConversationPlan, InvestigationReport, WorkingAnswer } from '../components/InvestigationReading'
-import { go, goStart, href, openFile, openResult, openViewer, pageKey, parse, useRoute, viewerHref, viewHref } from '../router'
+import { checkedQuotes, ReplyFolder, useUnlinked } from '../linkedFile'
+import { fileTabKey, go, goStart, href, openFile, openResult, openViewer, pageKey, parse, useRoute, viewerHref, viewHref } from '../router'
 import { literatureReviewLink, literatureReviewState } from '../outputs'
 import { applyConversationState, conversationAction, currentThinking, getState, refreshLists, runAction, setProjectFilter, useApp, useNow, useTick, workKnown } from '../store'
 import { canFold, DesktopLine, isDesktopWork, NowLine, StepLine, ThoughtLine } from './DesktopWork'
@@ -61,6 +66,8 @@ import { laterRevisions } from '../revisions'
 import { KeepsPlace, useReadingPlace } from '../readingPlace'
 import { finishedWell } from '../workProgress'
 import { AttachMenu, FilesDialog } from '../components/FileExplorer'
+import { UnsavedHold } from '../components/UnsavedHold'
+import { LinkButton } from '../components/FolderActions'
 
 type ChatMode = 'critic' | 'explore' | 'free'
 /** A turn being written into the conversation (or just ended, until the saved transcript has it): the Task that
@@ -75,6 +82,10 @@ let carriedDraft: { destination: string | null; draft: string; attachments: stri
  * meanwhile hears how it ended, so that it neither offers the sent text again nor loses a failed message. */
 type Settled = { chat: string | null; sent: string; error?: string; attachments?: string[]; staged?: Map<string, string> }
 const SETTLED = 'square-message-settled'
+/** A message that waits while files are unsaved: the one of the message box, or `text` with where it came from. */
+type Held = { text?: string; button?: TurnButton; reply?: ReplyQuote; turn?: DesktopTurn; settle?: (sent: boolean) => void; failed: NotSaved[]
+  /** Not sent after all: what the message box did not hold goes back where the user finds it. */
+  back?: () => void }
 /** What remains of a draft once `sent` has gone: the text typed while it was being sent. */
 const unsent = (now: string, sent: string) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now)
 
@@ -149,6 +160,9 @@ const APPROVAL_BUTTONS = {
   start: { label: 'Approve', title: 'Allow this work once its prerequisites are ready' },
   start_after: { label: 'Approve and wait for other work', title: 'Also wait for independent work to finish' },
 }
+
+/** The last passage quoted with a comment: with nothing typed in the message box, it is the message. */
+const lastCommented = (quotes: ReplyQuote[]) => quotes.reduce((last, { comment }, at) => comment ? at : last, -1)
 
 export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: string | null; actions?: ReactNode; onMenu?: () => void }) {
   const app = useApp()
@@ -310,11 +324,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       // Only a start page becomes the project's page; a conversation keeps its draft for when it is opened again.
       if (id) return
       if (sending) { event.preventDefault(); setSendError('Wait for the message to be sent before changing projects.'); return }
-      if ((draft.trim() || attachments.length) && !window.confirm('Start a new conversation in this project? Your unsent message and attachments will be cleared.')) {
-        event.preventDefault(); return
+      const clear = () => {
+        discardStaged()
+        setDraft(''); setAttachments([]); setSelectedCall(null); setSendError(''); createdChat.current = null
       }
-      discardStaged()
-      setDraft(''); setAttachments([]); setSelectedCall(null); setSendError(''); createdChat.current = null
+      if (!draft.trim() && !attachments.length) { clear(); return }
+      event.preventDefault()
+      agree({ text: 'Start a new conversation in this project? Your unsent message and attachments will be cleared.', yes: 'Clear and start' },
+        () => { clear(); (event as CustomEvent<() => void>).detail() })
     }
     window.addEventListener('square-new-project-chat', prepare)
     return () => window.removeEventListener('square-new-project-chat', prepare)
@@ -333,7 +350,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const fieldBox = useRef<HTMLDivElement>(null)
   const sideButtons = useRef<HTMLDivElement>(null)
   const chipsRow = useRef<HTMLDivElement>(null)
-  const { left, pinned, settling, moved, clicked, hold, open: openAt, follow, scrolled, inside, pageKeys } = useReadingPlace(id, data?.id === id ? data?.transcript.length ?? 0 : 0, scroller, sheet)
+  const { left, pinned, settling, moved, clicked, hold: holdPlace, open: openAt, follow, scrolled, inside, pageKeys } = useReadingPlace(id, data?.id === id ? data?.transcript.length ?? 0 : 0, scroller, sheet)
   // The first message: this view becomes the conversation (same message box), the start page gives way, the message
   // is the first bubble until the saved transcript has it, and the title fades in when it arrives.
   const [firstMessage, setFirstMessage] = useState('')
@@ -528,7 +545,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   useEffect(() => {
     const el = scroller.current, inner = sheet.current
     if (!el || !inner || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(hold)
+    const observer = new ResizeObserver(holdPlace)
     observer.observe(inner)
     observer.observe(el)
     return () => observer.disconnect()
@@ -555,8 +572,8 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   const pausingAll = stepPausing && !own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && !run.stop_requested)
   const stoppingAll = stepPausing && !!own?.task.killed || !!conversation?.runs.some((run) => run.state === 'pausing' && run.stop_requested)
   /** Sends what the user gave on the open card of questions (QuestionCard): it is the whole message. Resolves to an
-   * error to show on the card, or to null once the message is saved. */
-  const answerCard = async (answers: CardAnswers) => {
+   * error to show on the card, or to null once the message is saved. `saving`: files saved first, by the same click. */
+  const answerCard = async (answers: CardAnswers, saving?: Promise<NotSaved[]>) => {
     if (!id) return 'This conversation is not saved yet.'
     try {
       const settings = { model: app.selectedModel?.id, reasoning_effort: thinking ?? undefined }
@@ -564,9 +581,14 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
         squareDesktopAnswer?: (chat: string, answer: object) => Promise<string | undefined>
         squareCodePending?: (answering: boolean) => string
       }
-      const hold = native.squareCodePending?.(true)
-      if (hold) return hold
+      const waits = native.squareCodePending?.(true)
+      if (waits) {
+        const missed = await saving
+        return missed?.length ? missed : waits
+      }
       const receipt = await native.squareDesktopAnswer?.(id, { answers, ...settings }).catch(() => undefined)
+      const missed = await saving
+      if (missed?.length) return missed
       await api.answer(id, answers, settings, receipt)
       pinned.current = true
       return null
@@ -574,9 +596,50 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       return (reason as Error).message
     }
   }
+  // The Assistant reads files on disk. While files of the workspace, or of the folder linked to this conversation, have
+  // unsaved text, a message waits for the user to save them or to send it as it is (UnsavedHold). Every message goes through `send`. One already
+  // queued does not wait again, and Resume or a proposed run sends no message.
+  const unsavedHere = useUnsavedHere(free ? id : undefined)
+  // The file on screen is in a repository inside the linked folder: the Assistant cannot see it (desktop app).
+  const besideFolder = free && route.viewer?.kind === 'folder' ? route.viewer : null
+  const unseen = useUnlinked(besideFolder) === 'repository' && besideFolder
+  const [linkError, setLinkError] = useState('')
+  useEffect(() => { setLinkError('') }, [unseen && unseen.path])
+  const [held, setHeld] = useState<Held | null>(null)
+  const heldNow = useRef<Held | null>(null)
+  const hold = (next: Held | null) => {
+    // The choice is in the message box: the notebook gives way when it covers it.
+    if (next?.settle && !heldNow.current && id) showConversation(id)
+    heldNow.current = next; setHeld(next)
+  }
+  /** Nothing is sent. */
+  const release = () => {
+    const now = heldNow.current
+    hold(null)
+    now?.back?.()
+  }
+  useLayoutEffect(() => () => release(), [id])
+  const anyUnsaved = useUnsavedFiles().some((key) => key.startsWith('folder:'))
+  useEffect(() => {
+    if (!anyUnsaved || !id || !hasFolder()) return
+    // Another folder may be linked now: any answer of the desktop app says which (linkedRevision).
+    tellDrafts()
+    window.addEventListener('square-command-changed', tellDrafts)
+    return () => window.removeEventListener('square-command-changed', tellDrafts)
+  }, [anyUnsaved, id])
+  /** The user's choice, in their click. */
+  const sendHeld = async (save: boolean) => {
+    const now = heldNow.current
+    if (!now || !sendable) return
+    const sent = await send(now.text, now.button, now.reply, save ? unsavedHere : [], now.turn)
+    if (sent === null || heldNow.current !== now) return  // still held
+    hold(null)
+    now.settle?.(sent)
+  }
   /** Sends the message box, or `text` for the user (a button's answer; with `reply`, the reply typed under a passage
-   * of a reply, sent with that passage). */
-  const send = async (text?: string, button?: TurnButton, reply?: ReplyQuote) => {
+   * of a reply, sent with that passage). `save`: the user has seen that files are unsaved, and wants these saved first.
+   * Null when nothing was sent because one was not. */
+  const send = async (text?: string, button?: TurnButton, reply?: ReplyQuote, save?: string[], turn?: DesktopTurn): Promise<boolean | null> => {
     const model = app.selectedModel?.id
     let raw = text ?? draft
     let imageOnlyCall: ModeCall | null = null
@@ -601,23 +664,30 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     const sentQuotes = free && (text === undefined || reply) ? quotes : []
     let quoted = reply ? [...sentQuotes, reply] : sentQuotes, body = content
     if (quoted.length && !body.trim()) {
-      let at = quoted.length - 1
-      while (at >= 0 && !quoted[at].comment) at--
+      const at = lastCommented(quoted)
       if (at >= 0) { body = quoted[at].comment; quoted = quoted.map((quote, index) => index === at ? { ...quote, comment: '' } : quote) }
     }
     // Resolves to whether the message was sent: a button that sends for the user keeps what it holds otherwise.
     if (!body.trim() || sending || resuming || projectSaving || uploading || workBlocks || (hasImages && !app.status?.image_support)) return false
+    if (!save && unsavedHere.length) {
+      release()
+      if (text === undefined) { hold({ failed: [] }); return false }
+      return new Promise<boolean>((settle) => hold({ text, button, reply, turn, settle, failed: [], back: () => {
+        if (reply) setQuotes((now) => [...now, { ...reply, comment: text }])
+        settle(false)
+      } }))
+    }
     // A message written for the user by a button (text given, no reply) leaves what is typed in the box and its attachments.
     const fromBox = text === undefined
     // Capture only direct composer submissions while the trusted event is still active.
     // The launcher signs one submission before the server can start its first tool call.
     const native = window as Window & {
-      squareDesktopTurn?: (body: string) => ((id: string, message: object) => Promise<string | undefined>) | undefined
       squareCodePending?: () => string
       squareCodeSent?: (receipt: string) => void
     }
     const code = free && native.squareCodePending?.()
-    const registerTurn = free && fromBox && !modeCall ? native.squareDesktopTurn?.(body) : undefined
+    const registerTurn = free && !modeCall ? fromBox ? desktopTurn(body) : turn : undefined
+    const saving = save?.length ? saveUnsaved(save) : undefined  // in the click too
     const submitted = new Set(fromBox || reply ? attachments : [])
     // A reply typed under a passage takes the box's quotes and attachments with it, but leaves the text typed there.
     const sent = fromBox ? draft : ''
@@ -631,17 +701,23 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     setBusyError(false)
     let delivered = false
     try {
+      const missed = await saving
+      if (missed?.length) {
+        if (heldNow.current) hold({ ...heldNow.current, failed: missed })
+        return null
+      }
       if (code && !registerTurn) throw new Error(code)
       let chatId = id || createdChat.current
       if (!chatId) { chatId = (await api.createChat(mode, think, newProject, model)).id; createdChat.current = chatId }
       // A file quoted (Reply in the viewer) goes with the message too, as an attachment, when it is in the open folder.
       // (The open folder is the interface root when its path is empty.)
+      const passages = await checkedQuotes(quoted)
       const folder = app.status?.workspace_path, prefix = folder ? folder + '/' : ''
-      const quotedFiles = quoted.flatMap((quote) => isFileQuote(quote) && folder != null && quote.file.startsWith(prefix)
+      const quotedFiles = quoted.flatMap((quote) => isFileQuote(quote) && quote.folder === undefined && folder != null && quote.file.startsWith(prefix)
         ? [quote.file.slice(prefix.length)] : [])
       const message = { content: body, files: [...new Set([...submitted, ...quotedFiles])], upload_ids: uploads, reasoning_effort: thinking ?? undefined, model, button,
         ...(quotedFiles.length ? { quote_only: quotedFiles.filter(path => !submitted.has(path)) } : {}),
-        ...(quoted.length ? { quotes: quoted } : {}) }
+        ...(quoted.length ? { quotes: passages } : {}) }
       if (free) {
         // An unavailable launcher falls back to manual review. Send the message only once.
         const submission = registerTurn ? await registerTurn(chatId, message).catch(() => undefined) : undefined
@@ -706,6 +782,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       createdChat.current = target
       adoptNewQuotes(target)
       saveDraft(null, '')
+      madeToLink.add(target)
       event.detail(target)
       depart(target, '')
     } catch (reason) { setSendError((reason as Error).message) }
@@ -833,9 +910,9 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
   // A comment sent at once under a passage of a file in the viewer (FileQuote.tsx): sent with that passage when a
   // message can go, otherwise kept with its passage in the message box.
   const sendFromFile = useEffectEvent((event: Event) => {
-    const { chat, quote, text } = (event as CustomEvent<QuoteSend>).detail
+    const { chat, quote, text, turn } = (event as CustomEvent<QuoteSend>).detail
     if (chat !== id) return
-    if (sendable) void send(text, undefined, quote)
+    if (sendable) void send(text, undefined, quote, undefined, turn)
     else setQuotes((now) => [...now, { ...quote, comment: text }])
   })
   useEffect(() => {
@@ -863,14 +940,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
     window.addEventListener(ASK_AGAIN, heard)
     return () => window.removeEventListener(ASK_AGAIN, heard)
   }, [])
-  const tryExample = (example: string) => {
-    if (!givesWay(draft)) return
+  const tryExample = (example: string) => giveWay(draft, () => {
     setDraft(example)
     const field = composer.current?.querySelector<HTMLTextAreaElement>('textarea')
     field?.focus()
     // Its end, once the text is in the field: what follows is what changes it.
     requestAnimationFrame(() => field?.setSelectionRange(example.length, example.length))
-  }
+  })
   // A worker's page sends to this conversation (the corrections ticked on a typo check's). The same function on every
   // render: a new one would render the page's whole report again.
   const sender = useRef(send)
@@ -892,6 +968,13 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       ? createElement('square-command-folder', {
           className: 'workspace-switch', chat: id || '', onnewfolder: prepareFolder,
           onworkspace: () => setBrowser('workspace'), oncompose: toMessageBox,
+          onfiles: () => window.dispatchEvent(new Event(SHOW_FILES)),
+          // Open in editor, on a line of work: the files it changed.
+          oneditor: (event: CustomEvent<string[]>) => { if (id && showFilesInEditor(id, event.detail)) event.preventDefault() },
+          onlinked: () => window.dispatchEvent(new CustomEvent(SHOW_FILES, { detail: 'linked' })),
+          // The conversations of this one's project: the card proposes the folders they are linked to first.
+          onprojectchats: (event: CustomEvent<(chats: string[]) => void>) =>
+            event.detail(currentProject ? (app.chats ?? []).filter((chat) => chat.project_id === currentProject).map((chat) => chat.id) : []),
         })
       : <WorkspaceSwitch />}
     {browser === 'files' && <FilesDialog onClose={() => setBrowser(null)} />}
@@ -926,7 +1009,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
           setQuotes((now) => [...now, quote])
           toMessageBox()
         }}
-        onSend={(quote, text) => { void send(text, undefined, quote) }} />
+        onSend={(quote, text, turn) => { void send(text, undefined, quote, undefined, turn) }} />
       <header key="title" className="chat-titlebar">
         {onMenu && <button type="button" className="icon-btn chat-menu" aria-label="Open navigation" onClick={onMenu}><MenuIcon /></button>}
         {!start && <h1 className={'chat-title' + (firstMessage ? ' chat-title-arrive' : '')} title={title}>{title && <Inline mathProse limit={200}>{title}</Inline>}</h1>}
@@ -955,7 +1038,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             onAnswer={free && !sending ? async (text, button) => { await send(text, button) } : undefined}
             onCard={free ? answerCard : undefined}
             onOffer={free && !sending ? startOffer : undefined} liveChain={liveChain} queued={waitingChains} unsaved={unsaved}
-            onSend={free && !sending ? (text) => send(text) : undefined} />}
+            onSend={free && !sending ? async (text) => !!await send(text) : undefined} />}
           {/* While a message is saved, the Assistant reads it (beside what its jobs write here). */}
           {routing && !lives.some((turn) => free ? turn.own : true) && (
             <div className="entry message message-model">
@@ -999,12 +1082,18 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       </div>
       {/* Only the desktop shell defines this element and handles command decisions. */}
       {commands && createElement('square-commands', { key: 'commands', chat: id || '' })}
-      <form key="composer" className="composer" ref={composer} onSubmit={submit} onKeyDown={pageKeys}>
+      <form key="composer" className="composer" data-quote-message={free ? quotes[lastCommented(quotes)]?.comment : undefined} ref={composer} onSubmit={submit} onKeyDown={pageKeys}>
         {missingProject && <p className="warning-note composer-notice" role="status">The project this address names is not in this workspace.</p>}
         {deletedNotice && !id && <p className="warning-note composer-notice" role="status">
           The conversation you had open was deleted{draft.trim() || attachments.length ? '. Your unsent message is kept here, in a new conversation.' : '.'}
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setDeletedNotice(false)}><CloseIcon size={13} /></button>
         </p>}
+        {unseen && <p className="warning-note composer-notice composer-unlinked" role="status">
+          <span><strong>{unseen.path.split('/').pop()}</strong> is not linked: the Assistant’s file tools can’t open it.{linkError && ' ' + linkError}</span>
+          <LinkButton folder={unseen.folder!} path={repositoryOf(unseen.folder!, unseen.path)!}
+            onFail={(reason) => setLinkError(typeof reason === 'string' ? reason : (reason as Error).message)} /></p>}
+        {held && <UnsavedHold submit files={unsavedHere} failed={held.failed} busy={!sendable} onSend={(save) => void sendHeld(save)}
+          onCancel={() => { release(); composer.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true }) }} />}
         <div className="composer-box">
         {!start && chips}
         <QuoteChips key="quotes" quotes={quotes} disabled={sending} editing={editing} onEdit={editQuote} onRemove={(at) => setQuotes((now) => now.filter((_, index) => index !== at))} />
@@ -1070,10 +1159,10 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
       {start && (startProject ? <ProjectLists key={'below' + startProject.id} project={startProject} /> : awaitingProject ? null : <TaskShowcase key="below" paused={!!draft.trim()} onTry={tryExample} />)}
     </div>
     {/* An open file is a tab of the notebook; until the conversation has loaded, the viewer stands alone. */}
-    {data ? <SendFromPage.Provider value={free && !data.notes ? sendFromPage : undefined}><WorkPanel key={data.id} chat={data} fresh={!!loaded} /></SendFromPage.Provider> : viewing ? <FilePanel key={viewing.kind + viewing.path} target={viewing} />
+    {data ? <SendFromPage.Provider value={free && !data.notes ? sendFromPage : undefined}><WorkPanel key={data.id} chat={data} fresh={!!loaded} /></SendFromPage.Provider> : viewing ? <FilePanel key={fileTabKey(route)} target={viewing} />
       // The notebook's place is kept while the conversation is read, so that nothing changes width when it arrives.
       : id && route.panel && window.matchMedia(NOTEBOOK_BESIDE).matches ? <div className="work-panel work-panel-waiting" aria-hidden="true"
-        style={{ width: clampPanel(workPreferences().width ?? 500) }} /> : null}
+        style={{ width: hasFolder() && route.panel.tab === 'files' ? clampPanel(aloneWidth()) : clampPanel(clampPanel(workPreferences().width ?? 500) + (filesShown(id) ? filesWidth() : 0)) }} /> : null}
     </div>
     </ConversationTicks>
     </LaterRevisions.Provider>
@@ -1212,7 +1301,7 @@ function Transcript({ items, from = 0, fromStart, inside, mode, chatId, lanes, p
   /** Whether the reader is inside the reply whose saved text comes (useReadingPlace). */
   inside?: () => boolean
   /** Sends what the user gave on the open card of questions; resolves to an error to show, or to null. */
-  onCard?: (answers: CardAnswers) => Promise<string | null>
+  onCard?: (answers: CardAnswers, saving?: Promise<NotSaved[]>) => Promise<string | null | NotSaved[]>
   runStates?: Chat['run_states']
   waiting?: Chat['waiting_for_results']; hiddenPause: number; running: boolean; office?: OfficeOutput[]
   /** Sends a message for the user: the answer of a button under the last reply. Absent while a turn runs. */
@@ -1261,6 +1350,7 @@ function Transcript({ items, from = 0, fromStart, inside, mode, chatId, lanes, p
     const words = (user.bare_call ? asTyped(items, items.indexOf(user)) : user.content || '').replace(/\s+/g, ' ').trim()
     return `For your message “${words.length > 80 ? words.slice(0, 80) + '…' : words}”`
   }
+  const folderOf = (chain?: string, user?: TranscriptItem) => ((chain && users.get(chain)) || user)?.desktop_folder_revision || ''
   const officeByTurn = new Map<number, OfficeOutput[]>()
   for (const output of office || []) {
     if (output.message_index === undefined) continue
@@ -1309,7 +1399,7 @@ function Transcript({ items, from = 0, fromStart, inside, mode, chatId, lanes, p
         const end = !kept?.length ? turn.steps.length
           : turn.steps.map(({ item }) => !item.discarded && (item.role !== 'notice' || !!item.memory || isPause(item.content))).lastIndexOf(true) + 1
         const saved = (steps: Step[], office?: OfficeOutput[]) => <ModelSteps steps={steps} mode={mode} chatId={chatId} groups={byCard} runStates={runStates}
-          turnChain={chain} unsaved={kept && !kept.length} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers} delivered={delivered} behind={behind}
+          turnChain={chain} folderOf={mode === 'free' ? (chain) => folderOf(chain, turn.user) : undefined} unsaved={kept && !kept.length} forMessage={mode === 'free' ? forMessage : undefined} reviewOffers={reviewOffers} delivered={delivered} behind={behind}
           hiddenPause={hiddenPause} running={running && index === turns.length - 1} last={index === turns.length - 1} fromStart={fromStart && index === turns.length - 1} atOnce={inside} office={office}
           onAnswer={index === turns.length - 1 ? onAnswer : undefined} onOffer={onOffer} onSend={onSend}
           openCard={open} returned={returned} onCard={onCard} />
@@ -1319,7 +1409,7 @@ function Transcript({ items, from = 0, fromStart, inside, mode, chatId, lanes, p
                 call={turn.steps.find(({ item }) => item.role === 'route' && !!item.reason?.startsWith(EXPLICIT_CALL))?.item} />)}
           {plan && index === planTurn && <ConversationPlan key={plan.id} plan={plan} finished={finalTurn >= 0} />}
           {saved(turn.steps.slice(0, end), officeByTurn.get(turn.start))}
-          {chain && !!kept?.length && <UnsavedReply chatId={chatId} chain={chain} steps={kept} />}
+          {chain && !!kept?.length && <UnsavedReply chatId={chatId} chain={chain} folder={folderOf(chain, turn.user)} steps={kept} />}
           {end < turn.steps.length && saved(turn.steps.slice(end))}
           {unstarted.get(index)?.map(batch => <AgentGroup key={batch[0].id} lanes={batch} chatId={chatId} />)}
           {index === turns.length - 1 && <WaitingForResults tasks={waiting} />}
@@ -1508,14 +1598,16 @@ const withThought = ({ texts, names }: Thoughts, text: string, name?: string): T
 /** The desktop app draws these as cards (CodeEvents.tsx). */
 const CARD_TOOLS = new Set(['update_plan', 'present_plan', 'report_code_findings'])
 
-function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, last, fromStart, atOnce, office, onAnswer, onOffer, onSend, turnChain, unsaved, forMessage, reviewOffers, delivered, behind, openCard, returned, onCard, live }: {
+function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, running, last, fromStart, atOnce, office, onAnswer, onOffer, onSend, turnChain, folderOf, unsaved, forMessage, reviewOffers, delivered, behind, openCard, returned, onCard, live }: {
   steps: Step[]; mode: ChatMode; chatId: string; groups: Map<number, AgentLane[]>; runStates?: Chat['run_states']; hiddenPause: number; running: boolean; last: boolean; fromStart?: boolean; atOnce?: () => boolean; office?: OfficeOutput[]
   /** The transcript index of the reply whose card of questions is open, if any, and what sends its answers. */
-  openCard?: number; returned?: TranscriptItem; onCard?: (answers: CardAnswers) => Promise<string | null>
+  openCard?: number; returned?: TranscriptItem; onCard?: (answers: CardAnswers, saving?: Promise<NotSaved[]>) => Promise<string | null | NotSaved[]>
   onAnswer?: (text: string, button: TurnButton) => Promise<void>; onOffer?: (run: string) => Promise<boolean>
   onSend?: (text: string) => Promise<boolean>
   /** The chain of the turn's user message, and the label naming another message a card or reply answers. */
   turnChain?: string; forMessage?: (chain: string) => string
+  /** The folder linked when a chain's message was sent (linkedFile.ts): where the links of its replies lead first. */
+  folderOf?: (chain?: string) => string
   /** The page has no more steps of the turn's reply than these, and it is not being written. */
   unsaved?: boolean
   /** The write-up jobs whose verification offer goes under the reply at a transcript index (see Transcript). */
@@ -1634,10 +1726,12 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       const said = item.content && (() => {
         const kind = final || item === current ? 'answer' : 'interim'
         // The same elements from its first word until the reply is saved: what the reader opened or selected in it stays.
-        if (live?.writing) return <StreamingMarkdown text={item.content} className={kind} />
+        const replyFolder = folderOf?.(item.chain) ?? null
+        if (live?.writing) return <ReplyFolder.Provider value={replyFolder}><StreamingMarkdown text={item.content} className={kind} /></ReplyFolder.Provider>
         const body = item.investigation_id ? <InvestigationReport content={item.content} chatId={chatId} synthesis={item.synthesis} covered={item.synthesis_steps} />
           : <ReportJobs.Provider value={reportedIn(item, behind?.get(index))}><Markdown className={kind} fromEnd={!(fromStart && final)} atOnce={atOnce} ticks={!!item.typo_rows} tickRows={item.typo_rows} onSendTicked={final && !item.discarded ? onSend : undefined}>{item.content}</Markdown></ReportJobs.Provider>
-        return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{body}</div> : body
+        const drawn = <ReplyFolder.Provider value={replyFolder}>{body}</ReplyFolder.Provider>
+        return final && mode === 'free' ? <div className="reply-quotable" data-reply={index}>{drawn}</div> : drawn
       })()
       const length = final && item.stats?.done_reason === 'length'
       const under = !!item.questions || index === officeIndex || !!offered || length
@@ -1684,7 +1778,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
         }
         if (hidden(call, n)) return
         if (lines && isDesktopWork(call)) {
-          place(<DesktopLine key={key} chat={chatId} turn={item.chain} line={part} call={call} result={result} />, canFold(call) ? 'fold' : 'line')
+          place(<DesktopLine key={key} chat={chatId} turn={item.chain} line={part} call={call} result={result} />, call.function.name === 'propose_commit' ? 'block' : canFold(call) ? 'fold' : 'line')
           return
         }
         // Each step in words; what it found is folded under it only when it reads as text. A card of the desktop app is
@@ -1714,7 +1808,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
           {step}
           {(final || !lines) && said}
           {item.questions && (index === openCard && onCard && !item.discarded
-            ? <QuestionCard key={cardDraft} draft={cardDraft} reply={index} questions={item.questions} returned={returned?.answers?.items} onSend={onCard} />
+            ? <QuestionCard key={cardDraft} chat={chatId} draft={cardDraft} reply={index} questions={item.questions} returned={returned?.answers?.items} onSend={onCard} />
             : <AskedQuestions questions={item.questions} />)}
           {index === officeIndex && officeCard}
           {final && item.content && [...new Set([...steps.filter(step => step.item.role === 'route' && step.item.mode === 'writeup'
@@ -2120,7 +2214,7 @@ function LiveTurnView({ live, mode, investigating, agentsWorking, waitingForOutp
           {steps.map((step, index) => !shows(step) ? null : step.type === 'call' ? (!read[index].texts.length && !step.text ? null :
             <div key={index} className="step">
               <Thinking name={read[index].names} text={read[index].texts} live={step === thoughts} since={step === thoughts ? started : undefined} />
-              {step.text && <StreamingMarkdown text={step.text} className="answer" />}
+              {step.text && <ReplyFolder.Provider value={mode === 'free' ? '' : null}><StreamingMarkdown text={step.text} className="answer" /></ReplyFolder.Provider>}
             </div>
           ) : step.type === 'tool' ? (
             <p key={index} className="tool-line tool-live">{step.text}</p>
@@ -2154,7 +2248,7 @@ const whole = () => true
 
 /** A reply of the desktop app that is not saved, in the lines its conversation will keep: it is being written, is paused,
  * waits for a command, or ended without an answer. */
-function UnsavedReply({ chatId, steps, ...live }: Unsaved & { chatId: string; steps: LiveStep[] }) {
+function UnsavedReply({ chatId, folder = '', steps, ...live }: Unsaved & { chatId: string; folder?: string; steps: LiveStep[] }) {
   const { chain } = live
   const items = steps.flatMap((step): TranscriptItem[] => {
     if (step.type === 'experiment') return [step.item]
@@ -2162,7 +2256,7 @@ function UnsavedReply({ chatId, steps, ...live }: Unsaved & { chatId: string; st
       mode: 'free', chain, time: '' }, ...(step.done || []).map(({ result }) => result)]
     return step.type === 'notice' && !step.progress ? [{ role: 'notice', content: step.text, chain, time: '' }] : []
   })
-  return <ModelSteps steps={items.map((item, index) => ({ item, index }))} mode="free" chatId={chatId} groups={NO_CARDS} hiddenPause={-1} running last atOnce={whole} live={live} />
+  return <ModelSteps steps={items.map((item, index) => ({ item, index }))} mode="free" chatId={chatId} groups={NO_CARDS} hiddenPause={-1} running last atOnce={whole} live={live} folderOf={() => folder} />
 }
 
 /** An attached file (path relative to the open folder): a click opens it in the viewer, beside the conversation; in the

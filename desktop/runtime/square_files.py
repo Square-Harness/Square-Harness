@@ -6,6 +6,7 @@
 from contextlib import ExitStack, contextmanager
 import os
 import stat
+from unicodedata import normalize
 
 from mathagent.source_views.contracts import Coverage, Selection, path_valid
 from mathagent.source_views.reader import Entry
@@ -31,7 +32,24 @@ _GENERATED = {
 }
 
 
-def _protected(path, directory=False):
+def generated(path, directory=False):
+    """Build output or dependencies, or in them."""
+    parts = path.casefold().split('/')
+    return any(part in _GENERATED for part in (parts if directory else parts[:-1]))
+
+
+# What LaTeX and its companions write beside a document, its PDF aside (latexmk's own list of files to clean).
+_FROM_TEX = ('aux', 'bbl', 'bcf', 'blg', 'fdb_latexmk', 'fls', 'idx', 'ilg', 'ind', 'lof', 'log', 'lot', 'nav', 'out', 'run.xml',
+             'snm', 'synctex.gz', 'toc', 'vrb', 'xdv')
+
+
+def from_tex(path, exists):
+    """Written by a build of LaTeX: by its ending, and by the `.aux` that every build leaves under the same name."""
+    stem = next((path[:-len(end) - 1] for end in _FROM_TEX if path.endswith('.' + end)), None)
+    return bool(stem) and exists(stem + '.aux')
+
+
+def _secret(path):
     parts = path.casefold().split('/')
     for name in parts:
         stripped = name.lstrip('.')
@@ -43,7 +61,16 @@ def _protected(path, directory=False):
                 or name.rpartition('.')[2] in (
                     'pem', 'key', 'p12', 'pfx', 'jks', 'kdbx', 'env', 'keychain', 'keychain-db')):
             return True
-    return any(part in _GENERATED for part in (parts if directory else parts[:-1]))
+    return False
+
+
+def _protected(path, directory=False):
+    return _secret(path) or generated(path, directory)
+
+
+def same_name(path):
+    """Equal for two paths that some disks take for one: they differ by the case or the Unicode form only."""
+    return normalize('NFD', path).casefold()
 
 
 class FilesError(ValueError):
@@ -80,27 +107,40 @@ def _kind(info, device):
     return None
 
 
+def _checkout(fd, prefix=''):
+    """Whether this folder is a repository: it holds something named `.git`, whatever it is (a folder, the file of a
+    submodule or of a worktree, a link). trash.rs has the same rule for a folder about to be linked."""
+    try:
+        os.stat(prefix + '.git', dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 @contextmanager
-def _directory(parent, name):
+def _directory(parent, name, nested=False):
     fd = os.open(name, _DIR, dir_fd=parent)
     try:
         # A nested checkout or submodule needs its own root and permission.
-        try:
-            os.stat('.git', dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            yield fd
-        else:
+        if not nested and _checkout(fd):
             raise FilesError('denied')
+        yield fd
     finally:
         os.close(fd)
 
 
 class Files:
-    def __init__(self, root, selection: Selection, check, ignored, *, identity=None):
+    """`output`: open build output, dependencies and the repositories inside this one too, for the user's own eyes
+    (square_folder.py). Never for a model."""
+
+    def __init__(self, root, selection: Selection, check, ignored, *, identity=None, output=False):
         if not root.is_absolute() or '..' in root.parts or not isinstance(selection, Selection):
             raise FilesError('invalid')
         self.root, self.identity = root, identity
         self.selection, self.check, self.ignored = selection, check, ignored
+        self._refuses = (lambda path, directory=False: _secret(path)) if output else _protected
+        self._nested = output
+        self.repositories = set()  # those that `entries` met, with `output` only
         self.closed = False
         self._names = {}
         self._explicit = set()
@@ -115,7 +155,7 @@ class Files:
 
     def allows(self, path):
         """Lexical file scope also used for paths observed in Git."""
-        return not self.closed and path_valid(path) and self.selection.includes(path) and not _protected(path)
+        return not self.closed and path_valid(path) and self.selection.includes(path) and not self._refuses(path)
 
     def _navigate(self, path):
         return any((t.kind == 'tree' and t.contains(path, navigate=True))
@@ -170,7 +210,7 @@ class Files:
         if not path_valid(path, root=directory):
             raise FilesError('invalid')
         selected = self._navigate(path) if directory else self.selection.includes(path)
-        if not selected or _protected(path, directory):
+        if not selected or self._refuses(path, directory):
             raise FilesError('denied')
         key = path + '/' if directory and path else path
         with self._root() as fd, ExitStack() as stack:
@@ -188,7 +228,7 @@ class Files:
                         raise FilesError('unsupported')
                     self._spelling(parent, name)
                     if kind == 'directory':
-                        fd = stack.enter_context(_directory(parent, name))
+                        fd = stack.enter_context(_directory(parent, name, self._nested))
                     else:
                         fd = os.open(name, _OPEN, dir_fd=parent)
                         stack.callback(os.close, fd)
@@ -218,7 +258,13 @@ class Files:
         return self.read_version(path, byte_budget)[0]
 
     def read_version(self, path, byte_budget=None):
-        limit = MAX_BYTES if byte_budget is None else byte_budget
+        data, version = self.read_bytes(path, MAX_BYTES if byte_budget is None else byte_budget)
+        if b'\0' in data:
+            raise FilesError('unsupported')
+        return data, version
+
+    def read_bytes(self, path, limit):
+        """The bytes of one file, text or not, with the version they were read at. The caller says what may show them."""
         if type(limit) is not int or limit < 0:
             raise FilesError('invalid')
         with self._open(path, directory=False) as fd:
@@ -230,9 +276,20 @@ class Files:
                 data = stream.read(size + 1)
             if len(data) != size:
                 raise FilesError('stale')
-            if b'\0' in data:
-                raise FilesError('unsupported')
         return data, _version(info)
+
+    def repository(self, path):
+        """The innermost repository inside this folder that holds this item: its path and its identity. None when the
+        item belongs to the folder itself. A repository belongs to the one around it."""
+        folder = path.rpartition('/')[0]
+        if not folder:
+            return None
+        with self._open(folder, directory=True), self._root() as root:  # which checks each folder of the path, twice
+            while folder:
+                if _checkout(root, folder + '/'):
+                    return folder, _identity(os.stat(folder, dir_fd=root, follow_symlinks=False))
+                folder = folder.rpartition('/')[0]
+        return None
 
     def entries(self, directory=''):
         omissions = set()
@@ -243,7 +300,7 @@ class Files:
                 path = prefix + name
                 if not self.selection.includes(path, navigate=True):
                     continue
-                if not path_valid(path) or _protected(path):
+                if not path_valid(path) or self._refuses(path):
                     omissions.add('excluded')
                     continue
                 try:
@@ -251,7 +308,7 @@ class Files:
                 except OSError:
                     omissions.add('unreadable')
                     continue
-                if not kind or kind == 'directory' and name.casefold() in _GENERATED:
+                if not kind or kind == 'directory' and self._refuses(path, True):
                     omissions.add('excluded')
                     continue
                 selected = self._navigate(path) if kind == 'directory' else self.allows(path)
@@ -267,8 +324,9 @@ class Files:
                     continue
                 if entry.kind == 'directory':
                     try:
-                        with _directory(fd, entry.path.rpartition('/')[2]):
-                            pass
+                        with _directory(fd, entry.path.rpartition('/')[2], self._nested) as inner:
+                            if self._nested and _checkout(inner):
+                                self.repositories.add(entry.path)
                     except (FilesError, OSError):
                         omissions.add('excluded')
                         continue

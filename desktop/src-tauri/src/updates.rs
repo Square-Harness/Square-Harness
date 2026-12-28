@@ -446,7 +446,10 @@ fn interruptions(app: &AppHandle<Wry>, page: &Value) -> Vec<String> {
         .collect();
     if !files.is_empty() {
         let files = files.join(", ");
-        found.push(format!("Unsaved changes are lost, including in {files}."));
+        found.push(format!(
+            "Files have unsaved changes: {files}. Square asks whether to save them. Other unsaved \
+             text is lost."
+        ));
     } else if page["unsaved"] == json!(true) {
         found.push("Unsaved changes are lost.".into());
     }
@@ -553,12 +556,17 @@ fn offer_restart(app: &AppHandle<Wry>, found: Vec<String>) {
     );
 }
 
+/// Files with unsaved text are asked about first (`leave`). A Cancel there leaves the update for the next quit.
 fn restart(app: &AppHandle<Wry>) {
+    let main = app.clone();
+    let _ = app.run_on_main_thread(move || crate::leave(&main, "Restart", restart_now));
+}
+
+fn restart_now(app: &AppHandle<Wry>) {
     if let Some(pending) = app.state::<Launcher>().update.lock().unwrap().as_mut() {
         pending.restart = true;
     }
-    let main = app.clone();
-    let _ = app.run_on_main_thread(move || crate::quit(&main));
+    crate::quit(app);
 }
 
 /// Whether only an administrator may replace this copy: the app itself, or the folder it is in.

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
+import { agree } from './agree'
 import { setRise } from './pageMotion'
 import { useKeptStore } from './keptTabs'
-import { rememberWorkPanel, workPreferences } from './panels'
+import { madeToLink, rememberWorkPanel, workPreferences } from './panels'
+import { hasFolder, placeNow } from './folder'
 
 export type Mode = 'free' | 'prove' | 'critic' | 'explore' | 'literature' | 'referee' | 'writeup' | 'style'
 export const MODE_ORDER: Mode[] = ['free', 'prove', 'critic', 'explore', 'literature', 'referee', 'writeup', 'style']
@@ -12,17 +14,26 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 /** The notebook's tabs. Contents lists agents and files; 'agents' and 'outputs' (the earlier Agents and Results
  * tabs) still open from links and show one worker's activity or one result inside Contents. */
 export const WORK_TABS = ['contents', 'agents', 'outputs', 'record', 'plan', 'page'] as const
-export type WorkTab = typeof WORK_TABS[number]
+/** 'files': the files of the linked folder over the whole notebook (FolderPanel). Desktop app only. */
+/** 'review': what the Assistant changed in the linked folder and is left to review (Review.tsx). Desktop app only. */
+export type WorkTab = typeof WORK_TABS[number] | 'files' | 'review'
 export type WorkSelection = { tab: WorkTab; selected: string | null }
-/** A file open as a notebook tab: a workspace file or cited document (the viewer), or a document an agent
- * produced (a result). The tab in front is the one the address names (file=, document=, result=). */
+/** The key of a file of the linked folder: the folder's revision, then the file's path there. */
+export const linkedKey = (folder: string, path: string) => `folder:${folder}:${path}`
+/** The name of a file, for a path or for the key of a file of the linked folder. */
+const fileName = (path: string) => path.replace(/^folder:[^:]*:/, '').split('/').pop()
+/** A file open as a notebook tab: a workspace file, a file of the linked folder or a cited document (the viewer), or a
+ * document an agent produced (a result). The tab in front is the one the address names (file=, folder=, document=, result=). */
 export const fileTabKey = (route: Pick<Route, 'viewer' | 'result'>) =>
-  route.viewer ? route.viewer.kind + ':' + route.viewer.path : route.result ? 'result:' + route.result : null
+  route.viewer?.kind === 'folder' ? linkedKey(route.viewer.folder!, route.viewer.path)
+    : route.viewer ? route.viewer.kind + ':' + route.viewer.path : route.result ? 'result:' + route.result : null
 /** `target`: the place the tab showed when it was last in front (its lines, its PDF place), so that coming back to it
  * changes nothing in it. */
 export function openFileTab(key: string, target?: ViewerTarget) {
   const at = key.indexOf(':'), kind = key.slice(0, at), path = key.slice(at + 1)
   if (kind === 'result') openResult(path)
+  else if (kind === 'folder') openViewer(target && fileTabKey({ viewer: target }) === key ? target
+    : { kind, folder: path.slice(0, path.indexOf(':')), path: path.slice(path.indexOf(':') + 1) })
   else if (kind === 'file' || kind === 'document') openViewer(target?.kind === kind && target.path === path ? target : { kind, path })
 }
 
@@ -42,7 +53,8 @@ export type DocumentPassage = { id: string; lines: LineRange }
 /** A place in a PDF: a SyncTeX box (page, then PDF points from the page's top left: the point's height and the box
  * [left, top, width, height]), or an estimate as a fraction of the whole document. */
 export type PdfPlace = { page: number; y: number; box?: [number, number, number, number] } | { fraction: number }
-export type ViewerTarget = { kind: 'file' | 'document'; path: string; lines?: LineRange; citation?: DocumentPassage; place?: PdfPlace; pdfSha?: string }
+/** 'file' is a file of the workspace, never of the linked folder ('folder': `folder` is the revision it was opened from). */
+export type ViewerTarget = { kind: 'file' | 'document' | 'folder'; path: string; folder?: string; lines?: LineRange; citation?: DocumentPassage; place?: PdfPlace; pdfSha?: string }
 /** `project`: a project's page, the start page of a new conversation in that project (#/free?project=<id>). */
 export type Route = { mode: Mode | 'about' | 'file'; id: string | null; tab: string | null; from: string | null; panel?: WorkSelection; viewer?: ViewerTarget; result?: string; project?: string }
 
@@ -86,18 +98,21 @@ function placeParam(place: PdfPlace) {
   return 'fraction' in place ? 'f' + place.fraction.toFixed(4) : [place.page, place.y, ...(place.box || [])].map(round).join(':')
 }
 
-function readViewer(params: URLSearchParams, fileKey: string): ViewerTarget | undefined {
+/** `linked`: a conversation of the desktop app, whose linked folder can be read. Elsewhere that address names nothing. */
+function readViewer(params: URLSearchParams, fileKey: string, linked = false): ViewerTarget | undefined {
   const document = params.get('document')
+  const inFolder = params.get('folder'), folder = params.get('root')
   const file = params.get(fileKey)
   const target: ViewerTarget | undefined = document && DOCUMENT_ID.test(document)
-    ? { kind: 'document', path: document } : file ? { kind: 'file', path: file } : undefined
+    ? { kind: 'document', path: document } : linked && inFolder && folder && !folder.includes(':')
+    ? { kind: 'folder', ...placeNow(folder, inFolder) } : file ? { kind: 'file', path: file } : undefined
   if (!target) return
   const range = readLines(params.get('lines'))
   if (range) target.lines = range
-  const place = target.kind === 'file' ? readPlace(params.get('at')) : undefined
+  const place = target.kind !== 'document' ? readPlace(params.get('at')) : undefined
   if (place) target.place = place
   const digest = params.get('pdfSha')
-  if (target.kind === 'file' && digest && /^[a-f0-9]{64}$/.test(digest)) target.pdfSha = digest
+  if (target.kind !== 'document' && digest && /^[a-f0-9]{64}$/.test(digest)) target.pdfSha = digest
   if (target.kind === 'file' && target.lines) {
     const [id, range] = (params.get('cite') || '').split(':')
     const lines = readLines(range)
@@ -107,11 +122,12 @@ function readViewer(params: URLSearchParams, fileKey: string): ViewerTarget | un
 }
 
 function setViewer(params: URLSearchParams, target: ViewerTarget, fileKey: string) {
-  params.set(target.kind === 'document' ? 'document' : fileKey, target.path)
+  params.set(target.kind === 'file' ? fileKey : target.kind, target.path)
+  if (target.kind === 'folder') params.set('root', target.folder!)
   if (target.lines) params.set('lines', lineParam(target.lines))
   if (target.kind === 'file' && target.citation) params.set('cite', target.citation.id + ':' + lineParam(target.citation.lines))
-  if (target.kind === 'file' && target.place) params.set('at', placeParam(target.place))
-  if (target.kind === 'file' && target.pdfSha) params.set('pdfSha', target.pdfSha)
+  if (target.kind !== 'document' && target.place) params.set('at', placeParam(target.place))
+  if (target.kind !== 'document' && target.pdfSha) params.set('pdfSha', target.pdfSha)
 }
 
 export function citationTarget(passage: DocumentPassage, source?: LineRange & { path: string }): ViewerTarget {
@@ -135,11 +151,12 @@ export function parse(hash: string): Route {
   const params = new URLSearchParams(search)
   const origin = params.get('from')
   const from = id && origin && UUID.test(origin) ? origin : null
-  const panelTab = WORK_TABS.find((item) => item === params.get('panel'))
+  const panelTab: WorkTab | undefined = (['files', 'review'] as const).find((item) => item === params.get('panel') && mode === 'free' && hasFolder())
+    ?? WORK_TABS.find((item) => item === params.get('panel'))
   const selected = params.get('selected')
   const panel = id && CHAT_MODES.includes(mode) && panelTab
     ? { tab: panelTab, selected: selected && selected.length <= 400 ? selected : null } : undefined
-  const viewer = readViewer(params, 'file')
+  const viewer = readViewer(params, 'file', mode === 'free' && !!id && hasFolder())
   const result = id && CHAT_MODES.includes(mode) && (!viewer || viewer.lines) ? params.get('result') || undefined : undefined
   const asked = params.get('project')
   const project = mode === 'free' && !id && asked && UUID.test(asked) ? asked : undefined
@@ -168,12 +185,13 @@ if (typeof window !== 'undefined') window.addEventListener('hashchange', () => {
   const after = parse(window.location.hash)
   shownHash = window.location.hash
   const conversation = (route: Route) => CHAT_MODES.includes(route.mode) && !!route.id
+  if (before.id && before.id !== after.id) madeToLink.delete(before.id)
   // A conversation opened while the notebook is kept open arrives with the notebook in its address. The notebook
   // used to be reopened only once the conversation had loaded (WorkPanel's effect): the conversation was drawn at
   // the full width of the window first, then squeezed beside it ("it goes super wide", Louis, 2026-12-05).
   if (conversation(after) && !after.panel && !after.viewer && (!conversation(before) || before.id !== after.id)) {
     const kept = workPreferences()
-    if (kept.open && window.matchMedia('(min-width: 761px)').matches) {
+    if (kept.open && !madeToLink.has(after.id!) && window.matchMedia('(min-width: 640px)').matches) {
       const tab = !kept.tab || kept.tab === 'plan' ? 'contents' : kept.tab
       const last: Shown = !after.result && lastShown.get(after.id!) || { panel: { tab, selected: null }, result: after.result }
       window.history.replaceState(null, '', href(after.mode, after.id, after.tab, after.from, last.panel, last.viewer, last.result))
@@ -215,8 +233,8 @@ export function href(mode: Route['mode'], id?: string | null, tab?: string | nul
 export function openWorkPanel(tab: WorkTab, selected: string | null = null, automatic = false) {
   const route = parse(window.location.hash)
   if (!route.id || !CHAT_MODES.includes(route.mode)) return
-  if (!automatic && route.viewer && !leaveViewer()) return
-  if (!automatic) rememberWorkPanel({ open: true, tab })
+  if (!automatic && route.viewer && !leaveViewer(() => openWorkPanel(tab, selected))) return
+  if (!automatic) rememberWorkPanel(tab === 'files' || tab === 'review' ? { open: true } : { open: true, tab })
   const url = automatic ? href(route.mode, route.id, route.tab, route.from, { tab, selected }, route.viewer, route.result)
     : href(route.mode, route.id, route.tab, route.from, { tab, selected })
   if (automatic) {
@@ -282,17 +300,36 @@ export function viewHref(route: Route, path: string) {
 }
 
 export const REVEAL_LINES = 'square-reveal-lines'
+/** What a file has to say once it is opened (unsaved changes left out of the PDF, a compile that failed, a place that is
+ * only estimated, another file than the one a reply was about), by path: shown once there.
+ * `pdf`: the build the note is about, to open as it is: the switch would compile the newer source first. */
+export type OpeningNote = { text: string; pdf?: string }
+/** undefined: the note a viewer still shows no longer holds. */
+export const openingNotes = new Map<string, OpeningNote | undefined>()
+export const OPENING_NOTE = 'square-opening-note'
+/** An open file, by its path, is to be read again. */
+export const READ_AGAIN = 'square-read-again'
 
 /** Open a file or document in the viewer. `keep` (the switch between a LaTeX source and its PDF) replaces the viewer
- * without asking about unsaved changes: they stay as a draft that the source shows again when it is reopened. */
-export function openViewer(target: ViewerTarget, { replace = false, keep = false } = {}) {
+ * without asking about unsaved changes: they stay as a draft that the source shows again when it is reopened. `note`:
+ * what the file says once it is open. `reread`: a file open already is read again, since another program can have changed
+ * it: the lines named are those of the file on the disk. */
+export function openViewer(target: ViewerTarget, { replace = false, keep = false, note = '', reread = false } = {}) {
   const route = parse(window.location.hash)
   const url = viewerHref(route, target)
+  const say = () => {
+    if (!note) return
+    openingNotes.set(target.path, { text: note })
+    window.dispatchEvent(new Event(OPENING_NOTE))
+  }
+  if (reread) window.dispatchEvent(new CustomEvent(READ_AGAIN, { detail: target.path }))
   if (url === window.location.hash) {
+    say()
     if (target.lines) window.dispatchEvent(new Event(REVEAL_LINES))
     return
   }
-  if (!keep && route.viewer && (route.viewer.kind !== target.kind || route.viewer.path !== target.path) && !leaveViewer()) return
+  if (!keep && route.viewer && fileTabKey(route) !== fileTabKey({ viewer: target }) && !leaveViewer(() => openViewer(target, { replace, keep, note }))) return
+  say()
   if (replace) {
     window.history.replaceState(null, '', url)
     window.dispatchEvent(new HashChangeEvent('hashchange'))
@@ -308,7 +345,7 @@ export function openFile(path: string) {
 export function openResult(result: string) {
   const route = parse(window.location.hash)
   if (!route.id || !CHAT_MODES.includes(route.mode)) return false
-  if ((route.result === result && !route.viewer) || (route.viewer && !leaveViewer())) return true
+  if ((route.result === result && !route.viewer) || (route.viewer && !leaveViewer(() => openResult(result)))) return true
   window.location.hash = href(route.mode, route.id, route.tab, route.from, route.panel, undefined, result)
   return true
 }
@@ -322,7 +359,7 @@ export function resultHref(mode: Mode, chat: string, result: string) {
 export function closeFile() {
   const route = parse(window.location.hash)
   if (!route.viewer && !route.result) return
-  if (route.viewer && !leaveViewer()) return
+  if (route.viewer && !leaveViewer(closeFile)) return
   window.location.hash = href(route.mode, route.id, route.tab, route.from, route.panel, undefined, route.viewer ? route.result : undefined, route.project)
 }
 
@@ -332,7 +369,7 @@ export function closeFile() {
 const unsaved = new Map<string, () => void>()
 let viewerKept = false
 
-/** The viewer reports a file's unsaved changes (`discard` forgets them once the reader agrees to leave), or null. */
+/** The viewer reports the unsaved changes of a file, a path or the key of a file of the linked folder (`discard` forgets them once the reader agrees to leave), or null. */
 export function setUnsavedFile(path: string, discard: (() => void) | null) {
   if (discard) unsaved.set(path, discard)
   else unsaved.delete(path)
@@ -362,23 +399,32 @@ export function closeGoneTabs(keys: string[]) {
   window.dispatchEvent(new CustomEvent(TABS_GONE, { detail: keys }))
 }
 
+/** A file or a folder of the linked folder was renamed: its tabs follow, in front or not (WorkPanel). */
+export const TABS_MOVED = 'square-notebook-tabs-moved'
+export type TabsMoved = { folder: string; from: string; to: string }
+export function moveTabs(detail: TabsMoved) {
+  window.dispatchEvent(new CustomEvent(TABS_MOVED, { detail }))
+}
+
 /** Files were deleted: their unsaved changes go without asking, and their notebook tabs close. */
 export function filesDeleted(paths: string[]) {
   for (const path of paths) dropUnsavedFile(path)
   closeGoneTabs(paths.map((path) => 'file:' + path))
 }
 
-/** True when the viewer may be replaced: nothing unsaved (in `path`, or in any file), or the reader agreed to drop
- * the changes. */
-export function leaveFile(path?: string) {
+/** True when the viewer may be replaced: nothing is unsaved (in `path`, or in any file). Else false, and the reader is asked:
+ * `again` does what was refused, once the text is saved or they agreed to lose it. */
+export function leaveFile(path: string | undefined, again: () => void) {
   const files = path === undefined ? [...unsaved.keys()] : unsaved.has(path) ? [path] : []
   if (!files.length) return true
-  if (!window.confirm(`Leave ${files.map((file) => file.split('/').pop()).join(', ')} without saving your changes?`)) return false
-  for (const file of files) dropUnsavedFile(file)
-  return true
+  agree({ text: `Leave ${files.map(fileName).join(', ')} without saving your changes?`, yes: 'Don’t save', unsaved: files }, () => {
+    for (const file of files) dropUnsavedFile(file)
+    again()
+  })
+  return false
 }
 
 /** Leaving the viewer for another view of the same conversation: nothing is lost while the notebook keeps it. */
-function leaveViewer() {
-  return viewerKept || leaveFile()
+function leaveViewer(again: () => void) {
+  return viewerKept || leaveFile(undefined, again)
 }

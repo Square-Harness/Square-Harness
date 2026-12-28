@@ -46,7 +46,7 @@ from ..research import PINNED_SOURCE_BYTES, _job_directory, _read_state as _read
 from ..review import READINGS_PIPELINE, variant_for_state
 from ..review_position import manuscript_has_title
 from ..review_export import review_bibtex, review_markdown
-from ..tools import (ATTACHMENT_TEXT, FALLBACK, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
+from ..tools import (ATTACHMENT_TEXT, LOCAL_PDF_BYTES, OFFICE_SUFFIXES, READ_GROUPS, SKIP, Workspace, admitted_source,
                      content_version, copy_name_parts, decode_text, editor_lines, file_digest, file_fingerprint, generic_source_name,
                      generic_source_text, is_project_notebook, is_source_archive, numbered_names, publish_new,
                      register_source, source_bytes, source_candidate,
@@ -1886,6 +1886,13 @@ def chat_images(chat):
             for ref in item.get('images', []):
                 result[ref['sha256']] = dict(ref)
     return list(result.values())
+
+
+def holds_linked_folder(chat):
+    """Whether the conversation holds what the desktop app read in a linked folder, by itself (desktop_private_chains) or in
+    a passage that the user quoted (quotes.py). It then stays on this computer: a job repeats the whole request."""
+    return bool(desktop_private_chains(chat)) or any(
+        'folder' in quote for item in (*chat['transcript'], *inbox(chat)) for quote in item.get('quotes') or ())
 
 
 def desktop_private_chains(chat):
@@ -5420,6 +5427,44 @@ def view_file(base, relative, *, sheet=None, offset=0, column_offset=0, publicat
     return {**result, 'office': preview}
 
 
+def tex_names(base, relative, drafts, *, publication=nullcontext()):
+    """What \\ref and \\cite can name in a LaTeX file (texproject.names)."""
+    from .. import texproject
+    return texproject.names(relative, *tex_reader(base, drafts, publication=publication))
+
+
+def tex_reader(base, drafts, *, publication=nullcontext()):
+    """The (read, folder) of a texproject.Project: every file is opened as the viewer opens it, or named as missing.
+    `drafts`: the unsaved texts of the page, by path, read in place of the files they belong to."""
+    def identity(path):
+        with publication:
+            info = root_file(base, path).stat()
+        return info.st_dev, info.st_ino
+    known = {}  # one path for one file, however it is spelled
+    for path in drafts:
+        try:
+            known[identity(path)] = path
+        except (LookupError, ValueError, OSError):
+            continue  # not a file the viewer opens: it is not read either
+    def read(path):
+        path = known.setdefault(identity(path), path)
+        if path in drafts:
+            return path, drafts[path]
+        found = view_file(base, path, publication=publication)
+        if 'text' not in found:
+            raise ValueError(found.get('note') or 'This kind of file cannot be read here.')
+        return path, found['text']
+    def folder(path):
+        try:
+            with publication, os.scandir(resolve_folder(base, path)) as entries:
+                names = sorted(entry.name for entry in entries if not entry.name.startswith('.') and text_name(entry.name)
+                               and Path(entry.name).suffix.lower() in READ_GROUPS['tex'] and entry.is_file(follow_symlinks=False))
+        except (LookupError, ValueError, OSError):
+            return []
+        return [f'{path}/{name}' if path else name for name in names]
+    return read, folder
+
+
 def _ordinary_view(base, path, kind, size, result):
     """Pin text edits and PDF fetches to the content the viewer inspected."""
     if kind == 'pdf' and size <= LOCAL_PDF_BYTES:
@@ -5617,8 +5662,8 @@ def raw_file(base, relative, download=False):
 
 
 def save_text(base, relative, content, sha256):
-    """Save the viewer's edit of a text file, in the encoding it was read in, if nobody changed it since
-    (`sha256` is the digest the viewer read). The replacement is atomic and keeps the file's permissions."""
+    """Save the viewer's edit of a text file, in the encoding and with the line breaks it was read in, if nobody
+    changed it since (`sha256` is the digest the viewer read). The replacement is atomic and keeps the file's permissions."""
     path = root_file(base, relative)
     if view_kind(path, base=base) not in ('text', 'markdown'):
         if generic_source_name(path):
@@ -5630,24 +5675,10 @@ def save_text(base, relative, content, sha256):
     current = _file_bytes(base, path, VIEW_TEXT_BYTES, viewer=True)
     if not isinstance(sha256, str) or hashlib.sha256(current).hexdigest() != sha256:
         raise FileExistsError('The file changed since it was opened; reload it before saving')
-    old, encoding = decode_text(current, path.name)
-    prefix = b''
-    if encoding == 'utf-16':
-        prefix = current[:2]
-        encoding = 'utf-16-le' if prefix == codecs.BOM_UTF16_LE else 'utf-16-be'
-    elif encoding == FALLBACK:
-        # Preserve ordinary Windows-1252 files. Mixed legacy and UTF-8 input has no single original codec.
-        encoding = 'cp1252' if current.decode('cp1252', errors='replace') == old else 'utf-8'
-    elif current.startswith(codecs.BOM_UTF8):
-        prefix = codecs.BOM_UTF8
-    try:
-        data = prefix + content.encode(encoding or 'utf-8')
-    except UnicodeEncodeError:
-        raise ValueError(f'The text has characters that {encoding} cannot store; '
-                         'remove them or save the file as UTF-8 elsewhere') from None
+    from ..revisions import replace_file, replace_source, typed_version
+    data = typed_version(content, current, path.name)
     if len(data) > VIEW_TEXT_BYTES:
         raise ValueError(too_large)
-    from ..revisions import replace_file, replace_source
     try:
         if path.suffix.lower() in (*MARKDOWN, *TYPESET) and not admitted_source(base, path, data=current):
             # The viewer already edits these even when they are outside the planner's text types.

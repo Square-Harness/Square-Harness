@@ -3766,6 +3766,7 @@ dependencies = [
  "gtk",
  "libc",
  "lzma-rust2",
+ "objc2-foundation",
  "rfd",
  "ring",
  "rustls",

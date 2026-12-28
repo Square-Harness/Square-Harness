@@ -20,6 +20,7 @@
   width: 1%; min-width: 3.4em; padding: 0 8px; vertical-align: top; text-align: right; white-space: nowrap;
   color: var(--text-3); border-inline-end: 1px solid var(--line); user-select: none;
 }
+.diff-commented:hover { color: var(--ink); text-decoration: underline; cursor: pointer; }
 .diff-text { padding: 0 12px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-sign { display: inline-block; width: 1.8em; text-align: center; color: var(--text-3); user-select: none; }
 .diff-add { background: var(--green-soft); }
@@ -32,14 +33,14 @@
    keep a contrast of at least 4.5:1 on every background of the table: the sheet, the green and red tints of added
    and removed lines, and the changed words' highlight over them. The changed words have a light fill and an underline
    in the line's colour, rather than a strong fill that would hide the syntax colours. */
-.diff-table {
+.diff-table, .code-editor.code-editor-diff {
   --tok-comment: #006f00; --tok-keyword: #9e00c5; --tok-storage: #0000ff; --tok-constant: #0000ff;
   --tok-string: #a31515; --tok-number: #076d47; --tok-function: #755b25; --tok-type: #1f677c;
   --tok-variable: #001080; --tok-reference: #0061a8; --tok-heading: #800000;
   --tok-math: #1f677c; --tok-math-command: #0000ff;
   --diff-word-fill: 16%;
 }
-:root:is([data-theme='blue'], [data-theme='black']) .diff-table {
+:root:is([data-theme='blue'], [data-theme='black']) :is(.diff-table, .code-editor.code-editor-diff) {
   --tok-comment: #9ebd90; --tok-keyword: #d4a5d0; --tok-storage: #87b9e2; --tok-constant: #87b9e2;
   --tok-string: #d9a996; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #53cbb2;
   --tok-variable: #9cdcfe; --tok-reference: #51c2ff; --tok-heading: #87b9e2;
@@ -47,7 +48,7 @@
   --diff-word-fill: 12%;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .diff-table {
+  :root:not([data-theme]) :is(.diff-table, .code-editor.code-editor-diff) {
     --tok-comment: #9ebd90; --tok-keyword: #d4a5d0; --tok-storage: #87b9e2; --tok-constant: #87b9e2;
     --tok-string: #d9a996; --tok-number: #b5cea8; --tok-function: #dcdcaa; --tok-type: #53cbb2;
     --tok-variable: #9cdcfe; --tok-reference: #51c2ff; --tok-heading: #87b9e2;
@@ -140,3 +141,12 @@
 .revision-reverted, .revision-later { align-self: center; }
 /* What the diff compares, always said: a line of text, not a warning. */
 .changes-scope { padding: 0; background: none; color: var(--text-2); }
+
+/* The two layouts of the changes, in the header. */
+.segmented.changes-layout { flex: none; margin: 0; }
+.segmented.changes-layout button { padding: 4px 10px; font: 600 12px/18px var(--font-ui); white-space: nowrap; }
+.segmented.changes-layout button[aria-disabled='true'] { opacity: .5; cursor: default; }
+.segmented.changes-layout button[aria-pressed='true'] { background: var(--ink-soft-strong); color: var(--ink); }
+/* On a narrow panel, the tools go under the name. */
+.file-panel-head:has(.changes-layout) { flex-wrap: wrap; }
+.file-panel-head:has(.changes-layout) .notebook-heading { flex: 1 1 420px; }

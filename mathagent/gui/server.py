@@ -980,7 +980,7 @@ def chat_route(h, body, id, *, code=False):
                                        required_effort=(body.get('mode_call') or {}).get('effort'), model=body.get('model'),
                                        bare_call=bare_mode_call(_text(body, 'content'), body.get('mode_call')),
                                        reasoning_effort=body.get('reasoning_effort'), upload_ids=_files(body, 'upload_ids'),
-                                       button=button, quotes=quotes.checked(body.get('quotes')),
+                                       button=button, quotes=quotes.checked(body.get('quotes'), id),
                                        quote_only=_files(body, 'quote_only') if 'quote_only' in body else None,
                                        notes_anchor=notes.checked_anchor(body.get('notes')),
                                        **({'desktop_submission': body} if h.server.hub.desktop_command is not None
@@ -1463,18 +1463,7 @@ def files_view(h, body):
     result = store.view_file(hub.base, path, sheet=(h.query.get('sheet') or [None])[0],
                              offset=_offset(h), column_offset=_offset(h, 'column_offset'),
                              publication=hub.uploads.publication)
-    pair = (texsync.pair_of(hub.base, path, digest=result.get('sha256'))
-            if result.get('kind') in ('text', 'pdf') else None)
-    compilable = result.get('kind') == 'text' and texsync.target_pdf(hub.base, path) is not None
-    if compilable and not pair:
-        existing = texsync.sibling(hub.base, path)
-        if existing:
-            result['existing_pdf'] = existing
-    stale = bool(pair) and (texsync.out_of_date(hub.base, path, result.get('sha256')) if result.get('kind') == 'text'
-                            else texsync.out_of_date(hub.base, pair))
-    result = {**result, **({'pair': pair} if pair else {}), **({'pair_outdated': True} if stale else {}),
-              **({'compilable': True} if compilable else {})}
-    return result
+    return {**result, **texsync.facts(hub.base, path, result)}
 
 
 @route('POST', '/api/files/sync/forward')
@@ -1492,14 +1481,25 @@ def files_sync_forward(h, body):
 
 @route('POST', '/api/files/compile')
 def files_compile(h, body):
-    """Compile a saved LaTeX source into the PDF of the same name beside it (created when there is none); a PDF not
-    built here is replaced only with `rebuild`."""
+    """Compile a saved LaTeX source, or the document it is a chapter of (`main`), into the PDF of the same name beside it
+    (created when there is none); a PDF not built here is replaced only with `rebuild`."""
     hub = h.server.hub
-    result = texsync.compile_source(hub.base, body.get('path'), rebuild=body.get('rebuild') is True,
-                                    confirmed_sha=body.get('pdf_sha'), copy=body.get('copy') is True)
+    result = texsync.compile_any(hub.base, body.get('path'), *store.tex_reader(hub.base, {}, publication=hub.uploads.publication),
+                                 main=body.get('main'), chosen=body.get('chosen') is True, rebuild=body.get('rebuild') is True,
+                                 confirmed_sha=body.get('pdf_sha'), copy=body.get('copy') is True)
     if result['compiled']:
         hub.bus.publish('files', path=result['pdf'])
     return result
+
+
+@route('POST', '/api/files/tex-mains', body_limit=VIEW_SAVE_BODY)
+def files_tex_mains(h, body):
+    """The documents a LaTeX file can be compiled in, read with the unsaved texts of the page (`drafts`); writes nothing."""
+    hub, drafts = h.server.hub, body.get('drafts')
+    if not isinstance(drafts, dict) or any(not isinstance(text, str) for text in drafts.values()):
+        raise ValueError('drafts gives the unsaved text of each file by its path')
+    return texsync.mains(hub.base, body.get('path'), *store.tex_reader(hub.base, drafts, publication=hub.uploads.publication),
+                         main=body.get('main'))
 
 
 @route('POST', '/api/files/sync/inverse')
@@ -1611,6 +1611,25 @@ def files_save_bytes(h, body):
             raise ValueError('Invalid or oversized compressed text')
     return files_save(h, {'content': body.decode('utf-8'), 'path': (h.query.get('path') or [''])[0],
                           'sha256': (h.query.get('sha256') or [''])[0]})
+
+
+@route('POST', '/api/files/compare', body_limit=VIEW_SAVE_BODY)
+def files_compare(h, body):
+    """A text file on the disk beside the text typed in the viewer, as the changes from the first to the second."""
+    found, text = store.view_file(h.server.hub.base, body.get('path')), body.get('text')
+    if 'sha256' not in found or 'text' not in found or not isinstance(text, str):
+        raise ValueError(found.get('note') or 'Only text files can be compared here')
+    rows, truncated = revisions.rows(found['text'].replace('\r\n', '\n').replace('\r', '\n'), text)
+    return {'sha256': found['sha256'], 'rows': rows, 'truncated': truncated}
+
+
+@route('POST', '/api/files/tex-names', body_limit=VIEW_SAVE_BODY)
+def files_tex_names(h, body):
+    """The labels and bibliography entries a LaTeX file can name, read with the unsaved texts of the page; writes nothing."""
+    path, drafts = body.get('path'), body.get('drafts')
+    if not isinstance(drafts, dict) or any(not isinstance(text, str) for text in drafts.values()):
+        raise ValueError('drafts gives the unsaved text of each file by its path')
+    return store.tex_names(h.server.hub.base, path, drafts, publication=h.server.hub.uploads.publication)
 
 
 @route('POST', '/api/files/delete')

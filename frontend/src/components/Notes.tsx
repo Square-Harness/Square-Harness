@@ -7,6 +7,7 @@ import { blocksAround, lineAt, noteBlocks, type NoteBlock } from '../notes'
 import { ErrorNote } from './common'
 import { Markdown } from './Markdown'
 import { Square } from './Square'
+import { keysShown, useShortcuts } from '../shortcuts'
 import './Notes.css'
 
 /** A question asked about a block from the notes, shown under that block until its turn ends (`task`, the Assistant
@@ -46,7 +47,8 @@ export function NotesDocument({ text, linkBase, onEdit, onToggle, onAsk, asked =
   /** The file's folder, relative to the open folder: where its relative links start. */
   linkBase?: string
   onEdit: (line: number) => void
-  onToggle: (line: number) => void
+  /** Absent: a file that cannot be changed here. */
+  onToggle?: (line: number) => void
   onAsk?: (block: NoteBlock, question: string) => Promise<void>
   asked?: AskedQuestion[]
   onDismiss?: (id: string) => void
@@ -64,7 +66,7 @@ export function NotesDocument({ text, linkBase, onEdit, onToggle, onAsk, asked =
   const prepared = useMemo(() => normalizeMathBlocks(blocks.map((block) => block.text)), [blocks])
   // The block asked about, by its first line: a block's place in the list changes when the one edited in place closes.
   const [asking, setAsking] = useState<number | null>(null)
-  if (!blocks.length && !cell) return <p className="muted notes-empty" onDoubleClick={() => onEdit(1)}>This file is empty. Double-click to write.</p>
+  if (!blocks.length && !cell) return <p className="muted notes-empty" onDoubleClick={() => onEdit(1)}>This file is empty.{onToggle && ' Double-click to write.'}</p>
   const edit = (event: MouseEvent<HTMLDivElement>, block: NoteBlock) => {
     if (event.target instanceof Element && event.target.closest('button, a, input, textarea, .notes-ask-zone, .notes-asked')) return
     const box = event.currentTarget.getBoundingClientRect()
@@ -75,11 +77,10 @@ export function NotesDocument({ text, linkBase, onEdit, onToggle, onAsk, asked =
   }
   const tick = (event: MouseEvent<HTMLDivElement>, block: NoteBlock) => {
     const input = event.target instanceof Element ? event.target.closest('input.task-box') : null
-    if (!input) return
-    event.preventDefault()
+    if (!input) return  // not prevented: the browser would then put back the box as it was, over what is drawn here
     const boxes = Array.from(event.currentTarget.querySelectorAll('input.task-box'))
     const line = block.tasks[boxes.indexOf(input)]
-    if (line !== undefined) onToggle(line)
+    if (line !== undefined) onToggle?.(line)
   }
   const editor = cell && <NoteCell key={'cell:' + cell.start} source={parts.source} start={cell.start} caret={cell.caret}
     onChange={(source) => onCellText?.(source)} onClose={() => onCellClose?.()} />
@@ -95,7 +96,7 @@ export function NotesDocument({ text, linkBase, onEdit, onToggle, onAsk, asked =
             {onAsk && !open && <button type="button" className="btn btn-primary notes-ask"
               onClick={() => { if (cell) onCellClose?.(); setAsking(block.start) }}
               title="Ask Square Harness about this block">Ask</button>}
-            <Markdown prepared tasks linkBase={linkBase}>{prepared[index]}</Markdown>
+            <Markdown prepared tasks={!!onToggle} linkBase={linkBase}>{prepared[index]}</Markdown>
             {questions.map((item) => <AskedMarker key={item.id} item={item} onDismiss={onDismiss} />)}
             {onAsk && open && <AskZone onCancel={() => setAsking(null)}
               onSend={async (question) => { await onAsk(block, question); setAsking(null) }} />}
@@ -139,11 +140,12 @@ function NoteCell({ source, start, caret, onChange, onClose }: {
     }
   }
   const lines = source.split('\n').length
+  const saveKeys = keysShown(useShortcuts().save, '+')
   return <div className="notes-cell">
     <textarea ref={area} className="notes-cell-input" value={source} spellCheck={false} rows={Math.max(1, lines)}
       aria-label={lines > 1 ? `Lines ${start}–${start + lines - 1} of the notes` : `Line ${start} of the notes`}
       onChange={(event) => onChange(event.target.value)} onKeyDown={keys} />
-    <p className="muted small notes-cell-hint">Click elsewhere, Escape or Shift+Enter saves it and shows the block (Ctrl+S saves and stays).</p>
+    <p className="muted small notes-cell-hint">Click elsewhere, Escape or Shift+Enter saves it and shows the block{saveKeys && ` (${saveKeys} saves and stays)`}.</p>
   </div>
 }
 

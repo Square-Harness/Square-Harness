@@ -6,7 +6,9 @@
 mod bindings;
 mod changes;
 mod checks;
+mod git;
 mod permissions;
+mod snapshot;
 use crate::{automatic, github_reads::Login, host_process};
 use bindings::{Binding, Selection};
 use checks::{Activity, Evidence};
@@ -112,6 +114,23 @@ fn created(info: &std::fs::Metadata) -> Option<u64> {
 /// numbers has a mark: exFAT and FAT give the number of a deleted folder to the next one.
 #[cfg(target_os = "macos")]
 fn mark(folder: &File) -> Option<String> {
+    let folder = folder.as_raw_fd();
+    volume_mark(|query, reply, size| unsafe { libc::fgetattrlist(folder, query, reply, size, 0) })
+}
+
+/// The same from a path, without opening the folder.
+#[cfg(target_os = "macos")]
+fn mark_at(path: &Path) -> Option<String> {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    volume_mark(|query, reply, size| unsafe {
+        libc::getattrlist(path.as_ptr(), query, reply, size, 0)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn volume_mark(
+    ask: impl FnOnce(*mut libc::c_void, *mut libc::c_void, usize) -> libc::c_int,
+) -> Option<String> {
     #[repr(C, packed(4))]
     struct Reply {
         size: u32,
@@ -124,15 +143,11 @@ fn mark(folder: &File) -> Option<String> {
     query.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES | libc::ATTR_VOL_UUID;
     let mut reply: Reply = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<Reply>();
-    let status = unsafe {
-        libc::fgetattrlist(
-            folder.as_raw_fd(),
-            std::ptr::from_mut(&mut query).cast(),
-            std::ptr::from_mut(&mut reply).cast(),
-            size,
-            0,
-        )
-    };
+    let status = ask(
+        std::ptr::from_mut(&mut query).cast(),
+        std::ptr::from_mut(&mut reply).cast(),
+        size,
+    );
     let lasting = reply.offered[0] & reply.known[0] & libc::VOL_CAP_FMT_PERSISTENTOBJECTIDS != 0;
     let volume = reply.volume;
     (status == 0 && reply.size as usize == size && lasting && volume != [0; 16])
@@ -143,6 +158,11 @@ fn mark(folder: &File) -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 fn mark(folder: &File) -> Option<String> {
     Some(created(&folder.metadata().ok()?)?.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mark_at(path: &Path) -> Option<String> {
+    Some(created(&path.metadata().ok()?)?.to_string())
 }
 
 fn visible(text: &str, multiline: bool) -> bool {
@@ -180,6 +200,19 @@ impl Folder {
             mark: mark(&folder),
             created: created(&info),
         })
+    }
+
+    /// The folder of a saved record as it is mounted now, if it is still that one. This looks at
+    /// names and identities only: opening a folder can make the system ask the user for access.
+    fn current(&self) -> Option<Self> {
+        let info = self.path.metadata().ok()?;
+        let now = Self {
+            path: self.path.canonicalize().ok()?,
+            identity: (info.dev(), info.ino()),
+            mark: mark_at(&self.path),
+            created: created(&info),
+        };
+        (info.is_dir() && now.key() == self.key()).then_some(now)
     }
 
     /// Names this folder in saved records, now and after a restart. A volume can get another
@@ -460,6 +493,7 @@ fn message_digest(message: &Value) -> Result<[u8; 32], String> {
 #[derive(Default)]
 struct Session {
     closed: bool,
+    closing: Arc<AtomicBool>, // the same, for a thread that holds no lock
     base: Option<Folder>,
     root: Option<Folder>,
     // The global root owns Square storage. Per-chat folders own command
@@ -469,6 +503,9 @@ struct Session {
     permissions: Permissions,
     mode_epoch: String,
     selections: HashMap<String, Selection>,
+    // By revision, the folders each conversation has left in this session. They authorize nothing by themselves: the user
+    // can still save there a text typed before (changes::left_ticket).
+    left: HashMap<String, (String, Folder)>,
     pinned: HashMap<(String, String), String>,
     profile: PathBuf,
     path_env: String,
@@ -477,6 +514,7 @@ struct Session {
     // These are ephemeral admission records, never read from saved conversations.
     gestures: HashSet<[u8; 16]>,
     change_cards: changes::Cards,
+    git: git::State,
     pending: HashMap<String, Submission>,
     turns: HashMap<(String, String), Turn>,
     /// Conversations whose folder the user opened to reading in Ask, at the epoch of that choice.
@@ -677,6 +715,7 @@ impl Commands {
         session.pinned.clear();
         session.deleted.clear();
         session.selections.clear();
+        session.left.clear();
         session.clear_turns();
         session.jobs.clear();
         session.last_check_refresh.clear();
@@ -717,7 +756,12 @@ impl Commands {
             job.lock().unwrap().revoke();
         }
         let result = Permissions::change(&s.profile, mode, allow_edits)
-            .map(|permissions| s.permissions = permissions);
+            .map(|permissions| s.permissions = permissions)
+            // Ask forgets every saved permission. The programs of a repository are one.
+            .and_then(|_| match mode {
+                Mode::Ask => git::forget(&s.profile),
+                _ => Ok(()),
+            });
         drop(s);
         self.changed();
         result
@@ -887,7 +931,7 @@ impl Commands {
         Ok(
             json!({"workspace": scope.root.path, "storage": session.root.as_ref().map(|r| &r.path),
                "reading":reading,
-               "linked":scope.linked, "disconnected":scope.disconnected,
+               "linked":scope.linked, "disconnected":scope.disconnected, "revision":scope.revision,
                "branch":scope.branch(), "can_elevate": scope.can_elevate,
                "mode":permissions.mode(), "provider":session.recipient.provider,
                "inactive_choice":permissions.mode() == Mode::Ask
@@ -1098,6 +1142,11 @@ impl Commands {
         };
         let worker = job.clone();
         let notify = self.notify.clone();
+        // The files this command changes, for To review. It never keeps the command from running.
+        let mut photo = match execution {
+            Execution::Restricted(_) => None,
+            _ => snapshot::Photo::new(self, session, job),
+        };
         session.workers.retain(|w| !w.is_finished());
         let launch = std::thread::Builder::new()
             .name("desktop-command".into())
@@ -1106,6 +1155,9 @@ impl Commands {
                 // A pause/stop or grant change can still prevent dispatch.
                 let interrupted =
                     || cancel.load(Ordering::Acquire) || revoked.load(Ordering::Acquire);
+                if let Some(photo) = &mut photo {
+                    photo.before(&cancel);
+                }
                 let activity = Activity::capture(&root, observed, interrupted);
                 let mut evidence = if paths.is_empty() {
                     Evidence::default()
@@ -1147,6 +1199,7 @@ impl Commands {
                 } else {
                     evidence.changed_paths()
                 };
+                let rest = photo.as_mut().is_some_and(|photo| photo.after(started));
                 let mut j = worker.lock().unwrap();
                 j.tracked_changes = tracked;
                 j.evidence.merge(evidence);
@@ -1174,6 +1227,9 @@ impl Commands {
                 drop(j);
                 if let Some(f) = notify {
                     f();
+                }
+                if let Some(photo) = photo.filter(|_| rest) {
+                    photo.rest();
                 }
             });
         match launch {
@@ -1319,9 +1375,12 @@ impl Commands {
         }
         if matches!(
             req.action.as_str(),
-            "change_scope" | "change_event" | "change_card"
+            "change_scope" | "change_event" | "change_card" | "change_trash" | "change_left"
         ) {
             return self.change_request(req);
+        }
+        if matches!(req.action.as_str(), "git_read" | "git_act" | "git_poll") {
+            return self.git_request(req);
         }
         if req.action == "admit" {
             return self.admit(req);
@@ -1345,8 +1404,10 @@ impl Commands {
             );
         }
         if req.action == "forget" {
-            self.inner.lock().unwrap().forget(&req.chat)?;
-            return Ok(json!({"id": req.id}));
+            let mut s = self.inner.lock().unwrap();
+            s.forget(&req.chat)?;
+            // The runtime then erases the journals of this conversation (square_changes.py).
+            return Ok(json!({"id": req.id, "storage": s.root.as_ref().map(|r| &r.path), "profile": s.profile}));
         }
         if req.action == "busy" {
             let session = self.inner.lock().unwrap();
@@ -1587,7 +1648,9 @@ impl Commands {
     pub fn shutdown(&self) {
         let mut session = self.inner.lock().unwrap();
         session.closed = true;
+        session.closing.store(true, Ordering::Release);
         session.clear_turns();
+        session.git.stop();
         for job in session.jobs.drain(..) {
             let mut j = job.lock().unwrap();
             j.revoke();

@@ -1,0 +1,131 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+/* The files of the linked folder in the notebook (FolderPanel.tsx), in the desktop app. */
+.work-panel-row { position: relative; flex: 1; min-height: 0; display: flex; }
+.work-panel-row > .work-panel-body { min-width: 0; }
+.work-files-toggle[aria-pressed=true] { background: var(--paper-3); color: var(--ink); }
+.work-panel-bar:has(.work-files-toggle) { padding-left: 14px; }
+.work-panel-bar > .work-files-toggle { margin-right: 8px; }
+/* The button takes room from the tabs: the one in front may use more of what is left, so its name stays whole. */
+.work-panel-bar:has(.work-files-toggle) .work-page-tab-on { max-width: min(260px, 80%); }
+/* Beside the conversation in half a screen the tabs have little room left: the name goes before the icon. */
+@media (min-width: 640px) and (max-width: 760px) {
+  .work-page-tab .work-file-mark:not(.work-file-unsaved) { display: none; }
+  .work-panel-bar > .work-panel-tabs { gap: 8px; }
+  .work-panel-bar:has(.work-files-toggle) .work-page-tab-on { max-width: 100%; }
+}
+
+.explorer-panel { position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--paper-2); font: var(--ui); color: var(--text); }
+.explorer-panel[hidden], .explorer-panel > :is(.explorer-find, .explorer-list)[hidden] { display: none; }
+/* --files-width: WorkPanel. The open file keeps PANEL_MIN (PanelResize.tsx) where it can, the files FILES_MIN (panels.ts). */
+.explorer-panel-column { flex: none; width: var(--files-width); max-width: max(120px, 100% - 304px); box-sizing: border-box; border-right: 1px solid var(--line); }
+.explorer-panel-column .explorer-tabs { padding-inline: 6px; }
+.explorer-edge { position: relative; flex: none; width: 0; }
+/* Over the tabs, which keep their size: an editor behind stays where it was. */
+.explorer-panel-full { position: absolute; inset: 0; z-index: 3; }
+.explorer-panel-menu {
+  position: absolute; z-index: 4; left: 0; top: 0; width: 290px; max-width: calc(100% - 16px); max-height: min(420px, 90%); margin-left: 8px;
+  border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.explorer-tabs { flex: none; display: flex; gap: 2px; padding: 10px 8px 8px; }
+.explorer-tabs button { flex: 1; min-width: 0; height: 30px; padding: 0 6px; border: 0; border-radius: var(--r-control); background: none; color: var(--text-2); font: var(--small); font-weight: 600; cursor: pointer; }
+.explorer-tabs button:hover { background: var(--hover); }
+.explorer-tabs button[aria-pressed=true] { background: var(--sheet); color: var(--text); box-shadow: var(--shadow-sm); }
+.explorer-tabs .explorer-loupe { flex: none; width: 32px; padding: 0; display: grid; place-items: center; }
+.explorer-find { position: relative; flex: none; display: flex; align-items: center; gap: 4px; margin: 0 8px 8px 10px; }
+.explorer-find input { flex: 1; min-width: 0; height: 30px; padding: 0 26px 0 9px; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); color: var(--text); font: var(--small); }
+.explorer-find input::placeholder { color: var(--text-3); opacity: 1; }
+.explorer-find .icon-btn { width: 22px; height: 22px; min-height: 0; margin-left: -28px; }
+.explorer-find .explorer-plus { order: 1; flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--r-control); background: none; color: var(--text-2); cursor: pointer; }
+.explorer-find .explorer-plus:hover, .explorer-find .explorer-plus[aria-expanded=true] { background: var(--hover); color: var(--text); }
+.explorer-exact { flex: none; height: 28px; padding: 0 7px; border: 0; border-radius: var(--r-control); background: none; color: var(--text-2); font: var(--small); font-weight: 600; cursor: pointer; }
+.explorer-exact:hover { background: var(--hover); }
+.explorer-exact[aria-pressed=true] { background: var(--ink-soft); color: var(--ink); }
+.explorer-count { margin: 0 12px 4px; font: var(--small); color: var(--text-3); }
+.explorer-count:empty { display: none; }
+.explorer-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-bottom: 12px; }
+.explorer-list-old { opacity: .6; }
+.explorer-row {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 4px 12px; border: 0; background: none;
+  padding-inline-start: calc(8px + min(var(--depth) * 14px, 40%)); color: var(--text); font: var(--ui); text-align: left; cursor: pointer;
+  content-visibility: auto; contain-intrinsic-size: auto 28px;  /* thousands of rows: only those on screen are drawn */
+}
+.explorer-row:hover, .explorer-hit:hover { background: var(--hover); }
+.explorer-row-on { background: var(--sheet); font-weight: 600; }
+/* The row the arrow keys are on: a background too, for in Safari the rows below cover most of the outline. */
+.explorer-row:focus-visible, .explorer-hit:focus-visible { background: var(--ink-soft); box-shadow: inset 3px 0 0 var(--ink); outline: 2px solid var(--focus); outline-offset: -2px; }
+.explorer-row svg { flex: none; color: var(--text-3); }
+.explorer-row-fold { flex: none; display: grid; place-items: center; width: 11px; margin-right: -3px; }
+.explorer-row-open svg { transform: rotate(90deg); }
+.explorer-row-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; }
+.explorer-row small, .explorer-list h3 small { font: var(--small); color: var(--text-3); }
+.explorer-row-ignored, .explorer-row-ignored svg { color: var(--text-3); }
+.explorer-row em { flex: none; font-style: normal; font-weight: 700; color: var(--ochre); }
+.explorer-row em.explorer-mark-new { color: var(--green-text); }
+.explorer-row em.explorer-mark-conflicted { color: var(--red); }
+.explorer-row em.explorer-unsaved { color: var(--text); font-size: 12px; }
+/* What the Assistant changed and is left to review (Review.tsx). */
+.explorer-to-review { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
+/* The files are not on screen: their button says that some are left. */
+.work-files-toggle { position: relative; }
+.work-files-toggle > .explorer-to-review { position: absolute; top: 5px; right: 4px; }
+.explorer-review { flex: none; display: flex; align-items: center; gap: 8px; margin: 0 8px 8px 10px; padding: 6px 9px; border: 0; border-radius: var(--r-control); background: var(--ink-soft); color: var(--ink); font: var(--small); font-weight: 600; text-align: left; cursor: pointer; }
+.explorer-review:hover { text-decoration: underline; }
+.explorer-review:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.explorer-review svg { margin-left: auto; }
+/* The linked folder itself, over its tree. */
+.explorer-root { display: block; box-sizing: border-box; width: 100%; padding: 4px 12px; border: 0; background: none; color: var(--text-2); font: var(--small); font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: pre; cursor: pointer; }
+.explorer-root:hover { background: var(--hover); }
+.explorer-root:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* Where a new item goes. */
+.explorer-row-place { box-shadow: inset 2px 0 0 var(--ink); }
+.explorer-row-place:not(.explorer-root) { background: var(--hover); }
+/* Another repository, not linked: it says so under its name, beside the button that links it. */
+.explorer-item-apart { display: flex; align-items: center; }
+.explorer-item-apart > .explorer-row { flex: 1; min-width: 0; contain-intrinsic-size: auto 40px; }
+.explorer-item-apart > .folder-link { flex: none; margin: 0 8px 0 2px; }
+.explorer-item-apart > .explorer-dots { right: 54px; }
+.explorer-row small.explorer-apart { display: block; line-height: 14px; color: var(--ochre-text, var(--text-2)); font-weight: 600; }
+/* The same for an open file, under its name and over the message box. */
+.file-unlinked { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 0; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--ochre-soft); color: var(--text); font: var(--small); font-weight: 600; }
+.composer-unlinked { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; overflow-wrap: anywhere; }
+/* Dragging a row to a folder. */
+.explorer-row { user-select: none; -webkit-user-select: none; }
+.explorer-dragging, .explorer-dragging button { cursor: grabbing; }
+.explorer-drop, .explorer-drop:hover { background: var(--ink-soft); outline: 1.5px solid var(--ink); outline-offset: -1.5px; }
+.explorer-ghost { position: fixed; z-index: 30; left: 0; top: 0; translate: -999px 0; max-width: 220px; padding: 3px 9px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--sheet); color: var(--text); font: var(--small); box-shadow: var(--shadow-lg); overflow: hidden; text-overflow: ellipsis; white-space: pre; pointer-events: none; }
+.explorer-moving { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 0 10px 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.explorer-moving p { flex: 1 0 100%; margin: 0; font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
+.explorer-moving strong { color: var(--text); }
+/* The menu of an item, over the end of its row. */
+.explorer-item { position: relative; }
+.explorer-dots { position: absolute; right: 6px; top: 50%; translate: 0 -50%; display: grid; place-items: center; width: 26px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: var(--paper-3); color: var(--text-2); cursor: pointer; opacity: 0; }
+.explorer-item:hover > .explorer-dots, .explorer-item-open > .explorer-dots, .explorer-dots:focus-visible { opacity: 1; }
+.explorer-item-open > .explorer-row { background: var(--hover); }
+.explorer-menu { position: absolute; z-index: 5; width: 180px; max-width: calc(100% - 8px); box-sizing: border-box; padding: 4px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--sheet); box-shadow: var(--shadow-lg); }
+/* The column may be narrower than its menu. */
+.explorer-panel-column > .explorer-menu { max-width: none; }
+.explorer-menu p { margin: 2px 10px 4px; font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
+.explorer-menu button { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: var(--ui); text-align: left; cursor: pointer; }
+.explorer-menu button:hover, .explorer-menu button:focus { background: var(--hover); outline: none; }
+.explorer-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.explorer-naming { padding: 4px 10px 2px calc(24px + min(var(--depth) * 14px, 40%)); }
+.explorer-naming input { width: 100%; box-sizing: border-box; height: 26px; padding: 0 7px; border: 1px solid var(--ink); border-radius: 5px; background: var(--sheet); color: var(--text); font: var(--ui); }
+.explorer-naming p { margin: 4px 0; font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
+.explorer-naming .explorer-refused, .explorer-refused { color: var(--red); }
+.explorer-note { margin: 6px 12px; font: var(--small); color: var(--text-2); overflow-wrap: anywhere; }
+[role=tree] > .explorer-note { padding-inline-start: calc(12px + min(var(--depth) * 14px, 40%)); }
+.explorer-note ul { margin: 4px 0 0; padding-left: 16px; }
+.explorer-note summary { cursor: pointer; }
+.explorer-list h3 { margin: 8px 12px 3px; font: var(--small); font-weight: 600; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.explorer-hit { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 4px 12px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.explorer-hit small { flex: none; min-width: 16px; text-align: right; font: var(--small); color: var(--text-3); }
+.explorer-hit code { flex: 1; min-width: 0; font: 12px/17px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.explorer-hit mark { border-radius: 2px; background: var(--ochre-soft); color: inherit; box-shadow: inset 0 -1.5px 0 var(--ochre); }
+.explorer-more { display: block; width: calc(100% - 24px); margin: 6px 12px; padding: 6px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--sheet); color: var(--text-2); font: var(--small); font-weight: 600; cursor: pointer; }
+
+/* The open file's name, when it opens the menu. */
+.file-name-menu { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin-left: -6px; padding: 1px 6px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.file-name-menu:hover, .file-name-menu[aria-expanded=true] { background: var(--paper-3); }
+.file-name-menu > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-name-menu > svg { flex: none; transform: rotate(90deg); }

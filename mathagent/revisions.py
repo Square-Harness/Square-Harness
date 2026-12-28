@@ -140,6 +140,41 @@ def mixed_endings(text, original):
     return ''.join(out[:-1]) + b[-1]
 
 
+def line_breaks(text, original):
+    """`text`, a new version of the decoded file `original` typed in a page (which reads \\r\\n, \\r and \\n alike and
+    gives \\n back), with the line breaks of the file: a line kept or rewritten in place has its own, an added line that
+    of the line before it. A file without any leaves `text` as it is."""
+    breaks = re.findall(r'\r\n?|\n', original)
+    if not breaks:
+        return text
+    plain = lambda value: value.replace('\r\n', '\n').replace('\r', '\n')
+    text = plain(text)
+    if len(set(breaks)) == 1:
+        return text.replace('\n', breaks[0])
+    _, lines, ops = _ops(plain(original), text)
+    out, last = [], len(breaks) - 1  # the last line has no break of its own: when one follows it, that of the line before
+    for tag, i1, i2, j1, j2 in ops:
+        for j in range(j1, j2):
+            # Lines rewritten as fewer or more: the last one is followed by the break that was not touched.
+            i = i1 - 1 if tag == 'insert' else i2 - 1 if tag == 'replace' and j == j2 - 1 else min(i1 + j - j1, i2 - 1)
+            mark = breaks[max(0, min(i, last))]
+            if mark == '\n' and not lines[j] and out and out[-1] == '\r':
+                mark = '\r'  # with the one before, \r\n would be a single break: the empty line would be gone
+            out += lines[j], mark
+    return ''.join(out[:-1])
+
+
+def typed_version(text, original, name):
+    """`text`, a new version typed in a page of the file `original` (its bytes), as bytes: in the encoding, with the
+    byte-order mark and with the line breaks (line_breaks) the file has. Typed back to what it was, it is the file."""
+    codec, prefix = codec_of(original, name)
+    try:
+        return prefix + line_breaks(text, decode_text(original, name)[0]).encode(codec)
+    except UnicodeEncodeError:
+        raise ValueError(f'The text has characters that {codec} cannot store; '
+                         'remove them or save the file as UTF-8 elsewhere') from None
+
+
 def encode_as(text, original, name):
     """`text` (with \\n line breaks) as the bytes of the file's new version: the original's encoding (saved_codec),
     byte-order mark and line breaks."""

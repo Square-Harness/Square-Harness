@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors */
+
+/* CodeMirror inside the frame of CodeEditor.css, with the look of its read-only text (CodeView) and the same tok-
+   colours. Three classes, because CodeMirror's own rules, added after these, have two. */
+.code-editor.code-editor-cm { display: flex; flex-direction: column; overflow: hidden; }
+.code-editor.code-editor-cm .cm-editor { flex: 1 1 0; min-height: 0; outline: none; }
+/* CodeMirror reads a height back as soon as it sets it; under reduced motion, theme.css gives every element a short
+   transition, and the height read is then the one before. */
+.code-editor.code-editor-cm .cm-editor, .code-editor.code-editor-cm .cm-editor * { transition-property: none; }
+.code-editor.code-editor-cm .cm-scroller { font: 14px/20px var(--font-mono); font-variant-ligatures: none; }
+.code-editor.code-editor-cm .cm-content {
+  min-width: 0; padding: 14px calc(16px + var(--quote-margin, 0px)) 14px 10px; color: var(--text); caret-color: var(--text);
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+}
+.code-editor.code-editor-cm .cm-line { padding: 0; }
+.code-editor.code-editor-cm .cm-line::selection, .code-editor.code-editor-cm .cm-line ::selection {
+  background: color-mix(in srgb, var(--ink) 28%, transparent); }
+.code-editor.code-editor-cm .cm-gutters { border: 0; background: var(--paper-2); color: var(--text-3); }
+.code-editor.code-editor-cm .cm-lineNumbers .cm-gutterElement {
+  box-sizing: border-box; width: calc(var(--gutter, 2ch) + 16px); min-width: 0; padding: 0 8px; font-variant-numeric: tabular-nums; }
+.code-editor.code-editor-cm .cm-gutterElement.commented-line-number:hover { color: var(--ink); text-decoration: underline; cursor: pointer; }
+.code-editor.code-editor-cm .cm-gutterElement.cited-line-number { color: var(--ink); font-weight: 700; }
+.code-editor.code-editor-cm .cm-gutterElement.error-line-number { color: var(--red); font-weight: 700; }
+.code-editor-cm .cm-line.cited-source-selected { background: var(--ink-soft); }
+.code-editor-cm .cm-line.code-line-updated { background: var(--green-soft); box-shadow: inset 3px 0 0 var(--green); }
+.code-editor-cm .cm-line.code-line-error { background: var(--red-soft); }
+/* As ::highlight(reply-quote), ReplyQuote.css. */
+.code-editor-cm .reply-quoted { background: color-mix(in srgb, var(--ink) 24%, transparent); }
+/* What is drawn over the text (the quoted passages), scrolled with it; its height is the text's. */
+.code-editor-cm .code-editor-over { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; }
+.code-editor-cm .cm-matchingBracket, .code-editor-cm .cm-editor.cm-focused .cm-matchingBracket {
+  background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 55%, transparent); border-radius: 2px; }
+.code-editor-cm .cm-nonmatchingBracket, .code-editor-cm .cm-editor.cm-focused .cm-nonmatchingBracket { background: none; }
+.code-editor-cm .code-editor-selected { background: color-mix(in srgb, var(--ink) 28%, transparent); }
+.code-editor-cm .code-editor-caret { border-left: 1px solid var(--text); }
+/* Find and replace (search.ts). */
+.code-editor.code-editor-cm .cm-panels { z-index: 3; border: 0; background: var(--paper-2); color: var(--text); }
+.code-editor.code-editor-cm .cm-panels-top { border-bottom: 1px solid var(--line); }
+.file-search { display: flex; flex-wrap: wrap; gap: 5px 12px; padding: 7px 10px; font: var(--small); }
+.file-search > div { display: flex; flex: 1 1 260px; align-items: center; gap: 4px; min-width: 0; }
+.file-search input { flex: 1 1 80px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r-control);
+  background: var(--field); color: var(--text); font: var(--small); }
+.file-search [role=status] { color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.file-search button { padding: 5px 7px; border: 0; border-radius: var(--r-control); background: none; color: var(--text-2); font: var(--small);
+  font-weight: 600; white-space: nowrap; cursor: pointer; }
+.file-search button:hover { background: var(--hover); color: var(--text); }
+.file-search button[aria-pressed=true] { background: var(--ink-soft); color: var(--ink); }
+.code-editor.code-editor-cm .cm-searchMatch { background: var(--ochre-soft); box-shadow: inset 0 -1px 0 var(--ochre); }
+.code-editor.code-editor-cm .cm-searchMatch-selected { background: color-mix(in srgb, var(--ochre) 38%, transparent); }
+/* The keys and labels a LaTeX file can name (texComplete.ts), and what could not be read of them. */
+.code-editor.code-editor-cm .cm-tooltip.tex-names, .code-editor.code-editor-cm .cm-tooltip.tex-names-note { z-index: 20; box-sizing: border-box;
+  width: min(420px, 95vw); border: 1px solid var(--line-strong); border-radius: 10px; background: var(--sheet); color: var(--text);
+  box-shadow: var(--shadow-lg); font: var(--ui); overflow: hidden; }
+.code-editor.code-editor-cm .cm-tooltip.tex-names > ul { max-width: none; max-height: min(290px, 40vh); font: var(--ui); }
+.code-editor.code-editor-cm .cm-tooltip.tex-names > ul > li { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; padding: 6px 12px; color: var(--text); line-height: 1.35; }
+.code-editor.code-editor-cm .cm-tooltip.tex-names > ul > li[aria-selected] { background: var(--ink-soft); color: var(--text); }
+.tex-names .cm-completionLabel { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.code-editor-cm .tex-names .cm-completionDetail { max-width: 60%; margin: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font: var(--small); font-style: normal; }
+.tex-names .tex-names-about { flex: 1 0 100%; width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font: var(--small); }
+.code-editor.code-editor-cm .cm-tooltip.tex-names-note { max-height: 7em; padding: 7px 12px; overflow: auto; color: var(--text-2); font: var(--small); white-space: normal; overflow-wrap: anywhere; }

@@ -9,10 +9,12 @@ use crate::{restricted, settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{BufReader, ErrorKind};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 const RECONNECT: &str = "The linked folder is unavailable or changed. Reconnect it or unlink it before sending a new command.";
 const STALE: &str = "This conversation's folder changed. Review it and send a new message.";
@@ -56,6 +58,116 @@ fn location(profile: &Path, storage: &Folder, chat: &str) -> PathBuf {
         .chain_update(chat.as_bytes())
         .finalize();
     profile.join(format!("folder-v1-{digest:x}.json"))
+}
+
+// A folder once linked, for the menu that proposes it again. It grants
+// nothing: choosing it goes through the same preview and link as the system's
+// picker. One owner-only file per path, so that a damaged one hides no other.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recent {
+    folder: Folder,
+    linked_ms: u64,
+}
+
+fn recent(profile: &Path, folder: &Folder) -> PathBuf {
+    let digest = Sha256::digest(folder.path.as_os_str().as_encoded_bytes());
+    profile.join(format!("recent-v1-{digest:x}.json"))
+}
+
+fn remember(profile: &Path, folder: &Folder, linked_ms: u64) -> Result<(), String> {
+    let record = Recent {
+        folder: folder.clone(),
+        linked_ms,
+    };
+    let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+    settings::write_private(&recent(profile, folder), &bytes).map_err(|e| e.to_string())
+}
+
+/// Names one folder in the menu: this path, and this very directory there.
+fn identifier(folder: &Folder) -> String {
+    folder.key().expect("a displayable path serializes")
+}
+
+/// Where a folder is, to tell it from another one of the same name.
+fn place(path: &Path, home: &Path) -> String {
+    let parent = path.parent().unwrap_or(path);
+    match parent.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => parent.display().to_string(),
+    }
+}
+
+struct Known {
+    folder: Folder,
+    linked_ms: u64,
+    chats: usize,
+}
+
+/// Every folder in the records, with how many of the given conversations are
+/// linked to it. Those linked before there were recents are known by their
+/// links. A record that cannot be read leaves out its own folder only.
+fn known(profile: &Path, storage: &Folder, chats: &HashSet<&str>) -> Vec<Known> {
+    let mut found: HashMap<String, Known> = HashMap::new();
+    let Ok(files) = fs::read_dir(profile) else {
+        return Vec::new();
+    };
+    for path in files.flatten().map(|entry| entry.path()) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let link = name.starts_with("folder-v1-");
+        if !link && !name.starts_with("recent-v1-") {
+            continue;
+        }
+        let Some(file) = permissions::private_file(&path) else {
+            continue;
+        };
+        let saved_ms = file
+            .metadata()
+            .and_then(|info| info.modified())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |time| time.as_millis() as u64);
+        let file = BufReader::new(file);
+        let (folder, linked_ms, counted) = if link {
+            let Ok(saved) = serde_json::from_reader::<_, Record>(file) else {
+                continue;
+            };
+            if location(profile, &saved.storage, &saved.chat) != path {
+                continue;
+            }
+            let counted =
+                saved.storage.key() == storage.key() && chats.contains(saved.chat.as_str());
+            let Some(folder) = saved.folder else {
+                continue;
+            };
+            (folder, saved_ms, counted)
+        } else {
+            let Ok(saved) = serde_json::from_reader::<_, Recent>(file) else {
+                continue;
+            };
+            if recent(profile, &saved.folder) != path {
+                continue;
+            }
+            (saved.folder, saved.linked_ms, false)
+        };
+        let entry = found.entry(identifier(&folder)).or_insert(Known {
+            folder,
+            linked_ms,
+            chats: 0,
+        });
+        entry.linked_ms = entry.linked_ms.max(linked_ms);
+        entry.chats += usize::from(counted);
+    }
+    found.into_values().collect()
+}
+
+/// Whether this folder could be linked. It opens none of them: that could make
+/// the system ask for access to places the user did not choose.
+fn available(profile: &Path, storage: &Folder, folder: &Folder) -> bool {
+    folder.current().is_some()
+        && permissions::eligible_path(profile, &folder.path).is_ok()
+        && separate(storage, &folder.path).is_ok()
 }
 
 fn unlink(path: &Path) -> Result<(), String> {
@@ -105,7 +217,10 @@ fn restore(profile: &Path, storage: &Folder, chat: &str) -> Result<Option<Record
 
 fn check(profile: &Path, storage: &Folder, folder: &Folder) -> Result<(), String> {
     permissions::eligible(profile, folder)?;
-    let path = &folder.path;
+    separate(storage, &folder.path)
+}
+
+fn separate(storage: &Folder, path: &Path) -> Result<(), String> {
     // A clone under storage is useful. Storage itself, its ancestors and
     // Square's managed notebook tree must never become checkout targets.
     if storage.path.starts_with(path) || path.starts_with(storage.path.join("projects")) {
@@ -295,8 +410,51 @@ impl Session {
         self.replace(chat, None);
         self.pending.remove(chat);
         self.pinned.retain(|(id, _), _| id != chat);
+        self.left.retain(|_, (id, _)| id != chat);
         self.jobs.retain(|job| job.lock().unwrap().chat != chat);
         unlink(&file)
+    }
+
+    /// The one-use preview of a folder, before the user confirms its link.
+    fn preview(&mut self, chat: &str, epoch: &str, folder: Folder) -> Result<Value, String> {
+        let storage = self.root.as_ref().ok_or("Choose a workspace first.")?;
+        check(&self.profile, storage, &folder)?;
+        let (mode, allow_edits) = self.preview_mode();
+        let token = new_epoch()?;
+        let preview = json!({"path":folder.path,"branch":branch(&folder),"token":token,
+            "mode":mode, "allow_edits":allow_edits, "inside_storage":folder.path.starts_with(&storage.path)});
+        self.selections.insert(
+            chat.to_owned(),
+            Selection {
+                folder,
+                token,
+                mode,
+                allow_edits,
+                epoch: epoch.to_owned(),
+            },
+        );
+        Ok(preview)
+    }
+
+    /// The folder of a revision that this session linked, and its conversation: linked now, or left since. Kept in memory
+    /// only, as the unsaved texts are.
+    pub(super) fn placed(&self, revision: &str) -> Option<(String, Folder)> {
+        let now = self
+            .bindings
+            .iter()
+            .find(|(_, b)| b.linked && !b.disconnected && b.revision == revision);
+        now.map(|(chat, b)| (chat.clone(), b.root.clone()))
+            .or_else(|| self.left.get(revision).cloned())
+    }
+
+    /// This very folder is still there, may still be linked, and its conversation still exists.
+    pub(super) fn reachable(&self, chat: &str, folder: &Folder) -> Result<(), String> {
+        let storage = self.root.as_ref().ok_or("Choose a workspace first.")?;
+        if self.closed || self.deleted.contains(chat) {
+            return Err("The desktop conversation ended.".into());
+        }
+        folder.open()?;
+        check(&self.profile, storage, folder)
     }
 
     fn for_pick(&mut self, chat: &str, epoch: &str) -> Result<Binding, String> {
@@ -357,6 +515,13 @@ impl Commands {
         ))
     }
 
+    /// One item of the linked folder, for the file manager. The page supplies a relative path only.
+    pub fn linked_entry(&self, chat: &str, epoch: &str, path: &str) -> Result<PathBuf, String> {
+        self.linked_directory(chat, epoch)?;
+        let root = self.inner.lock().unwrap().for_pick(chat, epoch)?.root;
+        crate::trash::inside(&root.path, &root.open()?, path)
+    }
+
     pub fn picker_start(&self, chat: &str, epoch: &str) -> Result<PathBuf, String> {
         let mut s = self.inner.lock().unwrap();
         let scope = s.for_pick(chat, epoch)?;
@@ -370,24 +535,74 @@ impl Commands {
     pub fn picked(&self, chat: &str, epoch: &str, path: &Path) -> Result<Value, String> {
         let mut s = self.inner.lock().unwrap();
         s.for_pick(chat, epoch)?;
-        let folder = Folder::resolve(path)?;
-        let storage = s.root.as_ref().ok_or("Choose a workspace first.")?;
-        check(&s.profile, storage, &folder)?;
-        let (mode, allow_edits) = s.preview_mode();
-        let token = new_epoch()?;
-        let preview = json!({"path":folder.path,"branch":branch(&folder),"token":token,
-            "mode":mode, "allow_edits":allow_edits, "inside_storage":folder.path.starts_with(&storage.path)});
-        s.selections.insert(
-            chat.to_owned(),
-            Selection {
-                folder,
-                token,
-                mode,
-                allow_edits,
-                epoch: epoch.to_owned(),
-            },
-        );
-        Ok(preview)
+        s.preview(chat, epoch, Folder::resolve(path)?)
+    }
+
+    /// The folders to propose for this conversation: those linked to the other
+    /// conversations of its project, then the rest, the last linked first.
+    /// `project` comes from the page and only sorts them.
+    pub fn folders(&self, chat: &str, epoch: &str, project: &[String]) -> Result<Value, String> {
+        let (profile, storage, linked) = {
+            let mut s = self.inner.lock().unwrap();
+            let scope = s.for_pick(chat, epoch)?;
+            let storage = s.root.clone().ok_or("Choose a workspace first.")?;
+            let linked = (scope.linked && !scope.disconnected).then_some(scope.root);
+            (s.profile.clone(), storage, linked)
+        };
+        // A disk that answers slowly must not hold up the other conversations.
+        let others = project.iter().map(String::as_str).filter(|id| *id != chat);
+        let mut all = known(&profile, &storage, &others.collect());
+        let linked = linked.as_ref().map(identifier);
+        all.retain(|k| Some(identifier(&k.folder)) != linked);
+        all.retain(|k| available(&profile, &storage, &k.folder));
+        all.sort_by(|a, b| (b.linked_ms, &a.folder.path).cmp(&(a.linked_ms, &b.folder.path)));
+        let home = settings::home();
+        let home = home.canonicalize().unwrap_or(home);
+        let view = |k: &Known| {
+            json!({"id":identifier(&k.folder), "path":k.folder.path, "place":place(&k.folder.path, &home),
+                "linked_ms":k.linked_ms, "chats":(k.chats > 0).then_some(k.chats),
+                "inside_storage":k.folder.path.starts_with(&storage.path)})
+        };
+        let (project, recent): (Vec<_>, Vec<_>) = all.iter().partition(|k| k.chats > 0);
+        Ok(json!({"project":project.into_iter().map(view).collect::<Vec<_>>(),
+            "recent":recent.into_iter().map(view).collect::<Vec<_>>()}))
+    }
+
+    /// Choose one of them. Same preview, same checks as the system's picker.
+    /// `path` is what the card showed for this `id`: both must name one folder.
+    pub fn known(&self, chat: &str, epoch: &str, id: &str, path: &Path) -> Result<Value, String> {
+        let (profile, storage) = {
+            let mut s = self.inner.lock().unwrap();
+            s.for_pick(chat, epoch)?;
+            let storage = s.root.clone().ok_or("Choose a workspace first.")?;
+            (s.profile.clone(), storage)
+        };
+        let folder = known(&profile, &storage, &HashSet::new())
+            .into_iter()
+            .map(|k| k.folder)
+            .find(|folder| folder.path == path && identifier(folder) == id)
+            .and_then(|folder| folder.current())
+            .ok_or("This folder moved or changed. Use Explore… to choose it again.")?;
+        let mut s = self.inner.lock().unwrap();
+        s.for_pick(chat, epoch)?;
+        s.preview(chat, epoch, folder)
+            .map_err(|e| format!("This folder cannot be linked now. {e}"))
+    }
+
+    /// Choose a repository inside the linked folder. The page supplies a relative path only, and it must lead to a
+    /// repository there. Same preview, same checks as the system's picker.
+    pub fn nested(&self, chat: &str, epoch: &str, path: &str) -> Result<Value, String> {
+        let changed = "The folder changed. Try again.";
+        self.linked_directory(chat, epoch)?;
+        let root = self.inner.lock().unwrap().for_pick(chat, epoch)?.root;
+        let found = crate::trash::repository(&root.open()?, path)?;
+        let folder = Folder::resolve(&root.path.join(path))?;
+        if folder.identity != found || !folder.path.starts_with(&root.path) {
+            return Err(changed.into());
+        }
+        let mut s = self.inner.lock().unwrap();
+        s.for_pick(chat, epoch)?;
+        s.preview(chat, epoch, folder)
     }
 
     pub fn link(&self, chat: &str, epoch: &str, token: Option<String>) -> Result<(), String> {
@@ -397,6 +612,8 @@ impl Commands {
         let storage = s.root.as_ref().ok_or("Choose a workspace first.")?;
         storage.open()?;
         let path = location(&s.profile, storage, chat);
+        let left = s.bindings.get(chat).filter(|b| b.linked && !b.disconnected);
+        let left = left.map(|b| (b.revision.clone(), b.root.clone()));
         let id = new_epoch()?;
         let folder = if let Some(token) = token {
             let selection = selection
@@ -424,6 +641,19 @@ impl Commands {
             &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
         )
         .map_err(|e| format!("Cannot save the folder link: {e}"))?;
+        if let Some((revision, folder)) = left.clone() {
+            s.left.insert(revision, (chat.to_owned(), folder));
+        }
+        let left = left.map(|(_, folder)| folder);
+        // The link is made. A recent that cannot be saved is only not proposed.
+        // The folder left may come from before there were recents.
+        let now = super::now_ms() as u64;
+        let left = left.filter(|folder| !recent(&s.profile, folder).exists());
+        for folder in left.iter().chain(&record.folder) {
+            if let Err(error) = remember(&s.profile, folder, now) {
+                eprintln!("Cannot remember a linked folder: {error}");
+            }
+        }
         let next = Binding {
             linked: record.folder.is_some(),
             root: record.folder.unwrap_or(record.storage),

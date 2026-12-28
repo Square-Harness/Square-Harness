@@ -16,6 +16,7 @@ import { isDocument, OutputsTab, useChatOutputs, type SavedIndex } from './Outpu
 import { SkillCover } from './SkillCover'
 import { Square } from './Square'
 import { savedEdits } from '../views/DesktopWork'
+import { useReview } from '../toReview'
 import type { WorkOutput } from '../outputs'
 import './workTabs.css'
 
@@ -143,7 +144,10 @@ function FileChanges({ chat, index }: { chat: Chat; index?: SavedIndex }) {
   const changed = earlier.length ? plural(listed.size + earlier.length, 'edit')
     : plural(listed.size ? record.files : new Set(saved.flatMap((edit) => edit.files)).size, 'file') + ' changed'
   const counts = [edits ? changed : '', outputs.length ? plural(outputs.length, 'document') : ''].filter(Boolean).join(', ')
+  // In the desktop app: what is left to review in the linked folder.
+  const left = useReview(chat.id).list?.files.length
   return <Section title="File changes" aside={counts || (loaded && !edits ? 'none' : undefined)}>
+    {!!left && <button type="button" className="link-btn contents-review" onClick={() => openWorkPanel('review')}>Review {plural(left, 'file')}</button>}
     {createElement('square-command-changes', { chat: chat.id, onlisted: (event: CustomEvent<typeof record>) => setRecord(event.detail), onreveal: () => showConversation(chat.id) },
       saved.length > 0 && <SavedEdits edits={saved} />)}
     {earlier.length > 0 && <SavedEdits edits={earlier} />}

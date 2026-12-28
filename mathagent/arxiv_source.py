@@ -408,6 +408,25 @@ def main_document(members):
     return candidates[0], candidates[1:]
 
 
+def member_path(directory, name):
+    """Where a name written in a TeX file leads from `directory`, resolved lexically (never on disk); None when a macro
+    computes it, or it leaves the root."""
+    name = name.strip().strip('"')
+    if not name or '\\' in name or ':' in name or name.startswith('/') or '\0' in name:
+        return None
+    parts = []
+    for part in (directory + '/' + name if directory else name).split('/'):
+        if part in ('', '.'):
+            continue
+        if part == '..':
+            if not parts:
+                return None
+            parts.pop()
+            continue
+        parts.append(part)
+    return '/'.join(parts)
+
+
 def _include_paths(match, root, base, directory):
     """A literal include's name, search folders and import base for its children.
 
@@ -434,23 +453,10 @@ def _find_member(directories, name, members, equivalent, suffixes=None):
 
     `equivalent` lists them by _name_key. An exact name in any of the directories wins; an equivalent one counts
     only when a single member has it."""
-    name = name.strip().strip('"')
-    if not name or '\\' in name or ':' in name or name.startswith('/') or '\0' in name:
-        return None
     candidates = []
     for directory in dict.fromkeys(directories):
-        parts = []
-        for part in (directory + '/' + name if directory else name).split('/'):
-            if part in ('', '.'):
-                continue
-            if part == '..':
-                if not parts:
-                    break
-                parts.pop()
-                continue
-            parts.append(part)
-        else:
-            path = '/'.join(parts)
+        path = member_path(directory, name)
+        if path is not None:
             known = PurePosixPath(path).suffix.lower() in _INCLUDABLE
             candidates += [c for c in ((path,) if known else (path + '.tex', path))
                            if suffixes is None or PurePosixPath(c).suffix.lower() in suffixes]

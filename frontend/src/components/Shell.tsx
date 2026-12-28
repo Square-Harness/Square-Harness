@@ -8,6 +8,7 @@ import { activeTasks, assistantStep, chatWork, commandActivity, concurrencyLimit
 import { chatDeleteBlocked } from '../chatDeletion'
 import { ago, count, day, elapsed, findFolded, plural } from '../format'
 import { MODES } from '../modes'
+import { actionOf, keysShown, MAC, useShortcuts } from '../shortcuts'
 import { setPanelHidden } from '../panels'
 import { href, notebook, projectHref, type Mode, type Route } from '../router'
 import { conversationAction, currentThinking, deleteConversation, refreshConversationState, refreshLists, refreshStatus, runAction, useApp, useNow, type AppState } from '../store'
@@ -125,12 +126,14 @@ export function Sidebar({ route, account, reveal }: { route: Route; account: Acc
 }
 
 /** What is left of the list once it slides away: the notebook's spine, to pull it back. */
-export function SideSpine({ route, onOpen }: { route: Route; onOpen?: () => void }) {
+export function SideSpine({ route, onOpen, inPlace }: { route: Route; onOpen?: () => void
+  /** The list opens where it was, not over the page. */
+  inPlace?: boolean }) {
   const app = useApp()
   const info = MODES[notebook(route.mode)]
   const running = activeTasks(app.snapshot).length > 0
   return (
-    <button type="button" className="spine side-spine" onClick={() => { if (onOpen) { onOpen(); return } setPanelHidden('sidebar', false); focusSoon('.side-hide') }}
+    <button type="button" className="spine side-spine" onClick={() => { if (onOpen) onOpen(); else setPanelHidden('sidebar', false); if (inPlace) focusSoon('.side-hide') }}
       title={`Show the ${info.historyLabel} list`} aria-label={`Show the ${info.historyLabel} list`}>
       <ChevronIcon size={16} />
       <HistoryMark mode={info.mode} />
@@ -227,9 +230,8 @@ function ChatSearch({ value, onChange, reveal }: { value: string; onChange: (val
   const input = useRef<HTMLInputElement>(null)
   const show = useEffectEvent(reveal)
   useEffect(() => {
-    // Ctrl+K or Cmd+K focuses the search, as in most applications.
     const key = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
+      if (!event.defaultPrevented && actionOf(event) === 'search'
           && ![...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((dialog) => !dialog.contains(input.current))) {
         event.preventDefault()
         const field = input.current
@@ -242,18 +244,18 @@ function ChatSearch({ value, onChange, reveal }: { value: string; onChange: (val
     document.addEventListener('keydown', key)
     return () => document.removeEventListener('keydown', key)
   }, [])
-  const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+  const keys = useShortcuts().search
   return (
     <div className="side-search" role="search">
       <SearchIcon size={15} />
       <input ref={input} type="search" className="side-search-input" value={value} maxLength={200}
         placeholder="Search conversations" aria-label="Search conversations by title or message"
-        aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} title={`Search titles and messages (${mac ? '⌘K' : 'Ctrl+K'})`}
+        aria-keyshortcuts={keys.replace('Ctrl', 'Control') || undefined} title={'Search titles and messages' + (keys && ` (${keysShown(keys)})`)}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => { if (event.key === 'Escape' && value) { event.preventDefault(); event.stopPropagation(); onChange('') } }} />
       {value ? <button type="button" className="icon-btn side-search-clear" aria-label="Clear the search" title="Clear the search"
         onClick={() => { onChange(''); input.current?.focus() }}><CloseIcon size={14} /></button>
-        : <kbd className="side-search-key" aria-hidden="true">{mac ? '⌘K' : 'Ctrl K'}</kbd>}
+        : keys && <kbd className="side-search-key" aria-hidden="true">{keysShown(keys, MAC ? '' : ' ')}</kbd>}
     </div>
   )
 }
@@ -692,7 +694,7 @@ function WorkspacePanel({ about, account }: { about: boolean; account: Account |
           <span className="side-menu-label">Parallel work</span>
           <span className="side-menu-value">{active}/{limits.chats}{queued > 0 && ` +${queued}`}</span>
         </button>
-        <button type="button" className="side-menu-item" title="How the interface looks: theme, ink and background" onClick={() => setPersonalization(true)}>
+        <button type="button" className="side-menu-item" title="How the interface looks (theme, ink and background) and its keyboard shortcuts" onClick={() => setPersonalization(true)}>
           <SlidersIcon size={16} />
           <span className="side-menu-label">Personalization</span>
         </button>

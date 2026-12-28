@@ -81,18 +81,25 @@
 .work-panel-body { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); container-type: inline-size; }
 .work-panel-body > .work-panel-scroll { grid-area: 1 / 1; position: relative; z-index: 1; }
 .work-panel-body > .work-panel-kept { z-index: 0; opacity: 0; content-visibility: hidden; }
+/* A source and its PDF, a half each; every other tab lies over both. Never narrower than a panel, even for the frame before
+   the notebook, narrowed at once, shows only one: a short PDF would lose the reader's place. */
+.work-panel-body:has(> .work-panel-left) { grid-template-columns: repeat(2, minmax(var(--panel-min), 1fr)); }
+.work-panel-body:has(> .work-panel-left) > .work-panel-scroll { grid-column: 1 / -1; }
+.work-panel-body:has(> .work-panel-left) > .work-panel-left { grid-column: 1; }
+.work-panel-body:has(> .work-panel-left) > .work-panel-right { grid-column: 2; border-inline-start: 1px solid var(--line-strong); }
+#work-panel-beside:focus { outline: none; }
 @supports (-moz-appearance: none) {
   .work-panel-body > .work-panel-kept { opacity: 1; content-visibility: visible; visibility: hidden; }
 }
 .work-panel-scroll { min-width: 0; min-height: 0; flex: 1; padding: 20px 24px 24px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; background: var(--paper); }
-.work-panel-grip { position: absolute; z-index: 2; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
+.work-panel-grip { position: absolute; z-index: 4; left: -5px; top: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
 .work-panel-grip:is(:hover,:focus-visible)::after { content: ''; display: block; height: 100%; width: 2px; margin: auto; background: var(--ink); }
 .work-panel-scrim { position: fixed; inset: 0; z-index: 42; background: rgba(15, 20, 36, .35); }
 @media(min-width:1200px) {
   .main:has(.work-panel) > .page-actions { right: calc(var(--work-panel-width, 380px) + 16px); }
 }
 /* From a tablet's width the notebook is a column beside the conversation, never over its message box (WorkPanel). */
-@media(min-width:761px) {
+@media(min-width:640px) {
   .chat-workspace:has(.work-panel) .composer { padding-right: 20px; }
 }
 /* The file viewer beside a job's page still covers it in a narrower window. */
@@ -102,7 +109,7 @@
 /* Expanded: the notebook covers the conversation, its title bar and the message box, up to the conversation list
    (the whole window when the list is hidden). The conversation stays mounted underneath, at its own width. */
 .work-panel-space { flex: none; }
-@media(min-width:761px) {
+@media(min-width:640px) {
   .chat-workspace { position: relative; }
   .work-panel.work-panel-expanded {
     position: absolute; inset: 0; z-index: 48; width: auto; border-inline-start: 0; box-shadow: none;
@@ -110,7 +117,7 @@
   .list-hidden .work-panel.work-panel-expanded { position: fixed; }
   .chat-workspace:has(> .work-panel-expanded) > .chat { visibility: hidden; }
 }
-@media(max-width:760px) {
+@media(max-width:639px) {
   /* A phone's notebook already fills the screen. */
   .work-panel-expand { display: none; }
   .work-panel { position: fixed; z-index: 58; inset: 0; width: 100%; box-shadow: var(--shadow-lg); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
@@ -171,6 +178,7 @@
 .contents-status-text { min-width: 0; }
 .contents-status-text .prose-inline { font: inherit; }
 .contents-time { flex: none; font: var(--label); color: var(--text-3); white-space: nowrap; }
+.contents-review { display: block; width: fit-content; min-height: 24px; margin: 6px 0 2px; text-align: left; font: var(--small); font-weight: 600; }
 .contents-empty { margin: 0; padding: 10px 0; font: var(--small); color: var(--text-2); }
 .contents-file { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .contents-file-icon { flex: none; display: flex; justify-content: center; width: 28px; color: var(--text-2); }
@@ -219,6 +227,8 @@
   flex: 0 1 auto; min-width: 0; padding: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   border: 0; background: transparent; color: var(--text-2); font: var(--ui); cursor: pointer;
 }
+.work-page-tab-beside { border-color: var(--line-strong); }
+.work-page-tab-beside .work-page-name { color: var(--text); }
 .work-page-tab-on .work-page-name { color: var(--text); font-weight: 600; }
 /* A file's name shortens in its middle: the extension (".pdf") stays readable, and the name keeps its first letters. */
 .work-page-name:has(.work-page-ext) { display: flex; align-items: center; }
@@ -250,7 +260,7 @@
 .phone-only { color: inherit; }
 
 /* Phone: one pane at a time (the list and the notebook cover the page), every control 44px tall. */
-@media (max-width: 760px) {
+@media (max-width: 639px) {
   .chat-menu { display: grid; width: 44px; height: 44px; margin-left: -8px; }
   .chat-titlebar { gap: 4px; min-height: 52px; padding: calc(4px + env(safe-area-inset-top)) 4px 4px 12px; }
   .chat-title { font: var(--writing); }
@@ -296,6 +306,14 @@
 .work-panel-bar-two .work-tab-fixed { margin-right: 12px; }
 .work-panel-bar-two .work-page-strip { order: 1; flex: 1 0 100%; }
 .work-panel-bar-two > .work-panel-expand { margin-left: auto; }
+.work-panel-bar-narrow { flex-wrap: wrap; row-gap: 0; }
+.work-panel-bar-narrow::before { content: ''; order: 1; flex: 0 0 100%; }
+.work-panel-bar-narrow > .work-panel-tabs { display: contents; }
+.work-panel-bar-narrow .work-tab-sep { display: none; }
+.work-panel-bar-narrow .work-tab-fixed { margin-right: 8px; }
+.work-panel-bar-narrow .work-tab-fixed:nth-of-type(n+3) { order: 1; }
+.work-panel-bar-narrow .work-page-strip { order: 1; flex: 1 1 0; }
+.work-panel-bar-narrow > .work-panel-expand { margin-left: auto; }
 @media (max-width: 480px) {
   .work-panel-bar { flex-wrap: wrap; gap: 0 12px; }
   .work-panel-bar > .work-panel-back { flex: 0 0 auto; margin: 0 4px 0 -16px; }
@@ -317,7 +335,11 @@
 .file-tab > .file-panel-head { min-height: 48px; padding: 6px 12px 6px 24px; border-bottom: 1px solid var(--line); }
 .file-tab .notebook-header-mark { display: none; }
 .file-tab .file-panel-head h2 { font: 600 14px/20px var(--font-ui); }
+/* In a half, the tools go under the name rather than over it. */
+.work-panel-left .file-panel-head, .work-panel-right .file-panel-head { flex-wrap: wrap; row-gap: 2px; padding-inline: 16px 8px; }
+.work-panel-left .notebook-heading, .work-panel-right .notebook-heading { flex: 1 1 200px; }
 .file-tab .notebook-head-status { margin-top: 0; font: var(--small); }
+.work-file-mark.work-file-unsaved { color: var(--text); font-size: 12px; line-height: 1; }
 .work-file-mark { flex: none; display: grid; place-items: center; width: 18px; height: 18px; color: var(--text-2); }
 
 /* A skill's tab opens on its figures: the status line and working time, attempts in squares, tokens and time as bars,

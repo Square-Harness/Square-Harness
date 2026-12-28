@@ -158,7 +158,7 @@ type ChatSubmission = {
   upload_ids: string[]
   reasoning_effort?: ThinkingLevel | 'none'
   /** Passages of earlier replies quoted with the message (Reply, components/ReplyQuote.tsx; mathagent/quotes.py). */
-  quotes?: ReplyQuote[]
+  quotes?: (ReplyQuote | QuoteReceipt)[]
   /** In the conversation of Markdown notes: the block asked about (its lines, and its text as the viewer showed it). */
   notes?: NotesAnchor
 }
@@ -179,7 +179,14 @@ export type CardAnswers = { reply: number; items: QuestionAnswer[] }
 export type ReplyQuote = { reply: number; text: string; comment: string } | FileQuote
 /** A passage of a text file quoted in a message: the file (its path as the viewer opens it), [line, column] bounds from
  * 1 (columns in characters, the end just after the last character) and its text when quoted. */
-export type FileQuote = { file: string; start: [number, number]; end: [number, number]; text: string; comment: string }
+export type FileQuote = { file: string; start: [number, number]; end: [number, number]; text: string; comment: string
+  /** From the linked folder (linkedFile.ts, desktop app only): the revision and the name of that folder. `file` is then a path in it. */
+  folder?: string; folder_name?: string
+  /** Of a version that Git has, not of the file on the disk: the side of Changes it was read in, and which of its two texts. */
+  version?: GitVersion }
+export type GitVersion = 'changes:before' | 'staged:before' | 'staged:after'
+/** How a passage of the linked folder is sent: the app found it on the disk, and keeps it under this receipt. */
+export type QuoteReceipt = { receipt: string; comment: string }
 export const isFileQuote = (quote: ReplyQuote): quote is FileQuote => 'file' in quote
 /** A file in no project, at its first question: what the user chooses from (store._settle_notes). */
 export type PlacementChoice = { path: string; kind: 'notes'; name: string; sources: { id: string; title: string }[]; copied: boolean }
@@ -877,6 +884,8 @@ export type TranscriptItem = AgentOrigin & {
   chain?: string
   /** The live task this saved Assistant step replaces. A chain can contain several steps. */
   stream_task?: string
+  /** Desktop app, on a user's message: the revision of the folder linked when it was sent (linkedFile.ts). */
+  desktop_folder_revision?: string | null
   /** A message sent while another reply of the conversation was being written. */
   during_step?: boolean
   /** A tool item that brought a run's end to its chain (a work update): the run's id. */
@@ -1063,16 +1072,30 @@ export type DocumentCitation = Pick<CitedDocument, 'id' | 'title'> & {
 export const REFRESH_CITATIONS = 'square-refresh-citations'
 export type ViewedFile = { path: string; name: string; kind: OfficeFormat | 'markdown' | 'text' | 'image' | 'unsupported' | 'too_large'
   size: number; updated_at: string; text?: string; encoding?: string; sha256?: string; editable?: boolean; note?: string; office?: OfficePreview
+  /** A file of the linked folder (linkedFile.ts): the folder's name, and the bytes of an image or a PDF. */
+  folderName?: string; blob?: Blob; quotable?: boolean; line_breaks?: string | null
+  /** There is no such file in the linked folder any more. */
+  gone?: boolean
   /** Source and PDF linked by a recorded build. A name match alone is offered separately. */
   pair?: string
-  /** A source changed since the build its PDF comes from. */
-  pair_outdated?: boolean
   existing_pdf?: string
   /** A LaTeX source that starts a document: it compiles to the PDF of the same name beside it, created if missing. */
-  compilable?: boolean }
-export type CompileError = { file: string | null; line: number | null; message: string }
+  compilable?: boolean
+  /** It starts no document: it is compiled in the one it is a part of. `main`: that document, once it was compiled in it. */
+  chapter?: boolean; main?: string
+  /** A PDF built here is older than this source, or than a file it reads. */
+  outdated?: string }
+/** `detail`: what LaTeX said, when `message` says it in plain words. */
+export type CompileError = { file: string | null; line: number | null; message: string; detail?: string }
+/** The documents a LaTeX file can be compiled in, the one that is (null: the reader chooses), and the files it reads. */
+export type TexMains = { main: string | null; chosen: boolean; mains: string[]; document: string[] }
 /** `ok`: the PDF is now a build of the saved source; `needs_rebuild`: a PDF not compiled here awaits confirmation. */
-export type FileCompile = { pdf: string; tex?: string; ok: boolean; compiled: boolean; errors: CompileError[]; note: string; needs_rebuild: boolean; pdf_sha?: string }
+export type FileCompile = { pdf: string; tex?: string; ok: boolean; compiled: boolean; errors: CompileError[]; note: string; needs_rebuild: boolean; pdf_sha?: string
+  /** Nothing was compiled: the reader chooses among these documents. */
+  mains?: string[]; main?: string
+  no_latex?: boolean
+  /** To say even when it worked. */
+  hint?: string }
 /** Where a line of a LaTeX source is in its PDF (SyncTeX: page, point and box in PDF points from the page's top left),
  * or an estimate (`fraction` of the document); `compiled` when the source was compiled first. */
 export type ForwardSync = { pdf: string; pdf_sha?: string; ok: boolean; compiled: boolean; needs_rebuild: boolean; note: string; page?: number; x?: number; y?: number
@@ -1228,6 +1251,15 @@ async function zip(path: string, body: unknown): Promise<Blob> {
   return response.blob()
 }
 
+/** The names a LaTeX document defines (mathagent/texproject.py). `mains`: the documents the file is part of; `missing`: what was not read;
+ * `document`: the files LaTeX reads when this one is compiled. */
+export type TexNames = {
+  mains: string[]; document: string[]; bibliography: 'document' | 'folder'
+  citations: { key: string; title: string; authors: string[]; year: string; file: string; damaged?: boolean }[]
+  labels: { name: string; kind: string; text: string; file: string; line: number }[]
+  missing: { name: string; why: string; file: string; kind: 'tex' | 'bib' }[]
+}
+
 export type StartResult = { task: TaskSummary; id: string | null }
 
 function officeWindow({ sheet, offset, column_offset }: OfficePage) {
@@ -1286,7 +1318,10 @@ export const api = {
   officeView: (url: string, page: OfficePage) => get<{ office: OfficePreview }>(
     url + '/view?' + new URLSearchParams(officeWindow(page))),
   /** A replacement confirmation names the exact PDF shown when the viewer asked. */
-  compileFile: (path: string, pdf_sha?: string, copy = false) => post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha, copy }),
+  compileFile: (path: string, pdf_sha?: string, copy = false, main?: string, chosen = false) =>
+    post<FileCompile>('/api/files/compile', { path, rebuild: !!pdf_sha, pdf_sha, copy, ...(main && { main, chosen }) }),
+  /** `main`: the document the reader has just chosen. */
+  texMains: (path: string, drafts: Record<string, string>, main?: string) => post<TexMains>('/api/files/tex-mains', { path, drafts, main }),
   /** Only an ok result identifies a PDF of the saved source. */
   syncForward: (path: string, line: number, unsaved: boolean) =>
     post<ForwardSync>('/api/files/sync/forward', { path, line, unsaved }),
@@ -1307,6 +1342,10 @@ export const api = {
     post<InverseSync>('/api/files/sync/inverse', { path, page, x, y, fraction }),
   /** Save a text file edited in the viewer; refused (409) if it changed since `sha256` was read. */
   saveFile,
+  /** The file on the disk beside `text`, as the changes from the first to the second. */
+  compareFile: (path: string, text: string) => post<{ sha256: string; rows: DiffRow[]; truncated: boolean }>('/api/files/compare', { path, text }),
+  /** What \ref and \cite can name in a LaTeX file, read with the unsaved texts of the page (`drafts`, by path). */
+  texNames: (path: string, drafts: Record<string, string>) => post<TexNames>('/api/files/tex-names', { path, drafts }),
   /** One entry per file, in order: its snapshot, or null when it was refused (`errors` then says why, naming it). */
   previewImages: (files: string[]) => post<{ images: (ImageRef | null)[]; errors?: string[] }>('/api/images/preview', { files }),
   imageUrl: (sha256: string) => `/api/images/${encodeURIComponent(sha256)}`,

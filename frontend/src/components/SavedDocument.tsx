@@ -26,7 +26,7 @@ async function folderFile(document: string, pdf: string | null) {
   // The PDF could have been replaced between the two reads. Pin the
   // digest only when that second read still links back to this source.
   const linked = built?.sha256 && built.pair === file.path
-    ? { path: built.path, sha: built.sha256, outdated: !!built.pair_outdated } : null
+    ? { path: built.path, sha: built.sha256, outdated: !!built.outdated } : null
   return { file, pdf: linked, unlinked: !!pdf && !linked }
 }
 

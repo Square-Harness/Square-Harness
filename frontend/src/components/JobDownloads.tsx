@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { api, apiFetch, fileDownloadUrl, type TranscriptItem } from '../api'
 import { citationChat, openFile, openResult, openViewer, useRoute } from '../router'
 import { useApp, useTick } from '../store'
-import { hasDraft } from '../views/FileView'
+import { hasDraft } from '../fileDrafts'
 import { DownloadIcon } from './Icons'
 
 type Outputs = NonNullable<TranscriptItem['outputs']>

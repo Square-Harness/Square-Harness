@@ -24,6 +24,7 @@ mod selftest;
 mod settings;
 mod shellpath;
 mod tex;
+mod trash;
 mod updates;
 mod webview;
 
@@ -32,13 +33,13 @@ use serde_json::{json, Value};
 use settings::{Access, AccountInfo, Paths, Provider, Settings, StorageKind};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use tauri::menu::{
     CheckMenuItemBuilder, Menu, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
 };
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WindowEvent, Wry};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 use tauri_plugin_opener::OpenerExt;
 use webview::{launcher_page, main_window, HarnessOrigin};
 
@@ -423,6 +424,159 @@ fn stop_then_show(app: &AppHandle<Wry>, view: &'static str) {
             show(app, view);
         }
         exiting => *phase = exiting,
+    }
+}
+
+/// What `leave` is doing: nothing, waiting for the page to count its drafts, waiting for the user's answer, or for the
+/// page to save.
+static LEAVING: AtomicU8 = AtomicU8::new(0);
+
+/// Where the user is going once the page has saved, with the word that lets it save.
+type Saving = (String, &'static str, fn(&AppHandle<Wry>));
+static SAVING: Mutex<Option<Saving>> = Mutex::new(None);
+
+pub fn saving(word: &str) -> bool {
+    matches!(&*SAVING.lock().unwrap(), Some((expected, ..)) if expected == word)
+}
+
+/// The page did what it could. A file that was not saved keeps the app open. Otherwise leave as if asked again: a text
+/// typed meanwhile asks its question.
+pub fn saved(
+    app: &AppHandle<Wry>,
+    word: &str,
+    failed: &[(String, String)],
+) -> Result<(), String> {
+    let (_, verb, then) = {
+        let mut saving = SAVING.lock().unwrap();
+        let found = saving.take_if(|(expected, ..)| expected == word);
+        found.ok_or("Save the files again.")?
+    };
+    LEAVING.store(0, Ordering::SeqCst);
+    let main = app.clone();
+    if failed.is_empty() {
+        return app
+            .run_on_main_thread(move || leave(&main, verb, then))
+            .map_err(|e| e.to_string());
+    }
+    let list: Vec<_> = failed
+        .iter()
+        .map(|(name, why)| format!("{name}: {why}"))
+        .collect();
+    let mut list = list.join("\n");
+    list.retain(|c| c == '\n' || !c.is_control());
+    app.dialog()
+        .message(format!("Nothing was closed. Not saved:\n\n{list}"))
+        .title("Some files were not saved")
+        .kind(MessageDialogKind::Warning)
+        .show(|_| {});
+    Ok(())
+}
+
+/// Settings of LaTeX, from the menu and from a file that could not be compiled.
+pub(crate) fn tex_settings(app: &AppHandle<Wry>) {
+    if matches!(*app.state::<Launcher>().phase.lock().unwrap(), Phase::Idle) {
+        stop_then_show(app, "setup");
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message("Opening setup pauses research and stops running desktop commands.")
+        .title("LaTeX Settings")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Open Setup".into(),
+            "Cancel".into(),
+        ))
+        .show(move |accepted| {
+            if accepted {
+                let main = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    leave(&main, "Leave", |app| stop_then_show(app, "setup"))
+                });
+            }
+        });
+}
+
+/// The page is about to go. Ask first when it holds unsaved changes. A page that cannot answer never keeps the app open:
+/// nothing is asked when it fails, and a second request goes ahead, or asks again when the page has not finished saving.
+/// `verb`: what the buttons call it.
+fn leave(app: &AppHandle<Wry>, verb: &'static str, then: fn(&AppHandle<Wry>)) {
+    if LEAVING
+        .compare_exchange(3, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        *SAVING.lock().unwrap() = None;
+    }
+    match LEAVING.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst) {
+        Err(2) => return, // the question is on screen
+        Err(_) => {
+            LEAVING.store(0, Ordering::SeqCst);
+            return then(app);
+        }
+        Ok(_) => {}
+    }
+    let handle = app.clone();
+    let counted = move |answer: String| {
+        let drafts = answer.trim().parse::<usize>().unwrap_or(0);
+        let next = if drafts == 0 { 0 } else { 2 };
+        let turn = LEAVING.compare_exchange(1, next, Ordering::SeqCst, Ordering::SeqCst);
+        if turn.is_err() {
+            return; // a second request went ahead
+        }
+        let main = handle.clone();
+        if drafts == 0 {
+            let _ = handle.run_on_main_thread(move || then(&main));
+            return;
+        }
+        let message = match drafts {
+            1 => "A file has unsaved changes.".into(),
+            n => format!("{n} files have unsaved changes."),
+        };
+        let save = format!("Save and {verb}");
+        let lose = format!("{verb} Without Saving");
+        handle
+            .dialog()
+            .message(message)
+            .title("Unsaved changes")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                save.clone(),
+                lose.clone(),
+                "Cancel".into(),
+            ))
+            .show_with_result(move |answer| {
+                // Only a button's own answer counts. The dialog closed in any other way changes nothing.
+                LEAVING.store(0, Ordering::SeqCst);
+                match answer {
+                    MessageDialogResult::Custom(chosen) if chosen == lose => {
+                        let handle = main.clone();
+                        let _ = main.run_on_main_thread(move || then(&handle));
+                    }
+                    MessageDialogResult::Custom(chosen) if chosen == save => {
+                        save_first(&main, verb, then)
+                    }
+                    _ => {}
+                }
+            });
+    };
+    let script = "(window.squareUnsavedPaths?.() ?? []).length";
+    if !main_window(app).is_some_and(|w| w.eval_with_callback(script, counted).is_ok()) {
+        LEAVING.store(0, Ordering::SeqCst);
+        then(app);
+    }
+}
+
+/// The page saves its texts (command_bridge.js), then says so (`saved`). While it does not, the app stays open.
+fn save_first(app: &AppHandle<Wry>, verb: &'static str, then: fn(&AppHandle<Wry>)) {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        return;
+    }
+    let word = format!("{:032x}", u128::from_be_bytes(bytes));
+    let script = format!("window.squareLeave('{word}')");
+    *SAVING.lock().unwrap() = Some((word, verb, then));
+    LEAVING.store(3, Ordering::SeqCst);
+    if !main_window(app).is_some_and(|w| w.eval(script).is_ok()) {
+        LEAVING.store(0, Ordering::SeqCst);
     }
 }
 
@@ -967,8 +1121,8 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
                 .title("About Square Desktop")
                 .show(|_| {});
         }
-        "change_folder" => stop_then_show(app, "setup"),
-        "reconnect" => stop_then_show(app, "access"),
+        "change_folder" => leave(app, "Leave", |app| stop_then_show(app, "setup")),
+        "reconnect" => leave(app, "Leave", |app| stop_then_show(app, "access")),
         "credit" => {
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -984,26 +1138,7 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
                     .show(|_| {});
             });
         }
-        "tex_settings" => {
-            if matches!(*app.state::<Launcher>().phase.lock().unwrap(), Phase::Idle) {
-                stop_then_show(app, "setup");
-                return;
-            }
-            let handle = app.clone();
-            app.dialog()
-                .message("Opening setup pauses research and stops running desktop commands.")
-                .title("LaTeX Settings")
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Open Setup".into(),
-                    "Cancel".into(),
-                ))
-                .show(move |accepted| {
-                    if accepted {
-                        let main = handle.clone();
-                        let _ = handle.run_on_main_thread(move || stop_then_show(&main, "setup"));
-                    }
-                });
-        }
+        "tex_settings" => tex_settings(app),
         "tex_status" => {
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -1149,7 +1284,7 @@ fn main() {
                 move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        quit(&handle);
+                        leave(&handle, "Quit", quit);
                     }
                 }
             });
@@ -1195,7 +1330,7 @@ fn main() {
                 let launcher = app.state::<Launcher>();
                 if code.is_none() && !matches!(*launcher.phase.lock().unwrap(), Phase::Exiting) {
                     api.prevent_exit();
-                    quit(app);
+                    leave(app, "Quit", quit);
                 }
             }
             RunEvent::Exit => {

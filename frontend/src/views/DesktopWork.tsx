@@ -8,6 +8,7 @@
 import { createElement, memo } from 'react'
 import type { ToolCall, TranscriptItem } from '../api'
 import type { PartName } from '../components/common'
+import { CommitCard } from '../components/CommitCard'
 import { Markdown, SourcePassage, sourceLink } from '../components/Markdown'
 import { Timer } from '../components/ModelMark'
 import { Square, type Variant } from '../components/Square'
@@ -18,11 +19,11 @@ import { commandEnd, failure, field, neverStarted, receiptOf, repositoryStep, sa
 type Fields = Record<string, unknown>
 type Work = { chat: string; turn?: string; line?: string; name: string; args: Fields; job: Fields; why: string }
 
-const DESKTOP_TOOLS = ['run_shell', 'github_read', 'propose_changes', 'inspect_repository']
+const DESKTOP_TOOLS = ['run_shell', 'github_read', 'propose_changes', 'propose_commit', 'inspect_repository']
 export const isDesktopWork = (call: ToolCall) => DESKTOP_TOOLS.includes(call.function?.name)
 
 /** Work that only looked or ran can fold with its neighbours. A check and an edit keep a line of their own. */
-export const canFold = (call: ToolCall) => call.function.name !== 'propose_changes' && receiptOf(call.function.arguments).check !== true
+export const canFold = (call: ToolCall) => !['propose_changes', 'propose_commit'].includes(call.function.name) && receiptOf(call.function.arguments).check !== true
 
 /** Thoughts with nothing to show between them: their text opens under one line. The one under way counts the time
  * (`since`: when the reply began). */
@@ -56,6 +57,7 @@ export const DesktopLine = memo(({ chat, turn, line, call, result }: { chat: str
   const work: Work = { chat, turn, line, name: call.function.name, args: receiptOf(call.function.arguments), job: receiptOf(receipt.output), why: failure(receipt) }
   if (work.name === 'inspect_repository') return <Reading {...work} />
   if (work.name === 'propose_changes') return <Edit {...work} />
+  if (work.name === 'propose_commit') return <CommitCard id={field(work.job.id)} folder={field(work.job.folder)} message={field(work.args.message)} error={work.why} />
   return <Command {...work} call={call} refused={!!receipt.error || !work.job.status && !!work.why} />
 })
 

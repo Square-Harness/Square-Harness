@@ -7,7 +7,9 @@
   border-radius: 6px; overflow: hidden; background: var(--paper); }
 .pdf-view-tools { display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--sheet); }
 .pdf-view-tools .btn { min-width: 32px; justify-content: center; font-variant-numeric: tabular-nums; }
-.pdf-view-hint { margin-left: auto; }
+.pdf-view-tools .btn[data-glyph] { font-size: 20px; line-height: 1; padding: 0 6px; }
+.pdf-view-tools .pdf-view-zoom { margin-left: 0; gap: 2px; }
+.pdf-view-hint { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* No modifier click on a touch screen: View source in the header does it. */
 @media (hover: none) { .pdf-view-hint { display: none; } }
 /* The pages, and over their left side the outline when it is open (as in the browser's viewer). */

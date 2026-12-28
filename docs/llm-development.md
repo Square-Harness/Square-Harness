@@ -2036,6 +2036,13 @@ interface and verify the version in the wheel, CLI, status API and start page.
     an unsaved draft suppress line selection. `highlight.ts` falls back to
     plain text for large or dense input. `WorkPanel` waits for the matching
     chat before opening its tabs.
+    A diff that is `compared: 'now'` is drawn by `editor/DiffEditor.tsx` in a
+    `FileViewer` (`changes`), so the text, Save and conflicts are the file's
+    own: `OpenFile` (`fileDrafts.ts`) is one state for all its viewers. The
+    server's block numbers hold only while the text is the one it compared
+    (`matched`). `DiffTable` still draws every other comparison.
+    `@codemirror/view` stays at 6.44.3: 6.44.4 loops in `isAtDocEnd` when typing
+    on a line followed by a block widget.
     `POST /api/chats/<id>/revisions/<revision>/revert` permits undo while the
     chat is idle and has no later user message. A block revert names the
     `digest` it was shown (409 when the file changed since) and puts back
@@ -2109,7 +2116,7 @@ interface and verify the version in the wheel, CLI, status API and start page.
     this PDF, the line at the click's fraction of the text (`approximate`).
     The viewer hands the line to the `<job>:tex` result in memory
     (`OutputsTab.showResultLine`), since a result's address has no line.
-    `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
+    `compile_any`, then `compile_source` (`POST /api/files/compile`, the viewer's **Compile** and
     Ctrl/⌘+Enter or Ctrl/⌘+S) builds any source that starts a document (`target_pdf`,
     reported as `compilable` by `/api/files/view`) into the PDF of its name,
     creating it when missing. It shares `_build` with the forward lookup, so
@@ -3139,6 +3146,7 @@ documented together when releasing these features.
 | | `memory.py` | The notes the Assistant keeps between conversations: the `/memories` tree, the `memory` tool, the standing context of a turn |
 | | `review_position.py` | The literature review started beside a review: its question, manuscript identification and the "Position in the literature" part of the reply |
 | | `documents.py`, `revisions.py`, `notes.py` | The writers, which only write: a new document (Document); a change to a file of the folder, its kept versions and reverts (Revise); a notes or document conversation (the file with the request where it was asked, or with the selected passages marked, the routing step's and the Assistant's paragraphs, the notes worker's rules, and the Markdown structure the Document worker also follows) |
+| | `texproject.py` | The files a LaTeX document is made of, the document a chapter belongs to, its labels and bibliography. It opens nothing: the caller gives the reading function (`store.tex_names` for the workspace, `Folder.tex_reader` for the linked folder), which alone decides what may be read |
 | Sandbox | `numerics/` (`executor`, `policy`, `session`, `artifacts`, `docker/`), `skill_catalog.py` | Docker runs, limits bound by code, model tools, experiment records, pinned image; SKILL.md frontmatter |
 | Web app | `gui/server.py` | Standard-library HTTP server, `@route` table, token, CSP, static files |
 | | `gui/hub.py` | Tasks, queue and threads; `EventBus`; approvals; engine wiring; interruptible clients |
@@ -5126,9 +5134,12 @@ In Ask, an ordinary message starts without read access. The first
 (`Commands::read`, `Command.open_folder`). The answer covers the turn, or the
 conversation until the epoch changes. It is never saved, and grants no edit or
 command. `Command.reader` holds the unopened inspection until then.
-For a file link in a reply, the page sends only the relative name
-(`command_reveal`). The launcher finds it in the linked folder and shows it in the
-file manager. It never opens the file or returns its content. A network ban
+The page's own reader (`squareFolder`) serves the user. It neither asks that question
+nor answers it: it opens the folder to no turn, and nothing it returns reaches a model.
+A file link in a reply opens the viewer (`linkedTarget`), in the linked folder first.
+`command_reveal` with a relative `file` finds it in the linked folder and shows it in
+the file manager, without opening it or returning its content. No control uses that
+form yet. A network ban
 allows local inspection. A turn limited to supplied material excludes it.
 The desktop picker lists one directory at a time through the native
 change ticket. Keep names local and check the folder identity and read
@@ -5200,6 +5211,246 @@ Exercise an already staged and independently modified file, partial
 selection, a new file, restart, permission withdrawal, conflicting and
 independent later edits, and an ambiguous inverse with repeated text.
 Compare byte-for-byte export against the same in-memory source.
+
+`square_review_state.py` computes what is left to review from those
+records and the disk, and writes Keep (a `.keep` note), Undo and Redo
+(journal entries marked `by`). The reference text of a file must hold
+every line the user wrote. Any other edit found between two records is
+the user's. In doubt a change stays to review. A record that cannot be
+read is reported alone and stops no other.
+
+`square_snapshot.py` finds what a command changed. `commands/snapshot.rs` runs it around
+every Host or Offline command: `before`, the command, `after`, then `rest` once the command
+is said to be over. It must never stop, delay for long or change a command, and it decides
+nothing about approval. When another process keeps the folder locked, `before` and `after`
+give up after `WAIT` and `rest` lists the changes, without Undo, once the folder is free.
+The photo (`photo-<job>/` in the journal's directory) names and clones what differs from the
+last commit; the result is a record marked `by: command`. Offer Undo only when the earlier
+text is known for sure. Anything else is `listed` with a reason. Every write of Square's own
+goes through `_aside` (or `_tell`, for a rename) in `square_journal.py`, so that a save made
+while a command runs is never taken for the command's: a new way of writing in the folder
+must do the same. A photo left by a closed app is settled by `recover`, without Undo. After
+a change here, kill the process between any two lines and check that no Undo loses a line of
+the user's.
+
+`erase` in `square_changes.py` removes the journals of a deleted conversation. A failure is a
+warning, and the next deletion tries again.
+
+The page reads it with `review_list` and `review_read` (`squareFolder`). `review_keep`,
+`review_undo` and `review_redo` need a click on a `data-square-review` button, whose
+request the bridge copies field by field; `squareReviewAct` then takes no argument. The
+request names files by `id` and by the `digest` of what was shown, and changes by number.
+Python refuses another digest, and a file with an unsaved draft (`guard`), each on its
+own. Buttons follow the server's `changes`, counted in LF lines: `comparedOf` in
+`toReview.ts` gives their place in the editor. Never number them from CodeMirror's chunks.
+In `Review.tsx`, `LinkedFile` is a linked file's own tab and `ReviewPanel` the list of all
+files. `LinkedFile` asks `FileViewer` to draw the changes (`InChanges.when`), before any other
+mark of what changed on the disk, and never over text being typed. `handOver` and `takeOver`
+carry the caret, the undo history and the focus between the two editors. A file can be open in
+two viewers: the last in front answers the bridge for its text (`showLinked`).
+
+The card (`command_card.js`) sends the page one thing on a real click: an `editor` event with a
+path, or null for **Changes**. The page cancels it when it showed the file; otherwise the card
+opens. Proposals and commands waiting for approval never go there.
+
+`square_folder.py` answers what the page itself reads in the linked
+folder: a listing, a file, image or PDF bytes, names, text and the state
+since the last commit, the text on screen beside the file (`differ`), and what `\ref` and
+`\cite` can name (`tex_names`, through `texproject.names` and the `shown` reader, in the repository of the file only).
+`traits` keeps the permissions and the byte-order mark of the files with unsaved text, for one put back after it was deleted.
+`squareFolder` in `command_bridge.js` signs those verbs only, from values it
+copied and checked. Never add a write there: a script in the page can call
+it, for the folder of any conversation it shows. `redeem` runs these reads outside the lock of approvals and undo.
+Find and search stop after a page or a short slice of work and continue
+from `next_cursor`. A newer one replaces the last. `frontend/src/folder.ts`
+is the typed client and refuses every call on the web.
+
+`square_git_view.py` answers `graph` and `commit`, for the page only. It reuses the
+projection of `square_git.py`: never give Git the repository's config, only the values
+that `_settings` copies. One `git log` stays open between pages; each page compares
+`refs_stamp` and answers `moved` when a branch did. A log that breaks off is an error,
+never a short history. `GitGraph.tsx`, under the lists of `GitPanel.tsx`, tells it to stop
+(`close`) when the section folds or leaves the screen. A commit opens as a result tab (`git-commit:`).
+`gitGraph.ts` places the columns and writes out hidden characters (`plainName`,
+`plainText`): pass every name and message through it.
+
+`generated` folders are for the user's eyes only: `Files(output=True)`, never the
+Assistant's reader, opens them, and nothing is written there. `stamp` tells the tree
+what changed from metadata alone.
+
+LaTeX in the linked folder (`desktop/runtime/square_latex.py`) is the workspace's compiler with a
+`texsync.Place`: where the records of the builds go (`tex-*`, beside the private journals), what stays
+closed, and how the PDF is written (`Journal.publish`). `place=None` is the workspace, where nothing
+changes. Rules to keep:
+- A `Place` turns on `closed` in `writeup.compile_latex`: closed files are not given to TeX, then every
+  file that any pass of TeX, BibTeX or Biber opened is resolved (links and `..` followed) and must be in the
+  scratch folder, in a TeX tree or among the visible files of the linked folder. Otherwise neither the PDF
+  nor a line of the log leaves the function. The lists are copied after each pass, out of TeX's
+  reach, but a document can falsify them: they only say what was refused. What enforces it is
+  `writeup._confined`, a macOS sandbox without network that reads the linked folder, TeX and the system, and
+  writes in the scratch folder. Without it (other systems), nothing compiles there.
+- In every build, the names a document gives never reach a shell (`writeup._NO_SHELL`): latexmk would pass them to
+  one for `kpsewhich`, `makeindex` and BibTeX, whatever `-no-shell-escape` says.
+- Compile runs without the lock of the changes; `publish` takes it, checks the permission again and
+  compares the PDF on disk with the one seen before.
+- Only a gesture compiles: `command_bridge.js` takes the source, the drafts and the chosen document from the
+  element's `data-square-compile`, and `squareFolderCompile()` gives them once.
+- `texsync.mains` never picks one document among several. The choice is in `main.json`, beside the
+  records of the builds; `compile_any` is the entry for a chapter as for a document.
+- `texcheck.explain` words LaTeX's own messages for the viewer only. Write-ups keep `plain_error`.
+
+A repository inside the linked folder (anything named `.git` in it: a folder, a file, a link)
+is not linked. The same option, `Files(output=True)`, shows it to the user; every other
+reader refuses it, and searches leave it out. The user's own writes there go through
+`changing`, which gives that repository its own `Journal`. Never pass either to the
+Assistant. Its **Link** button carries `data-square-act="link"`. The bridge hands the path to
+the card, and `Commands::nested` checks that a repository is there before the usual preview
+and `command_link`. `around` in the answers names the folders linked before around or inside
+this one, so that `placeNow` keeps the tab and the draft of a file whose path changes.
+
+Each link gives the same folder a new revision. The answers name the `earlier` ones of
+that very folder, and `FOLDER_RELINKED` moves drafts, tabs, addresses and the places of
+← and → (`places.ts`) to the new one. Two unsaved texts of one file stay apart.
+
+**The user's Git** (desktop only) is apart from `square_git.py`, the isolated reader that
+the Assistant keeps. `square_git_status.py` lists what is staged and what is not and gives
+both texts of a difference. `square_git_write.py` turns Git on, stages, unstages, discards,
+commits, changes or creates a branch, replaces or undoes the last commit, settles or abandons
+a merge, fetches, pulls, pushes, and stops. Both ask `commands/git.rs`, which alone writes command lines and runs the Git of
+the user's terminal, with their name, signature, hooks and filters. No tool leads there: `propose_commit`
+(`square_commit.py`) only reads and suggests.
+
+- A click carries its request in `data-square-git`. The bridge rebuilds it at the click or at
+  Cmd+Enter (the message is the text of the one `data-square-git-message` field around the
+  button, a new branch's name that of `data-square-git-branch`), as the button was when it was
+  pressed: the page may draw it again before it is let go. Then `squareGitAct()` gives the
+  answer. Rust parses it as an `Act` and refuses any other verb or option. The ticket serves
+  once, for its conversation, link and permissions.
+- A repository names programs that Git runs. None runs until the user turned Git on
+  (`Grant`, `git-v1-*.json` in the profile, for one folder identity), for the `programs` that
+  the question showed. `programs` digests all that the folder of hooks holds and the
+  repository's own settings, but for branch tracking and remote addresses, and any change asks
+  again. A write checks it once more after it waited for its turn. `core.fsmonitor` is always off and submodules are never entered.
+  A script or program that a hook calls elsewhere is not followed. Choosing Ask forgets the grants.
+- `digest` names what a row showed. `stage` lets Git read the files into a copy of the index,
+  as `git add` would, checks that they did not change meanwhile, then writes those entries.
+  A commit names the whole index, HEAD and the branch. Never take a shorter way.
+- A discard never deletes. A UTF-8 text whose permissions do not change goes through the journal
+  (`by: 'discard'`), which `git_undo` reverses for these records only; the review of the
+  Assistant's edits ignores them. `Journal._attempt` alone says whether it was written: a
+  receipt without an exception does not mean so. `discards` lists the texts not given back,
+  after a restart too. Rust checks that text too, and clears what the index
+  remembers of the file, or Git would call it changed by its size. Anything else goes to the trash, once
+  Git has shown in a temporary folder that it can write the other version, then
+  `checkout-index` without `-f`, so that nothing is written over.
+- One change of a file is an item with `change`, its lines in both texts, alone in its
+  request. `Status.part` makes the text and Git's filters convert it, then `Work::part` compares
+  every other line with the index, byte for byte, and refuses if one moved. To discard one,
+  only the journal will do, never the trash.
+- `git_switch` never forces: Git refuses to write over a change or an ignored file, and its
+  words are shown. Unsaved texts that differ on the other branch refuse it first, and so does a
+  commit that no branch holds. No hook runs in a switch or a pull (`without_hooks`):
+  one can be, or call, a file that these commits bring. A filter named in the settings still runs. `git_amend` and
+  `git_uncommit` carry `pushed`, what the user was told, and are refused if a server's branch
+  has the commit otherwise. `git_uncommit` moves only the branch, from the commit shown.
+- A conflict's `digest` covers both sides. `Conflicts.tsx` reads Git's marks and only edits
+  the text in the editor; it offers nothing for marks that it cannot pair with certainty.
+  `git_take` puts one whole side in the file, and the replaced text goes to the journal or the
+  trash. The journal keeps the stages too (`Taken`): `git_undo` puts the conflict back in the index before the text. `git_abort` first makes a stash commit of the files (`commit-tree`, `stash store`);
+  if that fails, nothing is abandoned. In a rebase "ours" is the other branch, so `sides` is null.
+- `git_fetch`, `git_pull` and `git_push` run on a click only. Children have no terminal and
+  `GIT_TERMINAL_PROMPT=0`: a missing password is an answer, never a wait. A push names the
+  exact commit and branch that the question showed, never forces, and refuses a remote whose
+  settings would push something else. A pull is `--ff-only` without autostash, refused first for
+  an unsaved text. A fetch refuses a refspec that could write over a local branch. `hide` takes
+  passwords and tokens of addresses out of all that is shown: pass every new output through it.
+- `propose_commit` keeps the last suggestion of a conversation in memory, and `git_status`
+  gives it with `stale`. The model gets no ticket and no digest. `CommitCard.tsx` commits by the
+  same signed click as **Changes**, which knows nothing of who wrote the message.
+- After `git commit`, only the repository says what happened: `differs` when a hook or another
+  program changed the commit. A failure that follows is told beside it. Codes come from Git's
+  own trace, never from its messages, which are translated.
+- `index.lock` is reported and never removed. There is no time limit: each operation has its
+  own thread and is polled, so saves, Undo and approvals go on, and Stop ends it. What a hook
+  leaves in the background is stopped when Git ends. The end of what programs print is kept,
+  up to `MAX_BYTES` (`Tail`), and `cut` says so.
+- A worktree or a submodule keeps its data outside the linked folder, and a folder inside a
+  repository has it above: `elsewhere` names what Git reads there. Accept a `.git` file only
+  when its repository names the folder back.
+
+The writes of the page are `save`, below, and the actions on files that follow it.
+A folder that the conversation has left accepts one thing: `command_left` replaces an
+existing file whose digest the page gives, on a real gesture or with the one-time word of
+the quit dialog. It never lists, reads, creates, renames or links. Do not widen it.
+`save` goes through `squareFolderSave`. The bridge
+takes the file, the SHA-256 it replaces (`data-square-save`,
+`data-square-sha`) and the text (`squareFolderText`) when it sees a trusted
+click on a Save button or a trusted Cmd, Ctrl or F-key combination in the
+text, before any listener of the page. The call takes no argument, a gesture
+serves once and ends with its event. Call it first in the handler, before any
+`await`. The page still draws the button and holds the text: a script that
+falsifies them before the gesture deceives the user, as for a question's
+answers. Read events and elements there with the functions captured before
+the page loads. `await` on a promise the page can reach hands it the value:
+keep `constructor` and `then` answered on the signing key.
+
+`Journal.save` writes it, under the lock of `apply` and with the same
+refusals and atomic exchange, but without an entry: `undo` then sees a later
+independent edit. It raises `Changed` when the file is not the one named, so
+`Keep my text` sends the SHA-256 of the version the user was told of, never of
+the last one read. `fixed` says why a file stays read-only; only UTF-8 is
+written. `revisions.typed_version` turns the text on screen into the file's
+bytes for both folders. After a failure or a lost answer, `saveLinked` reads
+the disk before it says anything. The page tells the runtime which linked
+files have drafts (`drafts`, numbered); an automatic edit of one waits for the
+card's `preflight`, and `_buffers` refuses `apply` and `undo`. Quitting goes
+through `leave` in `main.rs`, which counts `squareUnsavedPaths`.
+
+`create`, `rename` and `trash` (`ACTS`) follow the same rule through
+`squareFolderAct`. A click on a `data-square-act` button says what is asked, for
+the item of `data-square-at`; a name is taken only on a trusted Enter in the
+`data-square-name` field that follows, and any press elsewhere ends it.
+`squareFolderSaveAll` takes every file of `data-square-saves` in one click, all or none.
+`Journal.create` and `Journal.rename` never replace anything: they compare
+siblings with `same_name`, then use an exclusive creation or rename. `trash` only
+counts what the item holds (`contents`) and hands the facts to the host. `trash.rs`
+keeps the path of the signed request, asks in a native dialog, checks the
+item again under the lock of the saves and calls the system's trash. Never add a
+fallback that deletes, and never take that path from the page or from Python.
+The bridge waits for any key held down to be released before the question opens.
+
+`fileDrafts.ts` holds the unsaved texts. After a rename, `moveDrafts` and
+`moveTabs` carry the text and the tabs to the new name together; after the trash,
+only the drafts that the question named go, if they have not changed since. Every
+message goes through `send` in `ChatView`, which holds it (`UnsavedHold`) while
+`useUnsavedHere` gives a file; the question card holds its own answers. Save first, in
+the click, and send only once every save has succeeded. Resume, a proposed run and a
+message already queued send nothing new and do not wait.
+
+In the viewer, a file of the linked folder is a target of kind `folder`,
+with the folder's revision (`router.ts`). `file` always means the
+workspace. `FileView` reads the first through `linkedFile.ts`, and its
+`path` is the tab's key (`linkedKey`), so a draft, note, quote or compile
+can never reach the workspace file of the same name. Its text follows the disk
+by itself (`meet`) only while nothing is unsaved, decided from `now.current.state` when the
+answer is applied; otherwise only the user's choice replaces it. That replacement is not in
+the undo history. A file that goes by another path (renamed, its folder linked again) keeps
+its `OpenFile` (`move`), its tab's React key (`idOf`) and its editor: remounting it loses keys.
+A read with an old revision is refused; do not retry it without one.
+Images are `data:` addresses because the Content-Security-Policy allows no
+`blob:`. Reply there counts as text the user pastes (see Reply, below). A reply's links use the
+revision saved with its message (`ReplyFolder`).
+
+`FolderPanel` is the only explorer of the linked folder: the same component
+is a column, the whole panel (`panel=files` in the address) or a menu under
+the file's name, as `WorkPanel` decides (`filesForm`). It renders only when
+`explorable` is true, so the web keeps its markup. It loads one level at a
+time and reads again when it is shown, after a turn and on return to the
+window. A search page can be empty and still have a `next`; keep **More**
+and the `omitted` and `skipped` lines, so that nothing is cut silently.
+Every answer is dropped when the text, folder or conversation has changed.
+Opening or folding it must keep the draft and the position in the editor.
+Its classes start with `explorer-`; `folder-` belongs to `FolderBrowser`.
 
 Exercise both a linked and an unlinked chat. Check out-of-scope paths,
 stale links, changes between pages, distinct working, index and committed
@@ -5406,7 +5657,7 @@ or Shift+Enter. **Save** (or Ctrl+S) saves without leaving. **Ask** stays on the
 other blocks: it leaves the block first, and `ask` saves unsaved edits before
 sending; the question box is keyed by the block's first line, since closing the
 edited block renumbers the list. **Edit** opens the whole source
-(`CodeEditor` `caret`, at the open block's line), **Save and view** saves before
+(`FileEditor` `caret`, at the open block's line), **Save and view** saves before
 going back, and a task box is ticked in the file text (`toggleTask`) and saved
 at once.
 
@@ -5549,21 +5800,53 @@ An investigation the message starts (`_carry_investigation`) gets the same query
 
 Reply in a file (`components/FileQuote.tsx`) uses the same button, bubble and
 chips for a passage of a text file open beside an Assistant conversation
-(`router.assistantChat`): selected in the editor's textarea (`fileSource`), or
+(`router.assistantChat`): selected in the editor (`fileSource`), or
 among the context and added lines of View changes (`diffSource`, on the line
 numbers of the file as it is now). Rendered Markdown notes have no Reply: they
 keep their block's Ask, which goes to their own conversation; their source in
 the editor is quoted like any text file. A
 file quote is `{file, start, end, text, comment}`, with `[line, column]`
 bounds as `selections.selectionsOf` gives them; `passageShapes.ts` draws the
-passages quoted over the numbered lines, and `QuoteMargin` their comments in
-the editor's margin (`CodeEditor`'s `margin`). Quotes are kept per
+passages quoted over the lines, and `QuoteMargin` their comments in the
+editor's margin (`FileEditor`'s `margin`). The editor is CodeMirror
+(`editor/CodeMirrorEditor.tsx`), loaded with the first text file
+(`loadEditor`). It draws only the lines shown: read its text, selection and
+places through `EditorHandle` (`editor/handle.ts`), never from its elements.
+The keys a user can change are the `ACTIONS` of `shortcuts.ts`: a new one is a line
+there, answered with `actionOf(event)`; `'desktop'` as its third element keeps it
+out of the web, where its keys stay the browser's. A key added to the editor's keymap goes
+into its `USED` table, so that no shortcut takes it.
+`editor/texComplete.ts` completes `\cite` and `\ref` where `FileEditor` gives a `texPath` (a
+`.tex` of the workspace or of the linked folder). `texNamesOf` chooses the source: `POST /api/files/tex-names`,
+or the bridge's `tex_names` for a `folder:` key, each with the unsaved texts of its own place only. It is asked once per
+command typed and the answer is searched in the page: no key waits for it. Its keys return
+false while no list is shown. Do not load CodeMirror's `completionKeymap`: on a Mac it takes
+Option+I and Option+`, which write accents.
+Its text has `\n` line breaks only; `store.save_text` puts the file's own back
+(`revisions.line_breaks`). Quotes are kept per
 conversation (`quoteDrafts.ts`). `FileView`'s `quotedFile` runs before a
 quote is added or sent: unsaved changes are saved first, since
 `quotes.request` locates each passage in the file as saved
 (`Hub._quoted_file`, `notes.locate`), and a write-up kept with its job is
 copied into the folder, the quote then naming the copy. `ChatView` attaches a
 quoted file of the open folder to the message.
+
+A quote of the linked folder also has `folder` (the revision of the link) and `folder_name`.
+Compare quotes and files by `quotedKey` (`linkedFile.ts`), never by `file` alone. Nothing is
+saved as it is quoted: only a gesture writes there, so the message is held (`UnsavedHold`). As it
+is sent, `checkedQuotes` asks the bridge's `quote`: `Folder._quote` finds each passage on the disk
+with `journal.files`, the Assistant's own scope, and gives a receipt, never text. The request then
+carries `{receipt, comment}` only, and `quotes.checked` puts the passage back through
+`quotes.linked`, which the desktop runtime sets. It is None on the web, where such a quote is
+refused as malformed. Receipts are in memory, one set per conversation. A quote with `folder` is
+never read in the workspace nor attached. It opens nothing: reads keep their own permission.
+`Command.prepare_dialogue` tells the model when a visible quote comes from a folder that is no
+longer the one linked, and `Conversation.goals` keeps such quotes with the user's requests of
+private turns. `chat_share` leaves their text out.
+A passage of a reply that used the folder follows the same rule: the user hands it over, so the message
+takes it, and `goals` keeps it.
+In `FileViewer`, the bubble of a linked file is a keyed sibling of what draws the file, so it
+stays open when changes to review appear, and finds its passage again in the new editor.
 
 ### Questions on a card
 
@@ -5844,7 +6127,8 @@ an attachment safely should describe the omission in the snapshot.
 Filter discarded messages and their chains before collecting text, titles,
 files, definitions or results. Preserve original message positions for Office
 receipts. The viewer marks files added solely for quotations in `quote_only`.
-Export only the passage and comment for those files. `share_outputs` checks
+Export only the passage and comment for those files, and the comment alone for a passage
+of the linked folder. `share_outputs` checks
 Office delivery receipts and Document and TikZ creation records in this
 conversation. Read the original bytes with the same anchored file checks as
 other downloads and verify saved digests. A newer workspace file cannot
@@ -6004,6 +6288,15 @@ Older records without a binding supply only user requests and matching
 edit receipts. Check current files again. Earlier reports grant no access
 and cannot serve as current test evidence.
 
+**Undone changes.** `Command.tell_undone` adds one user-role line to each call of the turn:
+the Assistant's edits that the user undid, from To review or from an edit's card, and has not
+redone. It is a request to the model, not a block. `untold` in `square_review_state.py`
+reads them from the journal, once per step. A `.told` note lists what a turn was told, and
+counts only once that turn is answered: a stopped turn is told again in the next one. Never
+save the line. Name files only in a call that is already private (`desktop_private`): any
+other gets a number and writes no note. In Ask, before the folder is open, name only files
+that this model edited in turns it can see. A failure here never stops a message.
+
 **Linked outputs.** The model uses the same first action schema as the hosted
 Assistant. Linked project work uses direct with no tasks. Use native receipts
 for project changes and workspace receipts for published documents. The
@@ -6089,7 +6382,8 @@ coverage claim. A denied or failed query cannot establish an empty list.
 document publication in the Square workspace. A linked folder changes
 the default command location for one conversation. Only the signed
 command card can open the native picker and confirm its one-use selection.
-The folder label requests a native reveal using only the chat and epoch.
+The folder label asks the page to show `FolderPanel` (`SHOW_FILES`). **Show in
+Finder**, in the menu, requests a native reveal using only the chat and epoch.
 Revalidate the binding before showing it in the file manager. Keep Files
 bound to Square storage. Group finished commands in live and saved views
 without changing receipt matching, approval cards or active job controls.
@@ -6120,6 +6414,23 @@ status and stop controls. Changing a command's folder in an approval
 card affects only that command. After successful chat deletion, a
 private `forget` request removes the chat's local link and inactive
 command records. Unlinking never modifies a checkout.
+
+`Commands::link` also writes `recent-v1-*.json` in the profile, one file per path,
+so that a damaged file hides one folder only. A failure there never undoes the
+link. `known` reads these files and the links themselves. It skips a record of a
+version that saved no volume identifier, like `restore`, which then asks to reconnect.
+`available` drops a folder that is missing, replaced
+(`Folder::current` compares `Folder::key`) or not allowed, without opening it. The list has no cap:
+the menu scrolls. A recent folder is not a grant. `command_known` takes the id
+and the path that the card showed, then makes the same one-use preview as the
+picker, and `command_link` runs every check again. The page only says which
+conversations belong to the project (`projectchats`), which sorts the list. Paths
+go to the closed card, when the menu is opened, and the page has no call to ask for
+them. That is no secrecy against a hostile script in the page: it can replace the
+browser functions that the card uses to draw. The menu links in one click unless
+`unsavedHere` finds unsaved text in the current folder; it then asks first.
+`folder.ts` announces another linked folder with `FOLDER_LINKED`, and `FolderPanel`
+drops the tree and the results of the old one.
 
 **Desktop permissions.** The native broker in
 `desktop/src-tauri/src/commands.rs` owns one command mode per desktop

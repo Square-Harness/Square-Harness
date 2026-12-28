@@ -12,6 +12,10 @@ import { createContext, useCallback, useContext, useRef, useSyncExternalStore } 
 export const KeptTab = createContext<string | null>(null)
 
 let front: string | null = null
+/** The tab shown beside the one in front: the PDF of a LaTeX source (components/SideBySide.ts). It follows the app as the
+ * one in front does, which alone answers the keyboard's shortcuts. */
+let beside: string | null = null
+const shows = (tab: string | null) => tab === null || front === tab || beside === tab
 const listeners = new Set<() => void>()
 
 function subscribeFront(listener: () => void) {
@@ -19,10 +23,11 @@ function subscribeFront(listener: () => void) {
   return () => { listeners.delete(listener) }
 }
 
-/** The notebook names the tab in front (after it renders, so the tab that leaves never renders for it). */
-export function setFrontTab(key: string | null) {
-  if (front === key) return
+/** The notebook names the tab in front, and the one beside it (after it renders, so the tab that leaves never renders for it). */
+export function setFrontTab(key: string | null, next: string | null = null) {
+  if (front === key && beside === next) return
   front = key
+  beside = next
   listeners.forEach((listener) => listener())
 }
 
@@ -32,7 +37,13 @@ export function useInFront(): boolean {
   return useSyncExternalStore(subscribeFront, () => tab === null || front === tab)
 }
 
-/** useSyncExternalStore, held still inside a notebook tab that is not in front. `subscribe` must be stable. */
+/** The same, and inside the tab shown beside it. */
+export function useOnScreen(): boolean {
+  const tab = useContext(KeptTab)
+  return useSyncExternalStore(subscribeFront, () => shows(tab))
+}
+
+/** useSyncExternalStore, held still inside a notebook tab that is not on screen. `subscribe` must be stable. */
 export function useKeptStore<T>(subscribe: (listener: () => void) => () => void, read: () => T): T {
   const tab = useContext(KeptTab)
   const kept = useRef<{ value: T } | null>(null)
@@ -44,7 +55,7 @@ export function useKeptStore<T>(subscribe: (listener: () => void) => () => void,
   }, [subscribe, tab])
   return useSyncExternalStore(both, () => {
     if (tab === null) return read()
-    if (front === tab || !kept.current) kept.current = { value: read() }
+    if (shows(tab) || !kept.current) kept.current = { value: read() }
     return kept.current.value
   })
 }

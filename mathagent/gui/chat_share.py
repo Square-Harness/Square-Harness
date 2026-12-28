@@ -462,8 +462,8 @@ class _Snapshot:
 
 
 def export(root, chat, view, investigation_view, output, *, base=None):
-    if store.desktop_private_chains(chat):
-        raise ValueError('This conversation contains a private desktop inspection and cannot be shared.')
+    if store.holds_linked_folder(chat):
+        raise ValueError('This conversation contains text of a linked folder and cannot be shared.')
     chat = _published(chat)
     view = {**view, 'transcript': [row for row, kept in zip(view['transcript'], chat['transcript']) if kept]}
     with ZipFile(output, 'w') as archive:

@@ -11,6 +11,9 @@ import { FileViewer, ViewerPanel, ViewerHead, writeupPath, type WriteupSource } 
 import { MathMacrosProvider } from './Markdown'
 import { PendingReview, ResultDocument, useChatOutputs } from './OutputsTab'
 import { ChangesPanel } from './Changes'
+import { GitDiffPanel } from './GitDiff'
+import { GitCommitPanel } from './GitGraph'
+import { isCommit, isGitDiff } from '../git'
 import { workerName } from '../modeCalls'
 
 /**
@@ -25,6 +28,8 @@ export function ResultPanel({ chat, id }: { chat: Chat; id: string }) {
     const card = chat.transcript.findIndex(item => item.role === 'route' && item.outputs?.revision === revision)
     return <ChangesPanel key={revision} chat={chat} revision={revision} card={card < 0 ? null : card} />
   }
+  if (isGitDiff(id)) return <GitDiffPanel key={id} id={id} />
+  if (isCommit(id)) return <GitCommitPanel key={id} id={id} />
   return <ResultView chat={chat} id={id} />
 }
 

@@ -22,7 +22,7 @@ const PIECES_FROM = 8 * 1024 * 1024
 const DECODERS = '/pdfjs/'
 const CHUNK = 64 * 1024  // the smallest piece asked for (measured: larger pieces fetch more of a scan)
 const PAD = 12
-const ZOOM = 1.2
+const ZOOM = 1.2, ZOOM_MIN = 0.25, ZOOM_MAX = 5
 /** The pages read for the width of the text: the first ones, where an article has a full line. */
 const READ_FOR_WIDTH = 3
 /** The point of the pages held under the fingers by a pinch: in the scrolled pages, and in the panel's view. */
@@ -75,10 +75,12 @@ async function textColumn(pdf: PDFDocumentProxy): Promise<Column | null> {
  * the reader scrolls; then the point a third of the way down the panel. If pdf.js cannot open the file, the
  * browser's own viewer shows it instead.
  */
-export function PdfView({ path, sha256, size, url, name, version, place, onSource, handle, onFailure }: {
+export function PdfView({ path, sha256, size, url, blob, name, version, place, onSource, handle, onFailure }: {
   /** A workspace file (with its size in bytes), or `url`: a PDF the harness serves (a job's result, an uploaded or
    * converted file). */
-  path?: string; sha256?: string; size?: number; url?: string; name: string; version: string; place?: PdfPlace
+  path?: string; sha256?: string; size?: number; url?: string
+  /** Or the PDF itself: a file of the linked folder, which no address serves. */
+  blob?: Blob; name: string; version: string; place?: PdfPlace
   onSource?: (point: PdfPoint) => void; handle?: RefObject<PdfHandle | null>
   /** Converted documents have a structured preview instead of retrying the same conversion in an iframe. */
   onFailure?: (message: string) => void
@@ -94,6 +96,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
   const outlineId = useId()
   const [failed, setFailed] = useState<Error | null>(null)
   const [zoom, setZoom] = useState<number | 'fit' | 'page'>('fit')
+  const [typedZoom, setTypedZoom] = useState<string | null>(null)
   const [width, setWidth] = useState(0)
   const [flash, setFlash] = useState<{ page: number; box: [number, number, number, number]; key: number } | null>(null)
   // The reader's point while they have not scrolled away from it: where the switch landed, or the last click. A place
@@ -146,8 +149,8 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
         const first = (await pdf.getPage(1)).getViewport({ scale: 1 })
         for (let n = 1; n <= pdf.numPages; n++) measured.push({ width: first.width, height: first.height })
       } else {
-        const response = await apiFetch(source, { signal: controller.signal })
-        if (!response.ok) throw await refused(response)
+        const response = blob ?? await apiFetch(source, { signal: controller.signal })
+        if ('ok' in response && !response.ok) throw await refused(response)
         const bytes = new Uint8Array(await response.arrayBuffer())
         if (controller.signal.aborted) return
         task = lib.getDocument({ data: bytes, useWasm: false, wasmUrl: DECODERS })
@@ -166,7 +169,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       }
     })().catch(fail)
     return () => { controller.abort(); void task?.destroy() }
-  }, [source, version, onFailure, path, size])
+  }, [source, version, onFailure, path, size, blob])
 
   // The panel's width, for the fit-to-width scale.
   useLayoutEffect(() => {
@@ -302,7 +305,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       const { factor, base, x, y, top, left } = pinch
       pinch = null
       if (zoomer.current) { zoomer.current.style.transform = ''; zoomer.current.style.transformOrigin = '' }
-      const next = Math.min(5, Math.max(0.25, base * factor))
+      const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, base * factor))
       if (Math.abs(next - latest.current) < 1e-6) return  // already at the limit: nothing will redraw
       anchor.current = { x, y, top, left }
       setZoom(next)
@@ -313,7 +316,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
         const left = clientX - rect.left, top = clientY - rect.top
         pinch = { x: box.scrollLeft + left, y: box.scrollTop + top, left, top, factor: 1, base: latest.current }
       }
-      pinch.factor = Math.min(5 / pinch.base, Math.max(0.25 / pinch.base, pinch.factor * by))
+      pinch.factor = Math.min(ZOOM_MAX / pinch.base, Math.max(ZOOM_MIN / pinch.base, pinch.factor * by))
       if (zoomer.current) {
         zoomer.current.style.transformOrigin = `${pinch.x - PAD}px ${pinch.y - PAD}px`
         zoomer.current.style.transform = `scale(${pinch.factor})`
@@ -446,6 +449,7 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
   }
 
   if (failed instanceof ApiError && failed.status === 409) return <ErrorNote>{failed.message}</ErrorNote>
+  if (failed && blob) return <ErrorNote>{`pdf.js could not show this PDF (${failed.message}).`}</ErrorNote>
   if (failed) return <>
     <ErrorNote>{`pdf.js could not show this PDF (${failed.message}): the browser's viewer shows it instead, without the switch to the source at the same place.`}</ErrorNote>
     <iframe className="file-view-frame" title={name} src={source + PDF_FIT} />
@@ -456,12 +460,19 @@ export function PdfView({ path, sha256, size, url, name, version, place, onSourc
       {outline && <button ref={outlineButton} type="button" className="btn btn-quiet btn-small" aria-pressed={outlineOpen}
         aria-expanded={outlineOpen} aria-controls={outlineId} title={outlineOpen ? 'Hide the outline' : 'Show the outline'}
         aria-label="Outline" onClick={() => setOutlineOpen(!outlineOpen)}><OutlineIcon size={16} /></button>}
-      <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom out" title="Zoom out" disabled={!doc}
-        onClick={() => setZoom(Math.max(0.25, scale / ZOOM))}>−</button>
-      <button type="button" className="btn btn-quiet btn-small" disabled={!doc} onClick={() => setZoom(column && zoom === 'fit' ? 'page' : 'fit')}
-        title={column && zoom === 'fit' ? 'Show the whole width of the page' : column ? 'Fit the lines of the text to the panel' : 'Fit the page width to the panel'}>{Math.round(scale * 100)}%</button>
-      <button type="button" className="btn btn-quiet btn-small" aria-label="Zoom in" title="Zoom in" disabled={!doc}
-        onClick={() => setZoom(Math.min(5, scale * ZOOM))}>+</button>
+      <button type="button" className="btn btn-quiet btn-small" data-glyph aria-label="Zoom out" title="Zoom out" disabled={!doc}
+        onClick={() => setZoom(Math.max(ZOOM_MIN, scale / ZOOM))}>−</button>
+      <label className="pdf-view-page pdf-view-zoom muted small"><input type="text" inputMode="numeric" aria-label="Zoom, in percent" title="Type a size, then Enter" size={3} disabled={!doc}
+        value={typedZoom ?? String(Math.round(scale * 100))} onChange={(event) => setTypedZoom(event.target.value.replace(/\D/g, ''))}
+        onFocus={(event) => event.target.select()} onBlur={() => setTypedZoom(null)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && Number(typedZoom)) setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(typedZoom) / 100)))
+          if (event.key === 'Enter' || event.key === 'Escape') setTypedZoom(null)
+        }} />%</label>
+      <button type="button" className="btn btn-quiet btn-small" data-glyph aria-label="Zoom in" title="Zoom in" disabled={!doc}
+        onClick={() => setZoom(Math.min(ZOOM_MAX, scale * ZOOM))}>+</button>
+      <button type="button" className="btn btn-quiet btn-small" aria-pressed={zoom === 'fit'} disabled={!doc} onClick={() => setZoom(column && zoom === 'fit' ? 'page' : 'fit')}
+        title={column && zoom === 'fit' ? 'Show the whole width of the page' : column ? 'Fit the lines of the text to the panel' : 'Fit the page width to the panel'}>Fit</button>
       {doc && <label className="pdf-view-page muted small">Page
         <input type="text" inputMode="numeric" aria-label="Page" size={Math.max(2, String(sizes.length).length)}
           value={typed ?? String(current)} onChange={(event) => setTyped(event.target.value.replace(/\D/g, ''))}

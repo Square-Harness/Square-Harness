@@ -932,10 +932,16 @@ tests also depend on this check. Manual desktop commands remain available.
 **Files and folders.** Two buttons beside the message box lead to two
 places. **Files** opens the Square workspace, where your notebook, attachments
 and documents are. **Link folder** gives this conversation a project of yours.
-You can also open **Workspace** and choose **Link folder…**. Select a local folder
-or an existing Git checkout outside hidden folders. Check its path, command mode
-and the provider that will receive command output. Confirm with **Link folder**. On the
-start page this creates a conversation and keeps your unsent message.
+The menu lists the folders linked to the other conversations of this project,
+then your recent folders. Click one to link it. **Explore…** opens your system's
+folder picker for any other local folder or Git checkout outside hidden folders:
+check its path, then confirm with **Link folder**. The menu says which provider
+receives command output and which command mode applies. A folder is listed with
+its location, since two can have the same name. One that was moved, deleted or
+replaced by another at the same place is not listed. Being listed gives a folder
+no permission: it counts as this conversation's folder only once you link it.
+Deleting a conversation leaves its folder in the recent ones. On the
+start page **Link folder** creates a conversation and keeps your unsent message. The notebook opens once the folder is linked.
 After cloning a repository, link the new folder in the same way.
 
 Commands in this chat now start in that folder. The notebook, attachments
@@ -945,11 +951,11 @@ remain visible there. Use **Switch Square workspace…** only to change
 storage for the app. A folder inside Square's managed project notebooks
 cannot be a checkout target.
 
-Click the linked folder's name to show it in Finder or your file manager.
-A link to a file in a reply does the same for that file, so you can open it
-with your own tools. A file that only the Square workspace has opens in the
-viewer. If neither has it, Square says so.
-Use the arrow beside it for **Change folder…** or **Unlink**. Unlinking
+Click the linked folder's name to browse its files in Square. The arrow beside
+it opens the same menu, to change folder in one click, **Unlink** or **Show in
+Finder** (your file manager on Windows and Linux). If files of the
+folder have unsaved changes, Square names them and asks first: their text stays
+open, and **Save** still writes it back in that folder. Unlinking
 returns commands to the Square workspace. Running commands stay in their
 original folder and can still be stopped. A link survives a restart of the
 computer or of the app. If a folder moves or is replaced,
@@ -957,6 +963,178 @@ reconnect it before running new commands. After changing a link, send a
 new message to request work there. Queued and paused messages cannot run
 commands in the new folder, even after a restart. Deleting a conversation
 removes its link and leaves the checkout in place.
+
+**Reading the linked folder.** Click a file link in a reply to open that
+file beside the chat. A reply's link leads to the linked folder when the
+file is there, and to the Square workspace otherwise. The line under the
+file's name and the folder icon on its tab tell you which one you see.
+Images of the linked folder appear in the replies that show them. If a
+text file changes on disk and you have no unsaved changes in it, the page follows by
+itself and marks the new lines until you type, save or close it; **What changed**
+compares it with the version before. For an image, a PDF or a file that is gone, the
+page says so and keeps what you were reading. If you link another
+folder, tabs opened from the previous one say so and never show the new folder's
+file instead. Link the first folder again and its tabs, unsaved text and older
+reply links work as before. A link to a file of a folder that is no longer linked
+opens the workspace file of the same name, if there is one, and a line says so.
+
+**Editing the linked folder.** Type in a text file, then click **Save** or
+press **⌘S** (Ctrl+S on Windows and Linux) with the cursor in the text.
+Nothing is written before that, even when you tick a task or edit one block
+of Markdown notes. Square keeps the file's line breaks, permissions and marks,
+such as a Finder tag or the mark of a downloaded file.
+A save is yours, not one of the Assistant's: it has no entry in **Edits**,
+and undoing an edit of the Assistant's keeps or refuses to touch what you
+saved since. A file that Square could not write back exactly stays read-only,
+and a line above it says why: for example, it is not in UTF-8, it is
+write-protected, it has an access control list, or its disk is not in the APFS
+format on a Mac.
+
+If the file changed on disk while you were editing, nothing is written.
+**Compare** shows both texts, **Keep my text** replaces the version you were
+told of and **Use the file on disk** drops your changes. **Merge** puts both together
+in the editor, without saving: a line that both changed is shown as a conflict, with
+**Keep mine**, **Keep theirs** and **Keep both** above it. If the file changes
+once more, Square asks again. Closing the tab, leaving the conversation or
+quitting asks before losing unsaved changes; **Save and Quit** saves them all first,
+and the app stays open if one cannot be saved. They are kept in memory only: a
+crash loses them. If the folder is no longer linked, **Save** writes the file where
+it is, without linking the folder or letting the Assistant read it. If the file was
+deleted, **Save it again here** puts it back, with its line breaks and permissions. The Assistant cannot write over a file with unsaved changes:
+its edit waits in a card. **Save and apply** saves your text, then works the edit out
+again on it. If you changed the very lines it edits, the card says so and nothing is applied.
+
+**Browsing and searching the linked folder.** The list of files opens when you link
+a folder. Later, open the notebook and click
+the folder button at the left of its tabs. The list takes the whole panel
+when no file is open and a column beside the file otherwise; click the
+button again, or press **⌘B** (Ctrl+B), to fold it, and drag its edge to change its
+width. Alone, the list is narrow, so that your conversations stay in view; it keeps the width you give it. When it is folded or the window is narrow, click
+the file's name to open the same list as a menu. **M** marks a file
+modified since the last commit, **N** a new one and **!** a conflict; files ignored
+by Git are grey. So are dependencies and build output, such as `build` or
+`node_modules`: open them to read them; searches leave them out. The list follows the disk by itself. Press **⌘P** (Ctrl+P on Windows and Linux) to find a file
+by name, and **⇧⌘F** (Ctrl+Shift+F) or the magnifier to search the text of
+all files; a result opens the file at its line. **⌘W** (Ctrl+W) closes the
+notebook tab in front; with none in front, it closes the window on a Mac. Long results continue
+with **More**, and the end of the list says what was left out: ignored
+files, files that are not text, files too large or closed to Square.
+
+**Git in the linked folder.** Click **Changes**, beside **Files**, to see what
+changed since the last commit. **Turn on Git** lets Square write with Git in this
+folder; before that, the list is only for reading. Square asks again when the
+repository's hooks or settings change, not when a script that they call does.
+The hooks do not run when you change branch or pull, since they could run what the new commits bring. Staged files are what the next commit
+holds; the same file can be in both lists, with a different diff in each. **Review**, on a file that the
+Assistant changed, opens it with **Keep** and **Undo** for each change. Click
+a file to compare it, inline or side by side. Point at it, or reach it with the
+arrow keys, to open it, discard its changes, stage it (**+**) or unstage it
+(**−**). Type a message, then click **Commit** or press **⌘Enter** (Ctrl+Enter).
+The checks of your repository run, their output is shown when they refuse the commit,
+and your message is kept until a commit succeeds. **Stop** ends a long one. When the next
+commit holds files you have not reviewed, a line above says how many: you can commit anyway.
+
+**Reply** works in these comparisons, on removed lines too. The Assistant is told which
+version the passage comes from.
+
+**Discard** asks first, then gives the file back as it is staged, or else as it was last
+committed. **Undo** brings back the text it replaced, as long as you have not changed the
+file since. A new file goes to the Trash, and so does your version of a file that is
+not UTF-8 text, or that Square keeps closed. A file with unsaved text in Square is left alone.
+**Discarded**, under the lists, keeps the texts you did not bring back, for this conversation
+and this folder, even after a restart. When the file changed since, **Show** lets you copy yours.
+
+To take only part of a file, open its changes: **Stage**, **Unstage** and **Discard** stand
+above each one. Discarding one change asks nothing, and **Undo** brings it back.
+
+Click the name of the branch to see the others, go to one, or create one from the current
+commit. Changes that you did not commit go with you. When the other branch would write over
+one, Git refuses, nothing moves, and its answer is shown. It also refuses a branch that is
+open in another folder (a worktree).
+
+The arrow beside **Commit** holds **Commit and push…**, **Amend last commit**, which replaces its message and adds
+what is staged, and **Undo last commit**, which takes it off the branch and leaves all it held
+staged. For a merge, you are back just before its commit: commit again to finish it, or abandon it. Square
+warns you when a server already has that commit.
+
+When a merge stops on a conflict, open the file marked **!**. Above each conflict, **Keep
+mine**, **Keep theirs** or **Keep both** edits the text, and ⌘Z brings it back. Save, then
+click **Mark as resolved**. For a file that Square cannot show as text, or that one side
+deleted, **Use one version of the file**, on its row, takes a whole side. Then commit to finish the merge.
+**Abandon the merge…**, above the lists, puts the files back as they were before it. It
+first keeps them in Git's stash, as they are and as they were staged, and gives you the
+command that brings them back in a terminal. Finish or abandon a rebase in a terminal.
+
+**More Git actions** (**⋯**) holds **Fetch**, **Pull** and **Push**. **Push**, **Pull** or
+**Publish branch…** also stands beside **Commit** when there is something to send or receive. Square contacts the
+server only when you click one of them. Fetch brings the commits of the server and changes
+none of your files. Pull moves your branch forward to them. If you both have new commits, or if
+it would write over a text that you did not commit or save, it changes nothing and says why:
+merge or rebase in a terminal. Push first asks, with the server, the branch and the number of
+commits, and **Publish branch** says that the branch is new there. Square never forces a push.
+Git uses the sign-in that it already keeps on this computer. Square asks for no password: when
+one is missing, the action stops and says so. Sign in once from a terminal, then try again.
+
+Ask the Assistant for a commit message, and it goes to the message field; one that you typed
+stays. It can also suggest a commit, on a card with the branch, the files and the message.
+Nothing is committed until you click **Commit** on the card, even in Auto. You can change
+the message first. The card goes out when the staged files or its own files change.
+
+**Commits and branches.** Under the lists of **Changes**, **Graph** shows the commits of every
+branch and tag, newest first, and where you are. Remote branches are as last fetched:
+Square does not contact the remote. Click a commit for its whole message, author, date
+and files, and a file for what the commit changed in it. The button at the right opens
+the graph over the whole notebook. It only reads: no program of the repository runs, and
+nothing changes. For a Git worktree, a submodule or a folder inside a repository, link the
+folder that holds `.git` to see it.
+
+**Repositories inside the linked folder.** A folder that is a Git repository
+of its own, a submodule or a worktree is listed with **Not linked** under its
+name. You can open, change and save its files, but the Assistant's file tools
+do not read, search or edit them, and your own searches leave them out. In
+**Full access**, a command can still reach any file of your account. Click
+**Link**, on its line or above an open file, to work there with the Assistant:
+that repository then takes the place of the folder linked to the chat.
+
+**Creating, renaming and the Trash.** In the list of the linked folder, click
+a folder, then **+** for a new file or folder in it. To move an item, drag it to a
+folder, or choose **Move…** in its **⋯** menu and click the folder. The same menu has
+**Rename**, **Show in Finder** (your file manager on Windows and Linux) and
+**Move to Trash**. Press **Enter** to accept a name and **Escape** to give up.
+Square never replaces what is there, even when only the case or the accents'
+encoding differs, and refuses what it keeps closed, such as `.git` and secret
+files. An open tab and its unsaved text follow a renamed file. Before the Trash,
+your system asks, with the full path, how much a folder holds and which unsaved
+changes would be lost. If the system cannot use its Trash, the item stays where it
+is and Square says so; it is never deleted for good. These actions are yours: they have
+no entry in **Edits**, and the Assistant's edits of that file are never
+applied or undone over them.
+
+**Sending with unsaved changes.** The Assistant reads the files on disk. When
+a file of the Square workspace, or of the folder linked to this conversation, has unsaved changes (a **●** on its
+tab and in the list), your message waits with its files, quotes and
+selections. **Save and send** saves these files first; if one cannot be saved,
+nothing is sent and Square names it. **Send anyway** leaves them unsaved, and
+**Not now** goes back to your message. Answers to a question card and replies
+under a passage wait too. A message already queued does not.
+
+**Following code and references (Square Desktop).** **⌘-click** (Ctrl+click) a name in a
+Python or Julia file, or press **F12**, to go to its definition: Square looks in the
+open file, then in what it imports, then in the rest of the folder, unsaved text
+included. Several definitions show as a list. No code is run, and installed
+libraries are not covered. In LaTeX, ⌘-click `\input`, `\ref` or `\cite` to follow
+it; anywhere else it goes to the PDF. **←** and **→** beside the notebook's tabs go
+back and forward between the places you were at.
+
+**LaTeX in the linked folder (Square Desktop).** **Compile**, ⌘S, the way between source and
+PDF, and both side by side work as in the workspace. Only your own click
+or shortcut compiles. The PDF is written beside its `.tex`; the `.aux` and `.log` files stay out
+of your folder. A PDF made neither by Square nor by a command of the Assistant in this
+conversation is replaced only if you agree. A document that
+reads a file Square keeps closed (such as `.env`) or a file outside the linked folder is
+refused: to use shared files above it, link the folder that holds both. LaTeX has no network there.
+Your own LaTeX packages are read. This needs macOS for now. You can save and undo while it compiles; if you unlink the folder meanwhile, no PDF
+is written. If LaTeX is not ready, the viewer offers **Open LaTeX Settings**.
 
 **Plans, progress and reviews.** In ordinary Desktop chats, the Assistant
 can show a plan, update a checklist or group review findings on any topic.
@@ -975,6 +1153,10 @@ earlier project requests, replies, reported steps and edit results with
 the same folder, model and destination. Square checks access again on
 each message. If you switch models or choose a one-time focus, include
 the relevant instructions again.
+If you undid some of its changes in the linked folder, your next message tells it which
+files, so that it does not make them again unless you ask. In a message about something
+else it only gets a number of files. In Ask, before you let it read the folder, it gets only
+the names of files it changed itself. The saved conversation does not show this note.
 
 Each thought, reading, command and edit of the Assistant has one line under
 its reply, in the order it happened. What you see while it works is what
@@ -1010,7 +1192,7 @@ or "leave the old scripts alone". The Assistant follows them, but Square cannot
 check them for you, and the Assistant can miss one. In Full it does not stop
 before an edit. Use Ask first or Auto to approve each edit first. The edits that
 the Assistant makes are in the conversation and in the notebook, and can be undone.
-What a command changes is only noted on its line.
+What a command changes is noted on its line, and listed for review.
 
 **Edits.** An edit that waits for you opens under the reply that asked
 for it, as a corrected text: what goes away is struck out in red and what
@@ -1035,8 +1217,8 @@ Ask first shows every edit before writing. To let Auto make routine edits,
 choose **Allow reversible edits in all linked folders**. Auto still asks about
 deletions, hidden paths, executable files and common build settings, and the
 request says why. Full can apply changes directly. For files inside the
-Square workspace, open the chat so Square can check its editor for unsaved
-changes. Save any affected files first. Square cannot see unsaved edits in
+Square workspace, or with unsaved changes in Square, open the chat so Square
+can check its editor. Save any affected files first. Square cannot see unsaved edits in
 another app.
 
 Square saves local copies of the affected files for undo. To reverse
@@ -1050,7 +1232,32 @@ these edits is named there, and that change stays. If the undo was interrupted,
 check the files and any recovery copy named in the message.
 Where the same text was changed again later, the file stays as it is and the
 undo says so: correct it by hand. Check each outcome before trying again.
-Undo leaves the Git index alone and does not reverse shell commands.
+Undo leaves the Git index alone. This undo does not cover what a command changed: see below.
+
+**To review.** When the Assistant has changed files in the linked folder, a line at
+the top of the folder's files says how many are left to review, and each has a dot. Open
+one: what was added and removed is coloured in the text, which you can edit. **Keep**
+accepts a change or the whole file, and leaves the file as it is. **Undo** puts the
+earlier lines back and keeps yours. **Redo** brings back what you undid. A changed line
+that you correct and save counts as reviewed. The line at the top lists all the files,
+with **Undo all** and **Keep all**. In the conversation, **Open in editor** on the line of an edit opens
+its file at the first change left to review, or **To review** when several files are left;
+**Review all** does the same for a whole reply, and **Review … files** in **Contents** for
+the whole folder. The lines you type yourself are never part of the Assistant's changes. What LaTeX
+writes beside a document, and build output, are folded on one line. If a file changed since it was shown, Square asks
+you to look at it again. Files of a repository that is not linked are never listed.
+
+**Files changed by a command.** Square compares the linked folder before and after each
+command that works in it, and lists what changed with the rest. On the line of the command,
+**Open in editor** shows the changes with their **Undo** and **Keep**. **To review** gives
+the reason when Undo is unavailable: the file is not text or is too large, only its permissions changed, or Git did not hold its exact earlier text. An
+edit you make in another application while the command runs is listed too, since Square
+cannot tell it from the command's. When a command changes branch or pulls, its line, once opened, says how
+many files Git changed; go back with Git. Without a Git repository, only the files already
+to review can be undone, and deleted files are not listed. Files that may hold secrets,
+dependencies and build folders are neither copied nor listed. Undo covers files of the
+linked folder and nothing else a command did. Square keeps the versions in its private data
+until you delete the conversation.
 
 A command that ran while files changed says how many (“2 files changed”)
 and names them when you open it. Another program could have changed them,
@@ -1078,14 +1285,15 @@ so an edit of an earlier session has no second reading.
 In Auto and Full, ordinary messages can inspect the linked folder. In Ask
 first, Square asks you the first time it needs to. Choose **This message**, or
 **This conversation** to let it read until you change the folder or the
-permissions, or quit. Edits and commands still wait for your review. Choosing a
-read-only task under **Focus next message…** grants that inspection once. The
-chosen model receives the retrieved evidence. Open a source
+permissions, or quit. Edits and commands still wait for your review. Browsing the
+folder yourself in Square asks nothing and gives the Assistant no access. Choosing a
+read-only task under **Focus next message…** grants that inspection once. The chosen model receives the retrieved evidence. Open a source
 citation to check the lines the Assistant saw while access remains valid.
 Git results can be partial. Square never fetches missing revisions during
 inspection. The reply stays visible in the chat. Later messages about the
 project know your requests and the replies, and read the files again when they
-need them. Specialists and web searches see none of it, and sharing and feedback
+need them. Specialists and web searches see none of it, except a passage that you quote with **Reply**: it is part
+of your message, which the model you chose, the specialists and a web search can use. Sharing and feedback
 exports are restricted.
 
 **Desktop commands.** In an ordinary desktop chat on macOS or Linux, ask
@@ -1644,15 +1852,39 @@ refused with a short message and the buttons redraw to the current state.
   at that line, in the `\input` file or the `.bbl` beside the source when the text comes from
   one. A part LaTeX writes itself, such as the table of contents, opens the source at an estimated line. A link in a
   PDF (a table of contents entry, a reference, a citation) goes to its place, and a web address opens in a new tab. The place you land on flashes. The buttons appear only for such a pair.
-  A LaTeX source that starts a document can be compiled from the viewer, with or
+  In a `.tex` file, type `\cite{` (or `\citep{`, `\textcite{`…) to list
+  the entries of the bibliography, and `\ref{` (or `\eqref{`, `\cref{`…) the labels of the
+  document with the title or text beside them. Type a key, an author, a year or words
+  of the title, without accents if you like, then press Enter or Tab, or click. Escape closes the
+  list, and Ctrl+Space opens it in a command already written. In a chapter, the list is
+  that of the document that includes it, or that `% !TEX root = …` names. Unsaved
+  changes of the open files count. A line under the list names what could not be read, such as a
+  missing `.bib` or an `\input` whose name a macro computes. In Square Desktop, a file of
+  the linked folder has the same list, read from that folder only. In a repository marked
+  **Not linked**, it is read from that repository only, and a document outside it reads nothing there. Once the folder is no longer linked,
+  nothing more is read there.
+  A LaTeX source can be compiled from the viewer, with or
   without a PDF beside it: **Compile** (or Ctrl+Enter or Ctrl+S, ⌘+Enter or ⌘S
   on a Mac) saves
   your changes, then builds the PDF of the same name in the same folder, creating
   it the first time, and shows it at the place you were editing. If you keep typing,
-  the editor stays open. Saving again with the shortcut during a build saves
+  the editor stays open. In a wide notebook, the source and its PDF then stand side by side:
+  the button after **Compile** shows both or the source alone, each compile updates
+  the PDF, and a ⌘+click (Ctrl+click) in one goes to the same place in the other. In a
+  notebook too narrow for two files, the PDF opens in its tab, and both come back once there is room.
+  From a chapter, Compile builds its main document. When several documents use the chapter, or Square finds none, it asks
+  which one, and keeps your choice: click **Main document** above the text to change it. A file with its own
+  `\documentclass` compiles by itself. Ctrl+S (⌘S) in a chapter whose main document is not known only saves.
+  Compile first saves the unsaved files the document is made of: its `\input` and `\include`
+  files and its `.bib`. If one cannot be saved, nothing is compiled, and the viewer names the file.
+  It does not save other files: those beside the document with unsaved changes are
+  named after the build. Save a `.sty`, a `.cls` or a file whose name a macro computes yourself. Saving again with the shortcut during a build saves
   your edits and queues one build of the latest saved version. If the build fails,
   the viewer lists the errors: click one to go to its line (in an `\input` file,
-  that file opens), and the line is marked in red in the margin.
+  that file opens), and the line is marked in red in the margin. The common errors are explained in plain words, with
+  **What LaTeX said** under them. Square builds with pdfLaTeX: a document that needs LuaLaTeX or XeLaTeX is reported, not
+  compiled with them. A `latexmkrc` is ignored, and the viewer says so. A PDF older than its source says that your latest
+  changes are not in it.
   LaTeX reads every file of the source's folder, whatever its kind, and `../` files up to the folder the interface
   was started on. Hidden files and symbolic links are left out, there too: a document that reads one does not compile. TeX Live before 2026 refuses `../` paths.
   A changed file that LaTeX read outside that folder, such as a style in your own TeX folder, makes **Compile** build again.
@@ -1695,17 +1927,19 @@ refused with a short message and the buttons redraw to the current state.
   scanned book, opens on the pages in view and fetches the others as you reach
   them; pages wider than those seen so far (a landscape page) refit the zoom once
   they appear, keeping your place. Use the − and + buttons, or pinch on a
-  trackpad, to zoom (the pages follow your fingers) and the percentage button
-  to fit the width. In a panel narrower than the page (beside a conversation, on a
-  phone) a text is fitted by its lines, its margins out of view; the percentage
-  button then shows the whole page, and brings the lines back. A PDF with an outline (its bookmarks: a
+  trackpad, to zoom (the pages follow your fingers), or type a percentage and press Enter.
+  **Fit** fits the width. In a panel narrower than the page (beside a conversation, on a
+  phone) a text is fitted by its lines, its margins out of view; **Fit**
+  then shows the whole page, and brings the lines back. A PDF with an outline (its bookmarks: a
   LaTeX document's sections with `hyperref`) has an **Outline** button left of
   the zoom. The outline opens over the left of the pages, as in the browser's
   viewer: an entry with entries under it opens and closes with its arrow
   (those the PDF marks closed start closed), and clicking an entry brings its
   heading to the top. It stays open until you click the button again or press
   Escape. A PDF without an outline has no button.
-  Closing or leaving an editor with unsaved changes asks first.
+  A **●** on its tab marks a file with unsaved changes. Closing or leaving it asks first:
+  **Save**, **Don't save** or **Cancel**. If the file changed on disk meanwhile, **Merge** puts
+  both versions together, as for a file of the linked folder.
   Text files are best saved as UTF-8. Older files in Latin-1 or
   Windows-1252 (accents saved by an older editor) are read too. For a TeX
   source the reader respects a declared encoding such as `\usepackage[…]{inputenc}`.
@@ -1798,6 +2032,11 @@ refused with a short message and the buttons redraw to the current state.
     corrections. The worker checks Memory permissions again before sending a request, including a retry.
     If you disable Memory or change a note during a check, the worker drops its previous copy.
     Requests already sent cannot be recalled.
+    The **Shortcuts** tab of Personalization changes the keys of three actions: find in
+    the open file, save, and search conversations. Square Desktop adds two: open a file of the
+    linked folder, and search in all its files. Click one and press the new keys; keys that
+    already do something are refused, and **Reset** brings the original ones back.
+    The choice is kept in this browser.
   - **Tips** shows example requests by task, each with **Try**, which puts the
     example in the message box of a new conversation, for you to change and send
     (it asks before it replaces a message you wrote there and did not send), and,
@@ -3859,14 +4098,13 @@ text: edits made since, yours included, are among the changes it shows. Once
 the file is back to its version before (reverted) or gone, the panel shows the
 change as the revision saved it. The viewer shows deleted and added lines,
 highlights the changed words, and displays the line numbers before and after.
-Widen the panel to see the file before the revision on the left and the file
+**Side by side** shows the file before the revision on the left and the file
 as it is now on the right; the place facing a line the other side has alone is
-hatched. A narrow panel shows both in one column. Use the arrows beside
+hatched. **Inline** shows both in one column. Until you choose, the width of
+the panel decides; your choice is kept in this browser. Use the arrows beside
 "Change 2 of 7", or the strip beside the scroll bar, to jump between changes
 in a long file. Long unchanged stretches are folded (three unchanged lines stay
-around each change), and their buttons open up to 250 more lines at a time
-from either end; **Hide unchanged lines**, at the top of lines you opened
-(shown on pointing), folds them again. The reply
+around each change). A button opens each stretch, and **Hide** folds it again. The reply
 in the conversation says what changed in words; the panel keeps that account
 folded under **What changed, in words** so that the changes come first.
 
@@ -3877,17 +4115,18 @@ omits line numbers and signs. Copy includes folded lines when available.
 If any are unavailable, a warning appears and nothing is copied. Select a
 smaller range or copy from the file.
 
-**Editing.** The comparison stays read-only. Select **View file** to edit the
-current file, or Cmd+click (Ctrl+click) a line. Typing in the comparison
-offers a link to the current file when available. If the line was removed,
-the file is gone or back to its version before, or you have unsaved edits,
-the viewer opens the file without selecting a line.
+**Editing.** While the panel shows the file as it is now, type in that side to
+correct it. The changes follow as you type. The file's own tab has the same text,
+with the same unsaved changes, so save from either. The earlier version and the
+removed lines are read-only. So is the whole comparison when it is cut short, when
+the file is gone, or when you open it after the changes were reverted.
 
-Once the turn finishes, **Revert this change** restores a single block as it
+Once the turn finishes, **Revert** beside a change restores a single block as it
 was before the revision and keeps the other edits. It counts as an edit of the
 file, like your own: nothing more is kept, and it cannot itself be undone from
-the panel, which says from then on that part of the revision was put back. **Revert
-all** restores the original file, and removes a PDF the revision had made. If you have
+the panel. Save or discard your unsaved text first: Square puts nothing back
+while there is any. The panel says from then on that part of the revision was put back.
+**Revert all** restores the original file, and removes a PDF the revision had made. If you have
 since edited the file yourself, this asks for confirmation before replacing those
 edits. These controls are available until your next message; the panel then says
 so.
@@ -4070,9 +4309,24 @@ starts (or are told that it is no longer there), then your comments, then your
 message: a question in a comment is answered, and a change it asks for is made
 by Revision, on that file. A message that refers to your comments as a whole asks
 for every one of them. In **View changes**, context and added lines can be
-quoted the same way; removed lines cannot. A write-up kept with its job is
+quoted the same way, and a click on a line's number comments on that line; removed
+lines cannot. A write-up kept with its job is
 quoted from its copy in your folder, made at your first reply (see
 [Write-Up](#write-up)).
+
+**In the linked folder** (Square Desktop), select a passage of a file and choose
+**Reply** in the same way, also in **To review**, where a click on a line's number
+comments on that line. The message tells the Assistant the folder, the file and the
+lines, and that a file of the same name in the workspace is another one. The passage
+is what you chose to put in your message, as if you had pasted it: it goes to the
+model with it and stays in the conversation. It does not open the folder to the
+Assistant. If the file has unsaved changes, the message waits and offers **Save and
+send**. As you send, Square looks for each passage in the file on disk. If it was
+changed or renamed, or if the conversation is no longer linked to that folder, nothing
+is sent: a line says which passage, and your message stays in the box. There is no
+Reply on a file the Assistant may not read: a secret, a dependency, build output, or
+a repository that is not linked. A conversation that holds such a passage cannot be
+shared, nor joined to feedback, as when the Assistant read the folder itself.
 
 Rendered Markdown notes are the exception: they keep their own conversation
 and their block-by-block **Ask** (see

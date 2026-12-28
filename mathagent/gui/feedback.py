@@ -435,8 +435,8 @@ def _trace(root, chat_id):
         raise ValueError('Cannot export an invalid saved conversation') from None
     if not isinstance(chat, dict) or chat.get('id') != chat_id or not isinstance(chat.get('transcript'), list):
         raise ValueError('Cannot export an invalid saved conversation')
-    if store.desktop_private_chains(chat):
-        raise ValueError('This conversation contains a private desktop inspection. Send feedback without the trace.')
+    if store.holds_linked_folder(chat):
+        raise ValueError('This conversation contains text of a linked folder. Send feedback without the trace.')
     if size > MAX_TRACE_BYTES:
         raise ValueError('Full trace exceeds the 32 MiB export limit; send without the trace or choose a smaller conversation')
     remaining = MAX_TRACE_BYTES - size

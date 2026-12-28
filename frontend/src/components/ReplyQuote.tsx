@@ -5,10 +5,14 @@
 // quoted in the next message with an optional comment, or answered at once (mathagent/quotes.py). The browser's own
 // selection is used: a reply is rendered Markdown and formulas, not numbered lines.
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
-import { openViewer, parse } from '../router'
+import { placeOfRange, type Place as PagePlace } from '../editor/place'
+import { placeNow } from '../folder'
+import { gitDiffId, openAlone } from '../git'
+import { quotedKey, quoteTarget } from '../linkedFile'
+import { fileTabKey, openViewer, parse } from '../router'
 import { CheckIcon, CloseIcon, CommentAddIcon, CommentIcon, FileIcon, ReplyIcon, TrashIcon } from './Icons'
 import { Markdown } from './Markdown'
 import { MathMacros } from './MathMacros'
@@ -17,7 +21,6 @@ import './ReplyQuote.css'
 
 /** The element of a reply that can be quoted: ChatView marks it with the reply's index in the transcript. */
 const REPLY = '[data-reply]'
-const HIGHLIGHT = 'reply-quote'
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 const BLOCKS = new Set(['P', 'DIV', 'SECTION', 'PRE', 'BLOCKQUOTE', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'FIGURE'])
@@ -141,10 +144,10 @@ function placeAt(reply: Element, at: number, forward: boolean): Place | null {
 /** Where a quote's passage is, its text and comment aside: a reply's index, or a file and the passage's bounds. */
 export type Where = { reply: number } | Omit<FileQuote, 'text' | 'comment'>
 
-/** A passage under `root`: `marked` when `range` is the passage itself (it is then highlighted while the comment is
- * typed); otherwise `range` only says where the bubble goes (the passage of a quote that can no longer be found).
+/** A passage under `root`: `marked` when `place` is the passage itself (it is then highlighted while the comment is
+ * typed); otherwise `place` only says where the bubble goes (the passage of a quote that can no longer be found).
  * `upward`: drawn upwards, released above where it began. */
-export type Picked = { where: Where; text: string; range: Range; marked: boolean; spot: Spot | null; upward: boolean }
+export type Picked = { where: Where; text: string; place: PagePlace; marked: boolean; spot: Spot | null; upward: boolean }
 
 /** Where passages are quoted from, under ReplySelection's `root`: the passage selected now (`pick`), and a quote of the
  * message box found again to edit it (`locate`; `chip`, the quote's chip, places the bubble when nothing else can).
@@ -159,7 +162,7 @@ export type QuoteSource = {
 /** The quote of a passage with a comment. */
 const quoteOf = (passage: Picked, comment: string): ReplyQuote => ({ ...passage.where, text: passage.text, comment })
 const quoteKey = (quote: ReplyQuote) => JSON.stringify(isFileQuote(quote)
-  ? [quote.file, quote.start, quote.end, quote.text, quote.comment] : [quote.reply, quote.text, quote.comment])
+  ? [quote.folder, quote.version, quote.file, quote.start, quote.end, quote.text, quote.comment] : [quote.reply, quote.text, quote.comment])
 const sameQuote = (a: ReplyQuote, b: ReplyQuote) => quoteKey(a) === quoteKey(b)
 
 /** The passage selected in a reply under `root`, or null: both ends in the same reply. */
@@ -176,7 +179,7 @@ function picked(root: HTMLElement, macros: Macros): Picked | null {
   const upward = !!anchorNode && !!focusNode && (anchorNode === focusNode ? focusOffset < anchorOffset
     : !!(anchorNode.compareDocumentPosition(focusNode) & Node.DOCUMENT_POSITION_PRECEDING))
   const spot: Spot = [charsBefore(reply, range.startContainer, range.startOffset), charsBefore(reply, range.endContainer, range.endOffset)]
-  return text ? { where: { reply: Number(reply.dataset.reply) }, text, range: range.cloneRange(), marked: true, spot, upward } : null
+  return text ? { where: { reply: Number(reply.dataset.reply) }, text, place: placeOfRange(range.cloneRange()), marked: true, spot, upward } : null
 }
 
 /** A quote of the message box keeps where its passage is (`Spot`) under a symbol: a spread copy keeps it, and the
@@ -187,7 +190,8 @@ const withSpot = (quote: ReplyQuote, spot: Spot | null): ReplyQuote => spot ? Ob
 
 /** The quotes of the message box as kept in the conversation's draft, with where their passages are. */
 export const storedQuotes = (quotes: ReplyQuote[]) => quotes.map((quote) => isFileQuote(quote)
-  ? { file: quote.file, start: quote.start, end: quote.end, text: quote.text, comment: quote.comment }
+  ? { file: quote.file, start: quote.start, end: quote.end, text: quote.text, comment: quote.comment,
+    ...(quote.folder !== undefined && { folder: quote.folder, folder_name: quote.folder_name, version: quote.version }) }
   : { reply: quote.reply, text: quote.text, comment: quote.comment, spot: (quote as Spotted)[SPOT] ?? null })
 
 const isBound = (value: unknown): value is [number, number] =>
@@ -197,9 +201,11 @@ const isBound = (value: unknown): value is [number, number] =>
 export function restoredQuotes(value: unknown): ReplyQuote[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((item) => {
-    const { reply, file, start, end, text, comment, spot } = (item ?? {}) as Record<string, unknown>
+    const { reply, file, start, end, text, comment, spot, folder, folder_name, version } = (item ?? {}) as Record<string, unknown>
     if (typeof text !== 'string' || !text || typeof comment !== 'string') return []
-    if (typeof file === 'string' && file && isBound(start) && isBound(end)) return [{ file, start, end, text, comment }]
+    if (typeof file === 'string' && file && isBound(start) && isBound(end)) return [{ file, start, end, text, comment,
+      // Never taken for a passage of the workspace: what says its folder is kept as it is, and judged when it is used.
+      ...(folder !== undefined && { folder: String(folder), folder_name: String(folder_name ?? ''), ...(version !== undefined && { version: version as FileQuote['version'] }) }) }]
     if (!Number.isInteger(reply)) return []
     const place = Array.isArray(spot) && spot.length === 2 && spot.every(Number.isInteger) ? spot as Spot : null
     return [withSpot({ reply: reply as number, text, comment }, place)]
@@ -218,24 +224,17 @@ function located(quote: ReplyQuote, root: HTMLElement, chip: Element | null, mac
     const range = document.createRange()
     range.setStart(...from)
     range.setEnd(...to)
-    if (!range.collapsed && quotedText(range, macros) === quote.text) return { where, text: quote.text, range, marked: true, spot, upward: false }
+    if (!range.collapsed && quotedText(range, macros) === quote.text) return { where, text: quote.text, place: placeOfRange(range), marked: true, spot, upward: false }
   }
   const anchor = reply?.firstElementChild ?? chip
   if (!anchor) return null
   const place = document.createRange()
   place.selectNodeContents(anchor)
-  return { where, text: quote.text, range: place, marked: false, spot, upward: false }
+  return { where, text: quote.text, place: placeOfRange(place), marked: false, spot, upward: false }
 }
 
 /** Passages of the Assistant's replies in the conversation. */
 export const replySource: QuoteSource = { pick: picked, locate: located, placeholder: 'Reply to the Assistant' }
-
-/** Scrolls the conversation (`scroller`) so that a passage's last line is in the middle of what it shows, whatever the
- * passage's length: the bubble goes under it. */
-function bringIntoView(range: Range, scroller: HTMLElement) {
-  const passage = range.getBoundingClientRect(), view = scroller.getBoundingClientRect()
-  scroller.scrollBy({ top: passage.bottom - (view.top + view.height / 2), behavior: 'smooth' })
-}
 
 /** Where the button and the bubble go, `height` being theirs as drawn, from the lines of the passage that can be seen
  * (in `view`, the conversation's box, when the passage is in it): under the last of them when they fit there,
@@ -244,11 +243,9 @@ function bringIntoView(range: Range, scroller: HTMLElement) {
  * seen: with `pinned` (the bubble, whose comment is being written), against the edge of `view` the passage went past
  * (its bottom edge when the passage is below, growing upwards; its top edge when it is above); otherwise null.
  * Always inside the window. */
-function placeOf(range: Range, width: number, height: number, view: DOMRect | null, upward: boolean, pinned: boolean):
+function placeOf(all: DOMRect[], width: number, height: number, view: DOMRect | null, upward: boolean, pinned: boolean):
   { left: number; top?: number; bottom?: number } | null {
   const top = Math.max(0, view?.top ?? 0), bottom = Math.min(window.innerHeight, view?.bottom ?? window.innerHeight)
-  const all = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 || rect.height > 0)
-  if (!all.length) all.push(range.getBoundingClientRect())
   const rects = all.filter((rect) => rect.bottom > top && rect.top < bottom)
   const margin = 8
   const leftOf = (rect: DOMRect) => Math.max(margin, Math.min(rect.left, window.innerWidth - margin - Math.min(width, window.innerWidth - 2 * margin)))
@@ -266,11 +263,11 @@ function placeOf(range: Range, width: number, height: number, view: DOMRect | nu
 }
 
 /** An icon button with its label and key shown above it on hover or keyboard focus. */
-function TipButton({ label, keys, onClick, disabled, primary, children }: {
-  label: string; keys?: string; onClick: () => void; disabled?: boolean; primary?: boolean; children: ReactNode
+function TipButton({ label, keys, onClick, disabled, primary, send, children }: {
+  label: string; keys?: string; send?: boolean; onClick: () => void; disabled?: boolean; primary?: boolean; children: ReactNode
 }) {
   return <button type="button" className={'icon-btn reply-quote-action' + (primary ? ' reply-quote-action-primary' : '')}
-    aria-label={keys ? `${label} (${keys})` : label} disabled={disabled} onClick={onClick}>
+    aria-label={keys ? `${label} (${keys})` : label} disabled={disabled} data-quote-send={send ? '' : undefined} onClick={onClick}>
     {children}<span className="reply-quote-tip" aria-hidden="true">{label}{keys && <kbd>{keys}</kbd>}</span>
   </button>
 }
@@ -278,7 +275,12 @@ function TipButton({ label, keys, onClick, disabled, primary, children }: {
 /** Said by the file viewer when a comment typed under a passage of a file is sent at once (Ctrl/⌘+Enter): the
  * conversation `chat`, open beside it, sends it with that passage (ChatView). */
 export const QUOTE_SEND = 'square-quote-send'
-export type QuoteSend = { chat: string; quote: ReplyQuote; text: string }
+export type QuoteSend = { chat: string; quote: ReplyQuote; text: string; turn?: DesktopTurn }
+/** In the desktop app, what makes a message the user's own: without it, nothing it asks for runs without approval. Asked
+ * for in the click or the key press that sends `text` (command_bridge.js), used once the message is ready. */
+export type DesktopTurn = (id: string, message: object) => Promise<string | undefined>
+export const desktopTurn = (text: string) =>
+  (window as Window & { squareDesktopTurn?: (body: string) => DesktopTurn | undefined }).squareDesktopTurn?.(text)
 
 /** A chip of the message box: a pointer pressed on it leaves the bubble open (a click on it edits its quote). */
 const DRAFT_CHIP = '[data-quote-draft]'
@@ -293,12 +295,14 @@ export const MARGIN_NOTE = '[data-quote-margin]'
  * into view, with its comment: Enter saves it (`onEdit(quote, changed)`), the bin removes it (`onEdit(quote, null)`).
  * While the bubble is open, a new selection in a reply becomes its passage and the comment typed stays; a click
  * elsewhere closes it (`onEditEnd` then ends an edit, saving what was changed; Escape leaves the quote as it was).
+ * `comment` opens the bubble at once on a passage given to it, in the event of a pointer pressed: a line, by its number.
  * `source`: where the passages are (the replies under `root` by default; a text file in the viewer, FileQuote.tsx).
  */
-export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSend, onEdit, onEditEnd, source = replySource }: {
+export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSend, onEdit, onEditEnd, comment: opener, source = replySource }: {
   root: RefObject<HTMLElement | null>; enabled: boolean; sendable: boolean; editing: ReplyQuote | null
-  onQuote: (quote: ReplyQuote) => void; onSend: (quote: ReplyQuote, text: string) => void
+  onQuote: (quote: ReplyQuote) => void; onSend: (quote: ReplyQuote, text: string, turn?: DesktopTurn) => void
   onEdit: (quote: ReplyQuote, changed: ReplyQuote | null) => void; onEditEnd: () => void
+  comment?: RefObject<((passage: Picked) => void) | null>
   source?: QuoteSource
 }) {
   const [passage, setPassage] = useState<Picked | null>(null)
@@ -316,6 +320,11 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
   const field = useRef<HTMLTextAreaElement>(null)
 
   const macros = useContext(MathMacros)
+  useImperativeHandle(opener, () => (passage: Picked) => {
+    kept.current = true  // its release reads no selection
+    window.getSelection()?.removeAllRanges()
+    setDrawing(false); setPassage(passage); setOpen(true); setFocusing((n) => n + 1)
+  }, [])
 
   const close = useCallback(() => { setPassage(null); setOpen(false); setComment('') }, [])
   // Closing the bubble ends an edit too.
@@ -394,7 +403,7 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
     setComment(editing.comment)
     setOpen(true)
     setFocusing((n) => n + 1)
-    if (element.contains(found.range.commonAncestorContainer)) bringIntoView(found.range, element)
+    if (found.place.under(element)) found.place.bringIntoView(element)
   }, [editing, root, close])
 
   // The button and the bubble follow the passage when the conversation scrolls or the window changes size.
@@ -406,20 +415,24 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
     return () => { window.removeEventListener('scroll', move, true); window.removeEventListener('resize', move) }
   }, [passage])
 
+  // A file of the linked folder is drawn by another editor when the Assistant changes it: the bubble goes on in that one.
+  useEffect(() => {
+    const element = root.current
+    if (!open || !passage || !element || !('folder' in passage.where) || passage.place.under(element)) return
+    const found = live.current.source.locate(quoteOf(passage, ''), element, bubble.current, live.current.macros)
+    if (found) setPassage(found)
+  })
+
   // While the comment is typed, the passage stays marked (the browser's selection leaves it for the field).
   useEffect(() => {
-    const highlights = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights
-    const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight
-    if (!open || drawing || !passage?.marked || !highlights || !Highlight) return
-    highlights.set(HIGHLIGHT, new Highlight(passage.range))
-    return () => { highlights.delete(HIGHLIGHT) }
+    if (open && !drawing && passage?.marked) return passage.place.mark()
   }, [open, drawing, passage])
 
   // The bubble's height as drawn (it grows with the comment), for its place; a first guess until it is measured.
   const [height, setHeight] = useState(0)
   const scroller = root.current
-  const view = scroller && passage && scroller.contains(passage.range.commonAncestorContainer) ? scroller.getBoundingClientRect() : null
-  const place = enabled && passage ? placeOf(passage.range, open ? 520 : 120, height || (open ? 120 : 40), view, passage.upward, open) : null
+  const view = scroller && passage && passage.place.under(scroller) ? scroller.getBoundingClientRect() : null
+  const place = enabled && passage ? placeOf(passage.place.rects(), open ? 520 : 120, height || (open ? 120 : 40), view, passage.upward, open) : null
   const drawn = !!place
   useLayoutEffect(() => {
     const element = bubble.current
@@ -447,7 +460,8 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
   const save = () => { if (editing) onEdit(editing, withSpot(quote, passage.spot)); finish() }
   const remove = () => { if (editing) onEdit(editing, null); finish() }
   const canSend = sendable && !!quote.comment && !editing
-  const reply = () => { if (canSend) { onSend({ ...quote, comment: '' }, quote.comment); finish() } }
+  // In the click or the shortcut itself: what follows may first save the file.
+  const reply = () => { if (canSend) { onSend({ ...quote, comment: '' }, quote.comment, desktopTurn(quote.comment)); finish() } }
   const keys = (event: ReactKeyboardEvent) => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss() }
     else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -472,7 +486,7 @@ export function ReplySelection({ root, enabled, sendable, editing, onQuote, onSe
           </>
           : <>
             <TipButton label="Add to message" keys="↵" onClick={add}><CommentAddIcon size={18} /></TipButton>
-            <TipButton label="Send reply" keys={sendKeys} onClick={reply} disabled={!canSend} primary><ReplyIcon size={18} /></TipButton>
+            <TipButton label="Send reply" keys={sendKeys} send onClick={reply} disabled={!canSend} primary><ReplyIcon size={18} /></TipButton>
           </>}
       </div>
     </div>
@@ -488,18 +502,28 @@ const showReply = (index: number) =>
   document.querySelector<HTMLElement>(`[data-reply="${index}"]`)?.firstElementChild?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 
 /** Opens a quoted file in the viewer at the passage's lines. */
+const inGit = ({ folder, file, version }: FileQuote) => {
+  if (!version || folder === undefined) return false
+  const now = placeNow(folder, file)
+  openAlone(gitDiffId(version === 'changes:before' ? 'changes' : 'staged', now.folder, now.path))
+  return true
+}
 export const showFileQuote = (quote: FileQuote) =>
-  openViewer({ kind: 'file', path: quote.file, lines: { start: quote.start[0], end: quote.end[0] } })
+  inGit(quote) || openViewer({ ...quoteTarget(quote), lines: { start: quote.start[0], end: quote.end[0] } })
 
 /** Opens a quoted file to edit its quote, when the viewer does not show it already: the Reply bubble of the file then
  * brings the passage into view (no lines given: they would be selected in the editor, and become the passage). */
 export const openFileQuote = (quote: FileQuote) => {
-  if (parse(window.location.hash).viewer?.path !== quote.file) openViewer({ kind: 'file', path: quote.file })
+  if (inGit(quote)) return
+  const shown = parse(window.location.hash).viewer
+  if (fileTabKey({ viewer: shown }) !== quotedKey(quote)) openViewer(quoteTarget(quote))
 }
 
 /** "name.tex, line 12", "name.tex, lines 12–14": where a quoted passage of a file is. */
-export const fileQuotePlace = (quote: FileQuote) => (quote.file.split('/').pop() || quote.file) + ', '
+export const fileQuotePlace = (quote: FileQuote) => (quote.file.split('/').pop() || quote.file)
+  + (quote.folder === undefined ? ', ' : ` in the linked folder ${quote.folder_name}, `)
   + (quote.start[0] === quote.end[0] ? `line ${quote.start[0]}` : `lines ${quote.start[0]}–${quote.end[0]}`)
+  + (quote.version ? { 'changes:before': ' before the changes', 'staged:before': ' in the last commit', 'staged:after': ' as staged' }[quote.version] ?? '' : '')
 
 /** The passage and the comment in full, for a chip's hover title. */
 const fullQuote = (quote: ReplyQuote) => (isFileQuote(quote) ? fileQuotePlace(quote) + '\n' : '')

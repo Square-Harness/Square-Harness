@@ -4372,7 +4372,7 @@ class Orchestrator:
                 result = {'output': output}
                 with self._state_lock:
                     if desktop is not None and desktop.inspection is not None and (
-                            name == 'propose_changes' or job.get('check')
+                            name in ('propose_changes', 'propose_commit') or job.get('check')
                             or name == 'inspect_repository' and job.get('status') == 'observed'):
                         self.state['desktop_private'] = True
                     if (desktop is not None and desktop.has_evidence(name, job)

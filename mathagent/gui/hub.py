@@ -4038,11 +4038,6 @@ class Hub:
                 raise ValueError('A snapshot review uses the selected changes and your question. '
                                  'Remove the attachments or quotes, or send them in a separate message.')
         reply_quotes.check_replies(chat.get('transcript') or [], quotes)
-        if self.desktop_command is not None and (quotes or answers):
-            protected = store.desktop_private_chains(chat)
-            for entry in [*(quotes or ()), *([answers] if answers else [])]:
-                if 'reply' in entry and chat['transcript'][entry['reply']].get('chain') in protected:
-                    raise ValueError('This answer uses private folder evidence. Choose Focus next message in the folder menu.')
         model = self.selected_model(model)
         reasoning_effort = self._reasoning_effort(reasoning_effort)
         self._notes_request(chat, notes_anchor, required_mode)

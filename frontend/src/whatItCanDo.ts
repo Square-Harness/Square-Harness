@@ -5,6 +5,7 @@
 // page (AboutView.tsx). Every example is a request the Assistant handles as written in this version; a task names the
 // workers that would do it. Nothing here calls a worker: an example only goes into a new conversation's message box,
 // and the Assistant chooses.
+import { agree } from './agree'
 import type { RouteMode } from './api'
 import type { Cover } from './components/Glyph'
 
@@ -71,10 +72,12 @@ export const SEVERAL: Task = { id: 'several', cover: 'free', name: 'Several thin
   'Prove the lemma, then write it up as a two-page note.',
 ] }
 
-/** Whether an example may take the place of what the message box holds: nothing, another example left as it was, or a
+/** An example takes the place of what the message box holds (`then`): nothing, another example left as it was, or a
  * message its author agrees to lose. */
-export const givesWay = (unsent: string) => !unsent.trim() || [...TASKS, SEVERAL].some((task) => task.examples.includes(unsent.trim()))
-  || window.confirm('Replace the message you have not sent yet?')
+export function giveWay(unsent: string, then: () => void) {
+  if (!unsent.trim() || [...TASKS, SEVERAL].some((task) => task.examples.includes(unsent.trim()))) then()
+  else agree({ text: 'Replace the message you have not sent yet?', yes: 'Replace' }, then)
+}
 
 const PARTS: Record<Exclude<Doer, RouteMode>, string> = {
   assistant: 'the Assistant itself', memory: 'Memory', projects: 'Projects', style: 'Writing Style',

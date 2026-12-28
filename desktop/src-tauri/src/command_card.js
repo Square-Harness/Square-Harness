@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
 // Installed before the workspace loads. Only this closure receives desktop IPC.
-(invoke) => {
+(invoke, saveTyped) => {
   const attach = Function.call.bind(Element.prototype.attachShadow)
   const listen = Function.call.bind(EventTarget.prototype.addEventListener)
   const create = document.createElement.bind(document)
@@ -197,7 +197,7 @@
     .file[open] > .file-line { border-bottom:1px solid var(--line); }
     .place + .place { border-top:1px dashed var(--line-strong); }
     .place > label { display:flex; align-items:center; gap:9px; padding:6px 12px 2px; color:var(--text); font-weight:600; cursor:pointer; }
-    .off .text { opacity:.5; }
+    .off .text, .gone .text { opacity:.5; }
     .text { padding:5px 0; font:13px/19px var(--font-mono); font-variant-ligatures:none; tab-size:4; direction:ltr; }
     .text > div { display:grid; grid-template-columns:calc(var(--digits) * 1ch + 20px) 20px minmax(0, 1fr); padding-right:12px; }
     .text i { padding-right:8px; color:var(--text-3); font-style:normal; text-align:right; user-select:none; }
@@ -289,6 +289,19 @@
     .folder-actions { display:flex; flex-wrap:wrap; gap:7px; }
     .folder-actions button { font-weight:500; }
     .body > .row { --inset:0px; }
+    .unsaved { padding:8px 11px; border-left:3px solid var(--ochre); background:var(--paper-2); border-radius:4px; }
+    .unsaved ul { margin:4px 0; padding-left:18px; max-height:16vh; overflow:auto; overflow-wrap:anywhere; }
+    .folders { border:1px solid var(--line); border-radius:var(--r-control); overflow:hidden; }
+    .folders .known { max-height:34vh; overflow:auto; overscroll-behavior:contain; padding:4px; }
+    .folders h3 { margin:6px 8px 2px; font:var(--label); color:var(--text-2); }
+    .folders p { margin:6px 8px; }
+    .folders .known-folder { display:flex; align-items:center; gap:9px; width:100%; min-height:32px; padding:5px 8px; border:0;
+      background:transparent; text-align:left; font:var(--ui); font-weight:500; }
+    .folders .known-folder:enabled:hover { background:var(--hover); color:var(--text); }
+    .folders .known-folder span { flex:1; min-width:0; overflow-wrap:anywhere; }
+    .folders .known-folder small { font:var(--small); color:var(--text-2); }
+    .folders .known-folder > small { flex:none; color:var(--text-3); }
+    .folders .explore { border-top:1px solid var(--line); border-radius:0; padding-left:12px; }
     .reminder { display:flex; align-items:center; gap:10px 14px; padding:9px 14px; }
     .reminder p { flex:1; }
     .scope-tools, .path-list, .path-nav, .entry { display:flex; gap:6px; align-items:center; }
@@ -371,6 +384,10 @@
     :host { display:block; min-width:0; color:var(--text); font:var(--small); overflow-wrap:anywhere; }
     :host([hidden]), :host([folded]), .row[folded] { display:none; }
     .row { scroll-margin-top:12px; }
+    .ran { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 12px; margin:0 var(--inset, 15px) 6px calc(var(--inset, 15px) + 24px); color:var(--text-2); }
+    .ran span { flex:0 1 auto; min-width:0; }
+    /* Hundreds of files stay in a few lines. */
+    .ran span, .ran-files { max-height:90px; overflow:auto; overscroll-behavior:contain; }
     :host([collapsed]) ::slotted(:is([folded], .thinking:not(.thinking-live, [open]))) { display:none !important; }
     /* The lines of an opened count stand under its words. */
     :host([opened]) ::slotted(*), .row[within] { margin-inline-start:24px !important; }
@@ -460,7 +477,7 @@
   }
   function setStale(s, stale) {
     s.stale = stale
-    const placed = [...s.cards.values(), ...s.decisions.values(), ...s.rows.values(), ...s.edits.values(), ...s.wholes.values()]
+    const placed = [...s.cards.values(), ...s.decisions.values(), ...s.rows.values(), ...s.past.values(), ...s.edits.values(), ...s.wholes.values()]
     const buttons = [s.panel, ...placed.map(entry => entry.element)].flatMap(root => [...root.querySelectorAll('button')])
     for (const b of [s.toggle, s.code, s.reset, s.folder, s.reveal, ...buttons]) if (b) b.disabled = stale || held.has(b)
   }
@@ -474,6 +491,7 @@
     try {
       await invoke(action, args)
       if (active(s) && (action === 'command_mode' || action === 'command_link')) closePicker(s)
+      if (action === 'command_link' && args.token) tellLinked(s)
     } catch (error) {
       said.textContent = told(error)
     } finally {
@@ -574,6 +592,8 @@
     box.append(header, body, foot)
     return { box, body, said, actions, close }
   }
+  /** The keyboard is in a text of the page: linking a folder takes time, and the user may have gone on typing. */
+  const typing = () => !!document.activeElement?.matches('input, textarea, [contenteditable="true"]')
   function openPicker(s, box, opener, focus) {
     s.opener?.setAttribute('aria-expanded', 'false')
     s.opener = opener
@@ -586,14 +606,14 @@
     s.config.replaceChildren(box)
     opener.setAttribute('aria-expanded', 'true')
     box.scrollIntoView({block:'nearest'})
-    focus?.focus({preventScroll:true})
+    if (!typing()) focus?.focus({preventScroll:true})
   }
   function closePicker(s) {
     s.config.replaceChildren()
     s.pending.hidden = false
     s.host.removeAttribute('configuring')
     s.opener?.setAttribute('aria-expanded', 'false')
-    s.opener?.focus({preventScroll:true})
+    if (!typing()) s.opener?.focus({preventScroll:true})
     s.opener = s.far = null
     s.undecided = ''
   }
@@ -699,24 +719,68 @@
     columns.querySelector('[aria-pressed=true]').focus({preventScroll:true})
   }
 
+  /** The user has just linked a folder here: the page shows its files. */
+  function tellLinked(s) {
+    if (active(s)) s.folderHost?.dispatchEvent(new Event('linked'))
+  }
+
+  /** Files of the folder linked here with unsaved text. The page holds the text, so it names them. */
+  function unsavedHere(s) {
+    const {linked, revision} = s.data, prefix = 'folder:' + revision + ':', paths = []
+    if (!linked || !revision) return paths
+    for (const key of window.squareUnsavedPaths?.() ?? [])
+      if (typeof key === 'string' && key.startsWith(prefix)) paths.push(key.slice(prefix.length))
+    return paths
+  }
+  /** Those left behind when `folder` is linked instead. The page carries on the texts of a repository inside the folder
+   * linked now once that repository is linked itself (FOLDER_RELINKED in folder.ts). */
+  function leftBehind(s, folder) {
+    const inside = s.data.workspace.replace(/\/$/, '') + '/'
+    const kept = folder.startsWith(inside) ? folder.slice(inside.length) + '/' : null
+    return unsavedHere(s).filter(path => kept === null || !path.startsWith(kept))
+  }
+
+  function unsavedNote(paths) {
+    const box = node('div', null, 'unsaved'), names = node('ul')
+    box.setAttribute('role', 'alert')
+    for (const path of paths) names.append(node('li', path))
+    box.append(node('p', paths.length === 1 ? 'This file has unsaved changes:' : 'These files have unsaved changes:'), names,
+      node('p', 'The text stays open for you to copy, but it can no longer be saved in the current folder. To save it there, cancel first.'))
+    return box
+  }
+
   // The page can open a conversation or browse Square storage. Only the
-  // trusted card can pick a checkout and confirm its one-use native token.
+  // trusted card can choose a checkout and confirm its one-use native token.
   let newFolderChat
-  async function pickFolder(s) {
-    const {epoch} = s.data
-    if (!s.chat) {
-      s.folderHost.dispatchEvent(new CustomEvent('newfolder', {
-        detail: id => { if (active(s)) newFolderChat = id },
-      }))
-      return
-    }
+  /** Open the menu. A conversation is needed first: its link belongs to it. */
+  function linkMenu(s, opener) {
+    if (s.chat) return s.opener === opener ? closePicker(s) : folderPanel(s, opener)
+    s.folderHost.dispatchEvent(new CustomEvent('newfolder', {
+      detail: id => { if (active(s)) newFolderChat = id },
+    }))
+  }
+
+  /** `action`: the system's picker, or a folder of the menu. `direct`: link it without another question, unless
+   * unsaved text would be left behind. `epoch` is the one the menu was drawn with, so what it said still holds. */
+  async function pickFolder(s, action = 'command_pick', args = {}, direct = false) {
+    if (!s.chat) return linkMenu(s)
+    const epoch = args.epoch ?? s.data.epoch
     s.busy = true
     setStale(s, true)
     s.error.textContent = ''
     s.revision++
     try {
-      const selected = await invoke('command_pick', {epoch})
-      if (active(s) && selected) linkPanel(s, selected)
+      const selected = await invoke(action, {...args, epoch})
+      // Never go on in another conversation: the next request would be made there.
+      if (active(s) && selected) {
+        if (direct && !leftBehind(s, selected.path).length) {
+          await invoke('command_link', {epoch, token:selected.token})
+          if (active(s)) closePicker(s)
+          tellLinked(s)
+        } else {
+          linkPanel(s, selected)
+        }
+      }
     } catch (error) {
       s.error.textContent = told(error)
     } finally {
@@ -724,46 +788,124 @@
       refresh(s)
     }
   }
+
+  /** Link a repository that the explorer shows inside the linked folder. The bridge calls it on a real click on a Link
+   * button (data-square-act), with what that button named. */
+  async function linkNested({folder, path}) {
+    const s = session
+    if (!s?.chat || !s.folder || s.busy || s.stale) throw Error('Square is still checking this folder. Try again.')
+    if (!s.data.linked || s.data.revision !== folder) throw Error('This conversation is now linked to another folder.')
+    await pickFolder(s, 'command_nested', {path}, true)
+  }
+
+  const dates = new Intl.RelativeTimeFormat('en', {numeric:'auto'})
+  function ago(ms) {
+    const day = at => new Date(at).setHours(0, 0, 0, 0)
+    const days = Math.min(0, Math.round((day(ms) - day(Date.now())) / 86400000))
+    if (days < -30) return new Date(ms).toLocaleDateString('en', {day:'numeric', month:'short', year:'numeric'})
+    const text = dates.format(days, 'day')
+    return text[0].toUpperCase() + text.slice(1)
+  }
+
+  /** The folders of the project, then the others, then the system's picker. */
+  function folderList(s, epoch) {
+    const box = node('div', null, 'folders'), lists = node('div', null, 'known')
+    const wait = node('p', 'Looking for your folders…', 'why')
+    lists.append(wait)
+    box.append(lists, button(s, 'Explore…', 'known-folder dir explore', () => pickFolder(s, 'command_pick', {epoch})))
+    // The page knows which conversations are in the project. That only sorts the list.
+    let project = []
+    s.folderHost.dispatchEvent(new CustomEvent('projectchats', {
+      detail: ids => { project = Array.from(ids, String) },
+    }))
+    const row = folder => {
+      const {id, path, place, chats, linked_ms, inside_storage} = folder
+      const b = button(s, null, 'known-folder dir', () => pickFolder(s, 'command_known', {epoch, id, path}, true))
+      const text = node('span'), end = chats ? chats + (chats === 1 ? ' conversation' : ' conversations') : ago(linked_ms)
+      text.append(node('bdi', folderName(path)), ' ', node('small', place + (inside_storage ? ' · in the Square workspace, visible to its other chats' : '')))
+      b.append(text, node('small', end))
+      b.title = path
+      b.setAttribute('aria-label', 'Link ' + folderName(path) + ' · ' + path + ' · ' + end)
+      return b
+    }
+    invoke('command_folders', {epoch, project}).then(found => {
+      if (!active(s) || !box.isConnected) return
+      lists.replaceChildren()
+      for (const [title, folders] of [['Already used in this project', found.project], ['Recent', found.recent]]) {
+        if (!folders.length) continue
+        const group = node('div')
+        group.setAttribute('role', 'group')
+        group.setAttribute('aria-label', title)
+        group.append(node('h3', title))
+        for (const folder of folders) group.append(row(folder))
+        lists.append(group)
+      }
+      if (s.stale) setStale(s, true)
+      if (!lists.childElementCount) lists.append(node('p', 'Folders you link will be listed here.', 'why'))
+    }).catch(() => { wait.textContent = 'Your folders could not be listed. Explore… still works.' })
+    return box
+  }
+
   const link = (s, token) => send(s, 'command_link', {epoch:s.data.epoch, token})
 
   // The folder just picked: what links it, and what then leaves the computer.
   function linkPanel(s, {path, branch, token, mode, allow_edits, inside_storage}) {
-    const { box, body, said, actions } = panel(s, 'Link this folder to the conversation?', branch)
-    body.append(node('code', path, 'path'), node('p', [
-      mode === 'full' ? 'Full access is on: commands can run outside this folder, without asking.'
-        : mode === 'auto' ? 'Auto is on: ' + (allow_edits ? 'routine commands and reversible edits run without asking.' : 'routine commands run without asking, and you review edits first.')
-        : 'Square asks before it reads files, edits them or runs a command.',
+    const { box, body, said, actions } = panel(s, 'Link this folder to the conversation?', branch), unsaved = leftBehind(s, path)
+    body.append(node('code', path, 'path'), node('p', [accessText({mode, allow_edits}),
       inside_storage && 'The other conversations of this workspace see this folder too.',
       s.data.jobs.some(j => j.status === 'running') && 'Running commands stay in their original folders.',
     ].filter(Boolean).join(' ')))
-    said.textContent = 'What the Assistant reads here, and what its commands print, goes to ' + recipientLabel(s.data.provider) + '. Your files stay where they are.'
-    actions.append(button(s, 'Cancel', '', () => closePicker(s)), button(s, 'Link folder', 'approve', () => link(s, token)))
-    openPicker(s, box, s.folder, actions.lastChild)
+    if (unsaved.length) body.append(unsavedNote(unsaved))
+    said.textContent = destination(s)
+    actions.append(button(s, 'Cancel', '', () => closePicker(s)), button(s, unsaved.length ? 'Change folder anyway' : 'Link folder', 'approve', () => link(s, token)))
+    openPicker(s, box, s.folder, unsaved.length ? actions.firstChild : actions.lastChild)
     s.undecided = 'Link the folder or cancel, then send your message.'
   }
+  const destination = s => 'What the Assistant reads here, and what its commands print, goes to ' + recipientLabel(s.data.provider) + '. Your files stay where they are.'
+  const accessText = ({mode, allow_edits}) => mode === 'full' ? 'Full access is on: commands can run outside this folder, without asking.'
+    : mode === 'auto' ? 'Auto is on: ' + (allow_edits ? 'routine commands and reversible edits run without asking.' : 'routine commands run without asking, and you review edits first.')
+    : 'Square asks before it reads files, edits them or runs a command.'
 
-  function folderPanel(s) {
-    if (s.opener === s.folder) return closePicker(s)
+  function folderPanel(s, opener = s.folder) {
+    if (s.opener === opener) return closePicker(s)
     const {workspace, branch, linked, disconnected, epoch} = s.data
-    const { box, body, close } = panel(s, disconnected ? 'Reconnect this folder' : linked ? 'Linked folder' : 'Square workspace', branch)
+    const { box, body, close } = panel(s, disconnected ? 'Reconnect this folder' : linked ? 'Linked folder' : s.chat ? 'Link a folder' : 'Square workspace', branch)
     const choices = node('div', null, 'folder-actions')
     const offer = (label, click, cls = '') => choices.append(button(s, label, cls, click))
-    body.append(node('code', workspace, 'path'))
+    if (linked || disconnected || !s.chat) body.append(node('code', workspace, 'path'))
     if (disconnected) body.append(node('p', 'The folder moved or changed. Choose it again or unlink it before running commands.'))
-    else if (!linked) body.append(node('p', 'Square keeps your conversations and documents here. Link a folder to work on files kept somewhere else.'))
+    else if (!linked) body.append(node('p', s.chat ? 'Link a folder to work on files kept outside the Square workspace.'
+      : 'Square keeps your conversations and documents here. Link a folder to work on files kept somewhere else.'))
     if (linked && !disconnected) {
       offer('Focus next message…', () => codePanel(s))
       offer(fileManager, () => send(s, 'command_reveal', {epoch}))
     }
-    offer(disconnected ? 'Reconnect…' : linked ? 'Change folder…' : 'Link folder…', () => pickFolder(s), linked && !disconnected ? '' : 'approve')
-    if (linked || disconnected) offer('Unlink', () => link(s, null))
+    if (linked || disconnected) offer('Unlink', () => unlinkFolder(s, epoch))
+    if (!s.chat) offer('Link folder…', () => linkMenu(s), 'approve')
     offer('Switch Square workspace…', () => {
       closePicker(s)
       s.folderHost.dispatchEvent(new Event('workspace'))
     })
+    // A folder of this list is linked by its own click: what that sends is said with it.
+    if (s.chat) {
+      body.append(folderList(s, epoch), node('p', accessText(s.data) + ' ' + destination(s), 'why'))
+      if (s.data.jobs.some(j => j.status === 'running')) body.append(node('p', 'Running commands stay in their original folders.', 'why'))
+    }
     body.append(choices)
-    openPicker(s, box, s.folder, close)
+    // The keyboard goes to the menu, not to one of its folders: a key held down must not choose one.
+    openPicker(s, box, opener, close)
   }
+
+  function unlinkFolder(s, epoch) {
+    const unsaved = unsavedHere(s), unlink = () => send(s, 'command_link', {epoch, token:null})
+    if (!unsaved.length) return unlink()
+    const { box, body, actions } = panel(s, 'Unlink this folder?', s.data.branch), cancel = button(s, 'Cancel', '', () => closePicker(s))
+    body.append(node('code', s.data.workspace, 'path'), unsavedNote(unsaved))
+    actions.append(cancel, button(s, 'Unlink anyway', 'approve', unlink))
+    openPicker(s, box, s.folder, cancel)
+    s.undecided = 'Unlink the folder or cancel, then send your message.'
+  }
+
   const fileManager = /Mac/.test(navigator.platform) ? 'Show in Finder' : 'Show in file manager'
 
   function folderName(path) {
@@ -772,14 +914,14 @@
 
   // The folder's chip: its name, or the way to link one, then its menu.
   function showFolder(s, host, root) {
-    const {workspace, linked, disconnected, epoch, branch} = s.data
+    const {workspace, linked, disconnected, branch, epoch} = s.data
     const version = JSON.stringify([workspace, linked, disconnected, epoch, branch])
     if (s.folder?.getRootNode() === root && s.version === version) return
     s.version = version
     s.folderHost = host
-    if (s.opener === s.folder && s.folder) closePicker(s)
+    if (s.opener && (s.opener === s.folder || s.opener === s.reveal)) closePicker(s)
     const group = node('div', null, linked && !disconnected ? 'group linked' : 'group')
-    const name = disconnected ? null : button(s, null, 'name', () => linked ? send(s, 'command_reveal', {epoch}) : pickFolder(s))
+    const name = disconnected ? null : button(s, null, 'name', () => linked ? host.dispatchEvent(new Event('files')) : linkMenu(s, name))
     const menu = button(s, null, disconnected ? 'missing' : 'manage', () => folderPanel(s))
     const title = (b, text) => {
       b.title = text
@@ -787,7 +929,8 @@
     }
     if (name) {
       name.append(node('span', linked ? folderName(workspace) : 'Link folder'))
-      title(name, linked ? fileManager + ' · ' + workspace : 'Link folder · Work on files kept somewhere else on this computer')
+      title(name, linked ? 'Browse ' + folderName(workspace) + ' · ' + workspace : 'Link folder · Work on files kept somewhere else on this computer')
+      if (!linked) name.setAttribute('aria-expanded', 'false')
       group.append(name)
     } else menu.append(node('span', 'Reconnect folder'))
     title(menu, (disconnected ? 'Reconnect folder' : linked ? 'Manage linked folder' : 'Square workspace') + ' · ' + workspace + (branch ? ' · ' + branch : ''))
@@ -798,7 +941,7 @@
     root.replaceChildren(node('style', folderStyle), group)
     if (s.chat && s.chat === newFolderChat) {
       newFolderChat = null
-      queueMicrotask(() => { if (active(s)) pickFolder(s) })
+      queueMicrotask(() => { if (active(s)) folderPanel(s) })
     }
   }
 
@@ -1072,19 +1215,57 @@
     }
   }
 
+  // From a line of the conversation to its files in the editor, where each change has its own Undo and Keep. Only the paths
+  // leave for the page, on a real click; it answers whether it showed them. What waits for approval never goes there.
+  const inEditor = (s, paths) => !!s.folderHost && !s.folderHost.dispatchEvent(new CustomEvent('editor', {detail:paths, cancelable:true}))
+  // The files of a line that are left to review, under their name of now, else all of them. A deleted file with nothing
+  // left to review has nothing to show.
+  const leftOf = (s, paths) => s.review ? s.review.files.filter(row => paths.includes(row.path) || paths.includes(row.was)).map(row => row.path) : []
+  function editorButton(s, whole) {
+    let files = []
+    const element = button(s, whole ? 'Review all' : 'Open in editor', 'quiet', () => {
+      if (!inEditor(s, files)) s.error.textContent = 'These files cannot be shown in the editor.'
+    })
+    // `all`: the files of the line; `there`: those that can be opened with nothing left to review in them.
+    return { element, update(all, there) {
+      const left = leftOf(s, all)
+      files = left.length ? left : whole ? [] : there
+      element.hidden = !files.length
+      if (!whole) set(element, left.length > 1 ? 'Review ' + left.length + ' files' : 'Open in editor')
+      element.title = (left.length ? 'Review in the editor · ' : 'Open in the editor · ') + files.join(', ')
+    } }
+  }
+  // What is known of the files a command changed (square_review_state.py).
+  const ranNote = ({files, git, ignored, note}) => [
+    files.length && 'Changed while it ran: ' + files.join(', ') + '. Another program may have done it. They are listed in To review.',
+    git && 'Git changed ' + plural(git, 'file') + '.', ignored?.length && 'Ignored by Git, so not listed for review: ' + ignored.join(', ') + '.', note,
+  ].filter(Boolean).join(' ')
+
+  // Under the saved line of a command that the native list no longer holds: the files it changed can still be reviewed.
+  function ranRow(s) {
+    const element = node('div', null, 'row ran'), note = node('span'), open = editorButton(s)
+    element.append(note, open.element)
+    return { element, update(command) {
+      set(note, ranNote(command))
+      open.update(command.files, command.files)
+    } }
+  }
+
   // A row follows its job across the handoff from the live turn to the saved tool result. What it printed is read only
   // where it shows: under an opened line, and below a check that failed.
   function commandRow(s, id) {
     const element = node('div', null, 'row'), details = node('details'), line = node('summary', null, 'line'), row = cells(line)
     const word = node('span'), note = node('span', null, 'why'), stop = button(s, 'Stop', 'quiet', () => send(s, 'command_stop', { id }))
-    const folder = button(s, 'Link folder…', 'quiet', () => pickFolder(s))
-    const body = node('div', null, 'details'), sheet = node('div', null, 'sheet'), command = node('pre', null, 'script'), output = node('pre', null, 'printed')
+    const folder = button(s, 'Link folder…', 'quiet', () => folderPanel(s))
+    const body = node('div', null, 'details'), sheet = node('div', null, 'sheet'), text = node('pre', null, 'script'), output = node('pre', null, 'printed')
     const [nothing, facts, evidence] = [node('p'), node('p'), node('p')], tail = node('pre', null, 'tail')
     row.text.className = 'shown-below'
-    row.state.append(word, note, stop, folder)
+    evidence.className = 'ran-files'
+    const open = editorButton(s)
+    row.state.append(word, note, stop, folder, open.element)
     output.tabIndex = 0
     output.setAttribute('aria-label', 'What the command printed')
-    sheet.append(command, output)
+    sheet.append(text, output)
     body.append(sheet, nothing, facts, evidence)
     details.append(line, body)
     element.append(details, tail)
@@ -1100,11 +1281,11 @@
       try {
         const data = await invoke('command_output', { id })
         if (!active(s) || !element.isConnected) return
-        const text = printed(data.output), follow = output.scrollHeight - output.clientHeight - output.scrollTop < 4
-        output.hidden = !text.trim()
-        set(output, text)
+        const shown = printed(data.output), follow = output.scrollHeight - output.clientHeight - output.scrollTop < 4
+        output.hidden = !shown.trim()
+        set(output, shown)
         if (follow) output.scrollTop = output.scrollHeight
-        set(tail, text.trimEnd().split('\n').slice(-4).join('\n'))
+        set(tail, shown.trimEnd().split('\n').slice(-4).join('\n'))
         tail.hidden = details.open || !failed || !tail.textContent
         set(nothing, output.hidden ? status === 'running' ? 'Nothing printed yet.' : 'It printed nothing.'
           : data.omitted_bytes ? 'Only the end is kept: the first ' + Math.ceil(data.omitted_bytes / 1024) + ' KB are not shown.' : '')
@@ -1131,7 +1312,7 @@
       stop.hidden = !running
       folder.hidden = !job.cloned
       set(row.measure, Number.isFinite(job.elapsed_ms) && started_at_ms != null ? duration(job.elapsed_ms) : '')
-      if (command.textContent !== job.command) script(command, job.command)
+      if (text.textContent !== job.command) script(text, job.command)
       output.hidden ||= silent()
       const about = [
         job.full ? 'Full access allowed it' : job.automatic ? 'Auto allowed it' : status === 'denied' ? 'You denied it'
@@ -1141,7 +1322,10 @@
       ].filter(Boolean).join(' · ')
       set(facts, about[0].toUpperCase() + about.slice(1) + (job.policy_reason && (job.automatic && !job.full || status === 'blocked') ? '. ' + job.policy_reason : ''))
       facts.title = workdir
-      set(evidence, [job.tracked_changes?.length && 'Changed while it ran: ' + job.tracked_changes.join(', ') + '. Another program may have done it. Undo covers only the edits made by Square.',
+      const command = s.review?.commands.find(entry => entry.id === id) || {files:[]}
+      open.update(command.files, command.files)
+      set(evidence, [command.files.length ? ranNote(command) : [job.tracked_changes?.length && 'Changed while it ran: ' + job.tracked_changes.join(', ')
+        + '. Another program may have done it.', ranNote(command)].filter(Boolean).join(' '),
         job.check && coverage(job)].filter(Boolean).join(' '))
       for (const p of [nothing, facts, evidence]) p.hidden = !p.textContent
       read()
@@ -1408,7 +1592,7 @@
   // The edits of a reply (`whole`) are read and undone all together, so their parts have no ticks.
   function editView(s, id, { element, body, said, error, actions }, waiting, whole) {
     const { epoch } = s.data
-    let latest = 0
+    let latest = 0, picked = () => ({})
     const current = () => active(s) && body.isConnected && s.data.epoch === epoch
     const ask = request => invoke('command_changes', {epoch, request:{[whole ? 'turn' : 'id']:id, ...request}})
     // What is on the page stays when a reading is refused, unless the caller has something to show instead.
@@ -1449,6 +1633,25 @@
         refresh(s)
       }
     }
+    // The user's text first, then the edit, computed again on it. It is applied when it still says the same as what they
+    // clicked on, with the same parts taken, else shown again. The save alone lets an edit that needed no approval go on,
+    // when nothing was chosen in it: nothing is left to do then.
+    async function saveThenApply(view, files, chosen) {
+      const said = (files, taken) => JSON.stringify(files.map(file => [file.path, file.parts.map(part => [taken(part), part.rows.filter(row => row.kind !== 'same').map(row => [row.kind, row.text])])]))
+      const wanted = said(files, part => chosen.has(part)), choice = picked(), mine = ++latest
+      error.textContent = ''
+      s.busy = true
+      let next, why = ''
+      try {
+        why = await saveTyped(view.unsaved)
+        if (!why) next = await ask({verb:'preview', ...choice})
+      } catch (reason) { why = told(reason) } finally { s.busy = false }
+      if (mine !== latest || !current()) return
+      if (next?.status !== 'proposed') { error.textContent = why; s.changeStamp = null; return refresh(s) }
+      const now = changedFiles(next, false), taken = now.flatMap(file => file.parts).filter(part => part.selected)
+      if (next.unsaved.length || next.warning && next.warning !== view.warning || said(now, part => part.selected) !== wanted) { draw(next); return }
+      commit({verb:'apply', digest:next.digest, selected:taken.flatMap(part => part.ids)})
+    }
     const skip = () => button(s, waiting ? 'Skip' : 'Discard', '', () => commit({verb:'discard'}))
     // WebViews can silently decline a download: a copy to select stays in the view.
     function offerPatch(patch) {
@@ -1472,7 +1675,7 @@
       element.dataset.view = view
       read(request, use, refused)
     }
-    const open = (why = '') => show('edit', {verb:'preview'}, view => {
+    const open = (why = '') => show('edit', {verb:'preview', ...picked()}, view => {
       draw(view)
       error.textContent = why
     })
@@ -1481,11 +1684,12 @@
       open(why)
       element.firstElementChild.focus()
     }
-    const undo = () => {
+    // `paths`: one file of the edit, a moved one under both its names. The others stay.
+    const undo = paths => {
       toggled(element)
-      show('undo', {verb:'preview_undo'}, view => draw(view, true), back)
+      show('undo', {verb:'preview_undo', ...paths && {paths}}, view => draw(view, true, !!paths), back)
     }
-    function draw(view, undoing = false) {
+    function draw(view, undoing = false, only = false) {
       const proposed = view.status === 'proposed', side = proposed || undoing ? 'before' : 'after'
       const files = changedFiles(view, undoing), parts = !whole && (proposed || undoing) ? files.flatMap(file => file.parts) : []
       const chosen = new Set(parts.filter(part => part.selected)), owner = new Map(parts.flatMap(part => part.ids.map(id => [id, part])))
@@ -1500,6 +1704,7 @@
         for (const file of view.files) hunks[file.path] = (file.hunks || []).map(hunk => hunk.id).filter(id => ids.has(id))
         return {paths:Object.keys(hunks), hunks}
       }
+      picked = () => proposed && chosen.size < parts.length ? selection() : {}
       function choose(list, on) {
         for (const part of list) on ? chosen.add(part) : chosen.delete(part)
         // Taking a part takes what it needs. Leaving one leaves the parts that need it.
@@ -1544,19 +1749,26 @@
         update()
         return el
       }
+      // Undone since, whole: named, and folded away from what the files hold now.
+      const gone = file => !proposed && !undoing && file.status === 'Undone'
       function describe(file) {
         const outcomes = {Undone:'undone', Partial:'partly undone', Conflict:'changed since', Unknown:'could not be checked', Unchanged:'not applied'}
         const kinds = undoing ? {create:'comes back', delete:'goes away'} : {create:'new', delete:'deleted'}
         const note = [file.from ? 'moved from ' + file.from : kinds[file.kind], file.permissions && 'Permissions ' + file.permissions,
           !proposed && !undoing && files.length > 1 && outcomes[file.status]].filter(Boolean).join(' · ')
-        return [node('code', file.path), node('span', note, file.kind === 'delete' && !undoing ? 'note minus' : 'note'), total(file.parts)]
+        return [node('code', file.path), node('span', note, file.kind === 'delete' && !undoing ? 'note minus' : 'note'), gone(file) ? node('span') : total(file.parts)]
       }
       function fileBlock(file, unfolded) {
-        const alone = files.length === 1, block = node(alone ? 'div' : 'details', null, 'file')
+        const alone = files.length === 1, block = node(alone ? 'div' : 'details', null, gone(file) ? 'file gone' : 'file')
         if (!alone) {
           const line = node('summary', null, 'file-line')
           if (parts.length > 1 && file.parts.length) line.append(tick(file.parts, file.path))
           line.append(...describe(file))
+          if (!whole && !proposed && !undoing && file.can_undo) {
+            const one = button(s, 'Undo…', 'quiet undo', () => undo(file.from ? [file.from, file.path] : [file.path]))
+            one.setAttribute('aria-label', 'Undo ' + file.path)
+            line.append(one)
+          }
           block.append(line)
           block.open = unfolded
         }
@@ -1584,13 +1796,13 @@
       let lines = 0
       // The files are open as long as they fit in the window together.
       for (const file of files) {
-        sheet.append(fileBlock(file, !lines || lines < innerHeight / 19))
-        lines += file.parts.reduce((n, part) => n + part.rows.length, 0)
+        sheet.append(fileBlock(file, !gone(file) && (!lines || lines < innerHeight / 19)))
+        if (!gone(file)) lines += file.parts.reduce((n, part) => n + part.rows.length, 0)
       }
-      if (undoing) notes.push(node('p', (whole ? 'Undo all the edits of this reply?' : 'Undo this edit?') + ' The struck text goes away and the text in green comes back.'))
+      if (undoing) notes.push(node('p', (whole ? 'Undo all the edits of this reply?' : only ? 'Undo the edit of this file? The others stay.' : 'Undo this edit?') + ' The struck text goes away and the text in green comes back.'))
       else if (view.status === 'undone') notes.push(node('p', whole ? 'The edits as they were before you undid them.' : 'The edit as it was before you undid it.'))
       else if (view.status === 'declined') notes.push(node('p', 'The edit as it was proposed. Nothing was changed.'))
-      else if (view.files.some(file => file.undone)) notes.push(node('p', 'The whole edit' + (whole ? 's' : '') + ', with the parts you undid since.'))
+      else if (view.files.some(file => file.undone && !gone(file))) notes.push(node('p', 'The whole edit' + (whole ? 's' : '') + ', with the parts you undid since.'))
       else if (whole && !files.length) notes.push(node('p', 'These edits cancel out: every file is as it was before the reply.'))
       if (view.warning) notes.push(node('p', view.warning, 'caution'))
       // Check the original rows before a move folds its source into the destination.
@@ -1615,7 +1827,7 @@
       function settle() {
         if (!confirm) return
         const some = chosen.size < parts.length ? ' ' + chosen.size + ' of ' + parts.length : ''
-        set(confirm, (undoing ? whole ? 'Undo all' : 'Undo' : 'Apply') + some + (waiting ? ' and continue' : ''))
+        set(confirm, (undoing ? whole ? 'Undo all' : 'Undo' : view.unsaved?.length ? 'Save and apply' : 'Apply') + some + (waiting ? ' and continue' : ''))
         hold(s, confirm, !digest || !whole && !chosen.size)
       }
       said.replaceChildren()
@@ -1626,7 +1838,7 @@
       else if (proposed) actions.append(skip())
       else if (view.can_review) said.append(button(s, view.retry_review ? 'Ask again for a second reading…' : 'Ask for a second reading…', 'quiet', review))
       if (undoing || proposed && view.writable) {
-        confirm = button(s, '', 'approve', () => commit({verb:undoing ? 'undo' : 'apply', digest, ...selection()}))
+        confirm = button(s, '', 'approve', () => view.unsaved?.length ? saveThenApply(view, files, chosen) : commit({verb:undoing ? 'undo' : 'apply', digest, ...selection()}))
         follow.push(settle)
         actions.append(confirm)
         settle()
@@ -1673,6 +1885,7 @@
     }
     function close() {
       latest++
+      picked = () => ({})
       delete element.dataset.view
       for (const part of [body, said, actions, error]) part.replaceChildren()
     }
@@ -1681,8 +1894,15 @@
 
   // An edit that waits: a request like a command's, with its text in it.
   function editRequest(s, item) {
-    const asked = request('Edit', item.description, item.model)
-    return { ...asked, ...editView(s, item.id, asked, true) }
+    const asked = request('Edit', item.description, item.model), view = editView(s, item.id, asked, true)
+    let seen
+    // Read again when its files have unsaved text or have it no more, or when it could not be applied: what its button says
+    // and what it would write are then others. What the user chose in it stays.
+    return { ...asked, ...view, update(item) {
+      const now = JSON.stringify([item.typed, item.warning])
+      if (seen !== undefined && seen !== now && asked.element.dataset.view === 'edit') view.open(asked.error.textContent)
+      seen = now
+    } }
   }
   // An edit that was made, or drafted: one line where it happened, which opens on its text. `whole`: all those of a reply.
   function editRow(s, id, whole) {
@@ -1700,8 +1920,9 @@
       element.open = true
       view.undo()
     })
-    row.state.append(word, undo)
     let seen
+    const open = editorButton(s, whole)
+    row.state.append(word, undo, open.element)
     listen(element, 'toggle', () => {
       if (!element.open) view.close()
       else if (!element.dataset.view) view.open()
@@ -1711,6 +1932,9 @@
       set(word, outcome || 'Applied')
       word.className = !outcome ? 'spoken' : look === 'error' ? 'error' : ''
       undo.hidden = !item.can_undo
+      // An edit undone or never made has no text in the files; a deleted file opens only while that is left to review.
+      const there = ['applied', 'partial', 'changed'].includes(item.status) ? names(item) : []
+      open.update(there, there.filter(path => item.kinds?.[path] !== 'delete'))
       // A second undo can leave the line as it was: the decision too brings the edit back.
       if (element.open && (seen !== undefined && seen !== stamp || s.decided === id)) view.open()
       seen = stamp
@@ -1762,6 +1986,7 @@
   }
 
   function clearChanges(s) {
+    s.review = null
     for (const list of [s.decisions, s.edits, s.wholes]) {
       for (const entry of list.values()) entry.element.remove()
       list.clear()
@@ -1800,6 +2025,10 @@
         s.dirty = true
         return
       }
+      // Without it the lines still open their files, but cannot say which are left to review.
+      const review = await invoke('command_changes', {epoch, request:{verb:'review_list'}}).catch(() => null)
+      if (!active(s) || revision !== s.revision) return
+      s.review = review
       s.changes = changes
       s.changeStamp = stamp
     } catch (error) {
@@ -1937,7 +2166,7 @@
         placed.add(item.id)
         shown.get(target).push({ element:entry.element, at:item.created_at_ms ?? Infinity, apart:true })
       } else if (item.waiting && entry.element.parentNode !== s.pending) s.pending.prepend(entry.element)
-      if (!item.waiting) entry.update(item)
+      entry.update(item)
     }
 
     const whole = replies(s)
@@ -1996,7 +2225,16 @@
       shown.get(target).push({ element:entry.element, at:job.started_at_ms ?? Infinity, look, word, past:!['pending', 'running'].includes(status),
         apart:!!(job.check || job.cloned || job.tracked_changes?.length) })
     }
-    for (const [entries, kept] of [[s.cards, asks], [s.rows, ran]]) {
+    const past = new Set()
+    for (const command of s.review?.commands || []) {
+      const { id } = command, target = saved.get(id)
+      if (!target || ran.has(id) || asks.has(id) || !ranNote(command)) continue
+      past.add(id)
+      if (!s.past.has(id)) s.past.set(id, ranRow(s))
+      s.past.get(id).update(command)
+      shown.get(target).push({ element:s.past.get(id).element, at:Infinity, apart:true, beside:true })
+    }
+    for (const [entries, kept] of [[s.cards, asks], [s.rows, ran], [s.past, past]]) {
       for (const [id, entry] of entries) if (!kept.has(id)) {
         entry.element.remove()
         entries.delete(id)
@@ -2022,14 +2260,15 @@
       // The page's own line stands in for work the native list does not hold.
       const fallback = root.querySelector('slot')
       if (host.hidden !== (live && !entries.length)) host.hidden = live && !entries.length
-      if (fallback.hidden !== entries.length > 0) fallback.hidden = entries.length > 0
+      const taken = entries.some(entry => !entry.beside)
+      if (fallback.hidden !== taken) fallback.hidden = taken
       // Also under a saved call, where a line that the live reply folded stands alone again.
       foldRuns(root, entries)
     }
     for (const group of folders) {
       foldRuns(slots.get(group), Array.from(group.children).filter(child => child.hasAttribute('outcome')).map(element => {
-        const [native] = shown.get(slots.get(element)) || []
-        return native ? { ...native, element } : savedEntry(element)
+        const list = shown.get(slots.get(element)) || [], native = list.find(entry => !entry.beside)
+        return native ? { ...native, element } : { ...savedEntry(element), apart:list.length > 0 }
       }), slots.get(group).querySelector('slot'))
     }
     for (const { element, open } of s.decisions.values()) if (!element.dataset.view) open()
@@ -2083,6 +2322,12 @@
   function changed() {
     if (session) refresh(session)
   }
+  // The page's own button for the menu of folders (FolderPanel.tsx). Only a real click opens it: it lists the user's folders.
+  listen(window, 'click', event => {
+    const s = session
+    if (!event.isTrusted || !s?.chat || !s.folder || s.busy || s.stale || !(event.target instanceof Element)) return
+    if (event.target.closest('button[data-square-link]')) folderPanel(s)
+  })
   listen(window, 'square-command-changed', changed)
   listen(window, 'hashchange', changed)
   listen(document, 'visibilitychange', changed)
@@ -2139,7 +2384,7 @@
         expireCode(session)
         clearTimeout(session.timer)
         clearChanges(session)
-        for (const entry of [...session.rows.values(), ...session.cards.values()]) entry.element.remove()
+        for (const entry of [...session.rows.values(), ...session.past.values(), ...session.cards.values()]) entry.element.remove()
         for (const chip of [session.toggle, session.wait, session.code, session.reset, session.reveal, session.folder]) chip?.remove()
         this.#root.replaceChildren()
         session = null
@@ -2151,32 +2396,14 @@
       const pending = node('div', null, 'reviews'), config = node('div'), reminder = node('div'), notice = node('div', null, 'spoken')
       notice.setAttribute('role', 'status')
       this.#root.append(node('style', styles), warning, error, reminder, pending, config, notice)
-      session = { host:this, panel:this.#root, chat, warning, error, reminder, pending, config, notice, rows:new Map(),
+      session = { host:this, panel:this.#root, chat, warning, error, reminder, pending, config, notice, rows:new Map(), past:new Map(),
         cards:new Map(), changes:[], edits:new Map(), wholes:new Map(), decisions:new Map(), checked:new Set(), revision:0 }
       refresh(session)
     }
   })
 
-  // Show a file that a reply names where it is: first the linked folder, then the workspace.
-  async function show(s, name, elsewhere) {
-    s.error.textContent = ''
-    try {
-      const { shown, workspace } = await invoke('command_reveal', {epoch:s.data.epoch, file:name})
-      if (!active(s)) return
-      if (shown) s.notice.textContent = name + ' is shown in the linked folder.'
-      else if (workspace) elsewhere()
-      else s.error.textContent = name + ' is not in the linked folder or the Square workspace.'
-    } catch (error) {
-      if (active(s)) s.error.textContent = told(error)
-    }
-  }
-
   return {
-    reveal(name, elsewhere) {
-      const ready = session && active(session) && session.data?.linked && !session.data.disconnected && !session.stale
-      if (ready) show(session, name, elsewhere)
-      return !!ready
-    },
+    linkNested,
     permission: () => session && active(session) && !expired.has(session.chat) && session.toggle?.isConnected && !session.stale &&
       !session.busy && !session.undecided && !session.config.querySelector('.picker.code')
       ? { ...session.data, inspection:session.inspection } : null,

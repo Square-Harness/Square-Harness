@@ -10,11 +10,15 @@ import { colouredLines, languageOf, MAX_COLOURED, withMarks } from '../highlight
 import { closeFile, openFile, openResult, openViewer } from '../router'
 import { canRevert } from '../revisions'
 import { useApp, useTick } from '../store'
-import { hasDraft, ViewerHead, ViewerPanel } from '../views/FileView'
+import { hasDraft } from '../fileDrafts'
+import { PANEL_MIN } from './PanelResize'
+import { loadDiffEditor } from '../editor/FileEditor'
+import type { Block, Compared, DiffHandle, Fold as FoldedLines } from '../editor/DiffEditor'
+import { FileViewer, ViewerHead, ViewerPanel, type ShownFile } from '../views/FileView'
 import { ErrorNote, Loading, Modal, useLoad } from './common'
 import { ChevronIcon, UndoIcon } from './Icons'
-import { diffSource } from './FileQuote'
-import { QUOTE_SEND, ReplySelection, type QuoteSend } from './ReplyQuote'
+import { diffSource, rowPassage } from './FileQuote'
+import { QUOTE_SEND, ReplySelection, type Picked, type QuoteSend } from './ReplyQuote'
 import { useDraftQuotes } from '../quoteDrafts'
 import { DocumentActions } from './JobDownloads'
 import { Markdown } from './Markdown'
@@ -61,7 +65,7 @@ function stateNote(revision: Revision): ReactNode {
     {revision.partly_reverted && ' Part of what the revision did was put back since: it is no longer among the changes, and what it said of them was written before.'}</p>
 }
 
-const NONE: number[] = []
+export const NONE: number[] = []
 /** The width of the panel's document from which the diff is shown side by side: VS Code's diff editor switches at
  * this width too (its renderSideBySideInlineBreakpoint), where each side still holds a line of about 50 characters. */
 const SPLIT_FROM = 900
@@ -72,11 +76,40 @@ function liveLine(line: number | null, revision: Revision | null) {
   return line && revision?.compared === 'now' ? line : null
 }
 
+/** Side by side from SPLIT_FROM pixels on, as VS Code's diff editor does; one column below. A layout chosen by the reader
+ * decides instead, but two versions are never narrower than a panel each: without that `room`, one column. `drawn`:
+ * another one, when the element is another. */
+export function useSplit(scroller: RefObject<HTMLDivElement | null>, drawn: unknown, chosen?: Layout) {
+  const [wide, setWide] = useState(false), [room, setRoom] = useState(false)
+  useLayoutEffect(() => {
+    const box = scroller.current
+    if (!box) return
+    const measure = () => {
+      if (!box.clientWidth) return  // a tab behind has no width
+      setWide(box.clientWidth >= SPLIT_FROM); setRoom(box.clientWidth >= 2 * PANEL_MIN)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [scroller, drawn])
+  return { split: chosen ? chosen === 'split' && room : wide, room }
+}
+
+/** The two layouts, in the header of the changes. Side by side waits for the room it needs. */
+export const LayoutChoice = ({ split, room, choose }: { split: boolean; room: boolean; choose: (value: Layout) => void }) =>
+  <span className="segmented changes-layout" role="group" aria-label="Layout of the changes">
+    <button type="button" aria-pressed={!split} onClick={() => choose('inline')}>Inline</button>
+    <button type="button" aria-pressed={split} aria-disabled={!room || undefined} title={room ? undefined : 'Widen the notebook to see the two versions side by side'}
+      onClick={() => { if (room) choose('split') }}>Side by side</button>
+  </span>
+
 /**
  * The changes a Revise worker made to a file, in the viewer beside the conversation: the account of the changes, then
  * the document, removed lines struck in red and added ones in green, with marks beside the scroll bar where the
  * changes are and, in the header, the steps from one change to the next. Right after the turn that made them, Revert
- * all puts the file back (it asks first), and each changed block has its own Revert.
+ * all puts the file back (it asks first), and each changed block has its own Revert. While the changes shown are those
+ * of the file as it is now, the file is edited there (LiveChanges), with the text its own tab has.
  */
 export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: string; card: number | null }) {
   const item = card != null ? chat.transcript[card] : undefined
@@ -87,11 +120,13 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   // The revision as last read: a reading that changed nothing keeps the one shown, and all that is drawn from it.
   const shown = useRef('')
   const request = useRef(0)
+  const Editor = useRef<Awaited<ReturnType<typeof loadDiffEditor>>>(undefined)
   const load = useCallback(async () => {
     const mine = ++request.current
     try {
-      const value = await api.revision(chat.id, revision)
+      const [value, editor] = await Promise.all([api.revision(chat.id, revision), loadDiffEditor()])
       if (mine !== request.current) return
+      Editor.current = editor
       const text = JSON.stringify(value)
       if (text !== shown.current) { shown.current = text; setData(value) }
       setError('')
@@ -107,20 +142,16 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   const [note, setNote] = useState('')
   // Revert all asks first; `conflict` once the server answered that the file changed after the panel read it.
   const [asking, setAsking] = useState(false)
+  const scroller = useRef<HTMLDivElement>(null)
+  // Typed in here: the file stays open for editing even once its text is the version before again, or it is gone.
+  const typedHere = useRef(false)
+  const live = !!data?.diff && !!data.rows && !data.truncated && status?.workspace_path !== undefined && !!Editor.current && (data.compared === 'now' || typedHere.current)
+  const { split } = useSplit(scroller, live)
+  const diff = useRef<DiffHandle>(null)
+  // A passage that goes over folded lines is not quoted: they were not seen.
+  const seen = useCallback((from: number, to: number) => !diff.current?.folded(from, to), [])
   const [conflict, setConflict] = useState(false)
   const refocus = useRef<number | null>(null)
-  const scroller = useRef<HTMLDivElement>(null)
-  // Side by side from SPLIT_FROM pixels on, as VS Code's diff editor does; one column below.
-  const [split, setSplit] = useState(false)
-  useLayoutEffect(() => {
-    const box = scroller.current
-    if (!box) return
-    const measure = () => setSplit(box.clientWidth >= SPLIT_FROM)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(box)
-    return () => observer.disconnect()
-  }, [])
   // The changes are read here, not edited: typing in them says where the file is edited, at the line last clicked.
   const [notice, setNotice] = useState<'read' | 'copy' | null>(null)
   const [clicked, setClicked] = useState<number | null>(null)
@@ -134,6 +165,12 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
   // comment in the conversation's next message, as in the file itself (FileQuote.tsx); it is edited from the file.
   const { setQuotes } = useDraftQuotes(chat.id)
   const quoteSource = useMemo(() => diffSource(folder + path), [folder, path])
+  const opener = useRef<((passage: Picked) => void) | null>(null)
+  const onNumber = useCallback((cell: Element, press: boolean) => {
+    const passage = rowPassage(folder + path, cell)
+    if (passage && press) opener.current?.(passage)
+    return !!passage
+  }, [folder, path])
   const quotable = !!data?.diff && !!data.rows && data.current !== 'missing' && data.current !== 'before'
   const standing = data && !data.reverted && data.current !== 'missing' && data.current !== 'before'
   const revertable = standing && canRevert(chat, card)
@@ -144,6 +181,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     setBusy(true); setFailure(''); setNote('')
     try {
       await api.revertRevision(chat.id, revision, changed)
+      typedHere.current = false
       setAsking(false)
       await load()
     } catch (reason) {
@@ -161,6 +199,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
       const result = await api.revertRevision(chat.id, revision, false, block, digest)
       setNote(result.note || '')
       refocus.current = block
+      if (result.reverted) typedHere.current = false
       await load()
     } catch (reason) {
       setFailure((reason as Error).message)
@@ -184,6 +223,7 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     busy || error || failure || conflict || hasDraft(folder + path) ? null : liveLine(saved, data),
   [busy, error, failure, conflict, folder, path, data])
   const editLine = notice === 'read' ? currentLine(clicked) : null
+  const target = useMemo(() => ({ kind: 'file' as const, path: folder + path }), [folder, path])
   const jump = useCallback((saved: number | null) => {
     if (!data || data.current === 'missing' || busy) return
     const line = currentLine(saved)
@@ -200,20 +240,36 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
     box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3
   }
   const meta = data ? <>
-    {blocks.length > 0 && <><span className="changes-nav" role="group" aria-label="Go to a change">
-      <button type="button" className="icon-btn changes-nav-up" aria-label="Previous change" title="Previous change"
-        disabled={at <= 0} onClick={() => go(at - 1)}><ChevronIcon size={15} /></button>
-      <button type="button" className="icon-btn changes-nav-down" aria-label="Next change" title="Next change"
-        disabled={at >= blocks.length - 1} onClick={() => go(at + 1)}><ChevronIcon size={15} /></button>
-    </span>{' '}<span role="status">{at < 0 ? plural(blocks.length, 'change') : `Change ${at + 1} of ${blocks.length}`}</span>{' · '}</>}
+    {blocks.length > 0 && <><ChangesNav at={at} count={blocks.length} go={go} />{' · '}</>}
     <span className="changes-added">+{data.added}</span> <span className="changes-removed">−{data.removed}</span>
     {' · '}{plural(data.added + data.removed, 'line')} changed · {ago(data.created)}</> : ''
+  const askRevertAll = () => { setFailure(''); setConflict(false); setAsking(true) }
+  const dialog = asking && <Modal title="Revert these changes?" icon={<UndoIcon />} tone="danger" onClose={busy ? undefined : () => setAsking(false)}>
+      <p><strong>{name}</strong> is put back as it was before these changes.</p>
+      {changed && <p>The file was changed after these changes were made, and those edits are among the changes shown: reverting also discards them.</p>}
+      <ErrorNote>{failure}</ErrorNote>
+      <div className="modal-actions">
+        <button type="button" className="btn" disabled={busy} onClick={() => setAsking(false)}>Cancel</button>
+        <button type="button" className="btn btn-delete" disabled={busy} onClick={() => void revertAll()}>
+          <UndoIcon size={16} /> {busy ? 'Reverting…' : changed ? 'Revert and discard later changes' : 'Revert all'}
+        </button>
+      </div>
+    </Modal>
+  if (live) {
+    const DiffEditor = Editor.current!
+    return <ViewerPanel label={'Changes to ' + name}>
+      <FileViewer key={path} target={target} onClose={closeFile} changes={{ chat: chat.id, seen, draw: (shown) =>
+        <LiveChanges {...{ shown, data, diff, name, path, DiffEditor, busy, note, refocus, onRevertAll: revertable ? askRevertAll : undefined, onRevert: revertable ? revertBlock : undefined }}
+          failure={error || (!asking && failure) || ''} onView={jump} onTyped={() => { typedHere.current = true }} /> }} />
+      {dialog}
+    </ViewerPanel>
+  }
   return <ViewerPanel label={'Changes to ' + name}>
     <ViewerHead name={'Changes to ' + name} title={path} meta={meta} onClose={closeFile} tools={<>
       {data && data.current !== 'missing' && <button type="button" className="btn btn-quiet btn-small"
         title="Open the file as it is now, to read or edit it" onClick={() => openFile(folder + data.path)}>View file</button>}
       {revertable && <button type="button" className="btn btn-small" disabled={busy}
-        onClick={() => { setFailure(''); setConflict(false); setAsking(true) }}
+        onClick={askRevertAll}
         title="Put the file back as it was before all these changes">Revert all</button>}
     </>} />
     {notice === 'copy' && <p className="changes-state changes-notice" role="alert">
@@ -238,27 +294,16 @@ export function ChangesPanel({ chat, revision, card }: { chat: Chat; revision: s
             : <section className="changes-summary" aria-label="What changed"><Markdown>{data.summary}</Markdown></section>)}
           {data.diff && data.rows && <DiffTable rows={data.rows} path={data.path} reverted={back} current={blocks[at]}
             onRevert={revertable && data.compared === 'now' && data.digest ? revertBlock : undefined} busy={busy} split={split}
-
-            onLine={setClicked} onJump={jump} onCopyNotice={setNotice} />}
+            onLine={setClicked} onNumber={quotable ? onNumber : undefined} onJump={jump} onCopyNotice={setNotice} />}
           {data.truncated && <p className="muted small">The document stops here: it is too long to show in full.</p>}
         </>}
       </div>
-      {data?.diff && data.rows && <OverviewRuler scroller={scroller} rows={data.rows} reverted={back} />}
+      {data?.diff && data.rows && <OverviewRuler scroller={scroller} marks={tableMarks} drawn={data.rows} reverted={back} />}
     </div>
-    <ReplySelection root={scroller} enabled={quotable} source={quoteSource} sendable editing={null}
+    <ReplySelection root={scroller} enabled={quotable} comment={opener} source={quoteSource} sendable editing={null}
       onQuote={(quote) => setQuotes((now) => [...now, quote])} onEdit={() => {}} onEditEnd={() => {}}
-      onSend={(quote, text) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: chat.id, quote, text } }))} />
-    {asking && <Modal title="Revert these changes?" icon={<UndoIcon />} tone="danger" onClose={busy ? undefined : () => setAsking(false)}>
-      <p><strong>{name}</strong> is put back as it was before these changes.</p>
-      {changed && <p>The file was changed after these changes were made, and those edits are among the changes shown: reverting also discards them.</p>}
-      <ErrorNote>{failure}</ErrorNote>
-      <div className="modal-actions">
-        <button type="button" className="btn" disabled={busy} onClick={() => setAsking(false)}>Cancel</button>
-        <button type="button" className="btn btn-delete" disabled={busy} onClick={() => void revertAll()}>
-          <UndoIcon size={16} /> {busy ? 'Reverting…' : changed ? 'Revert and discard later changes' : 'Revert all'}
-        </button>
-      </div>
-    </Modal>}
+      onSend={(quote, text, turn) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: chat.id, quote, text, turn } }))} />
+    {dialog}
   </ViewerPanel>
 }
 
@@ -279,35 +324,169 @@ export function RevisionDiff({ chat, revision }: { chat: string; revision: strin
 }
 const ignore = () => {}
 
-type Mark = { block: number; top: number; height: number; kind: 'add' | 'del' | 'both' }
+export type Layout = 'inline' | 'split'
+export const LAYOUT = 'square-changes-layout'
+/** The layout the reader chose, kept for the other files; none: the width of the panel decides. */
+export function chosenLayout(): Layout | undefined {
+  try { const value = localStorage.getItem(LAYOUT); return value === 'inline' || value === 'split' ? value : undefined } catch { return undefined }
+}
+
+/** The two versions the rows of a diff are of, as an editor holds them; `text`, the file as it is now, gives the folded
+ * lines the server left out. Null when they cannot be told, or are not the text of the editor. */
+export function comparedIn(rows: DiffRow[], text: string | null): Compared | null {
+  const whole = text?.split('\n'), before: string[] = [], now: string[] = [], blocks: Block[] = [], folds: FoldedLines[] = []
+  for (const row of rows) {
+    if (row.type === 'skip') {
+      const lines = row.lines ?? whole?.slice(row.new - 1, row.new - 1 + row.count)
+      if (lines?.length !== row.count) return null
+      folds.push({ a: before.length, b: now.length, count: row.count })
+      for (const line of lines) { before.push(line); now.push(line) }
+      continue
+    }
+    if (row.block !== undefined) blocks[row.block] ??= { a: { from: before.length, to: before.length }, b: { from: now.length, to: now.length } }
+    if (row.type !== 'add') before.push(row.text)
+    if (row.type !== 'del') now.push(row.text)
+    if (row.block !== undefined) { blocks[row.block].a.to = before.length; blocks[row.block].b.to = now.length }
+  }
+  // In a file that mixes line breaks, a line keeps its \r: the editor has them all as \n.
+  const joined = (lines: string[]) => lines.map((line) => line.replace(/\r$/, '')).join('\n')
+  const found = { before: joined(before), now: joined(now), blocks, folds }
+  return found.before.includes('\r') || found.now.includes('\r') || text !== null && text !== found.now ? null : found
+}
+
+const sameLines = (a: Block, b: Block) => a.a.from === b.a.from && a.a.to === b.a.to && a.b.from === b.b.from && a.b.to === b.b.to
+
+/** The changes drawn by the editor: the one gone to last, how to go to one, and their marks beside the scroll bar. */
+export function useBlocks(editor: RefObject<DiffHandle | null>, box: RefObject<HTMLDivElement | null>, blocks: Block[]) {
+  const [at, setAt] = useState(-1)
+  const scrollTo = (index: number) => {
+    const place = editor.current?.drawn()[index], view = box.current
+    if (!place || !view) return
+    setAt(index)
+    // Lines never drawn have an estimated height: again once those around are drawn.
+    view.scrollTop = place.top - view.clientHeight / 3
+    requestAnimationFrame(() => { const again = editor.current?.drawn()[index]; if (again) view.scrollTop = again.top - view.clientHeight / 3 })
+  }
+  useEffect(() => { if (at >= blocks.length) setAt(-1) }, [blocks, at])
+  const marks = useCallback((view: HTMLElement): Mark[] => (editor.current?.drawn() ?? []).map(({ block, top, bottom }) => {
+    const { a, b } = blocks[block] ?? { a: { from: 0, to: 0 }, b: { from: 0, to: 0 } }, total = view.scrollHeight
+    return { block, top: Math.min(1, Math.max(0, top / total)), height: (bottom - top) / total, kind: a.to > a.from ? b.to > b.from ? 'both' : 'del' : 'add' }
+  }), [blocks])
+  return { at, scrollTo, marks }
+}
+
+/** The changes of the file as it is now, edited in place: the text, its unsaved changes and Save are those of the file's
+ * own tab (`shown`, from FileViewer). A change is put back in the file as saved, so not while there is unsaved text. */
+function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, note, failure, refocus, onRevertAll, onRevert, onView, onTyped }: {
+  shown: ShownFile; data: Revision; diff: RefObject<DiffHandle | null>; name: string; path: string; DiffEditor: NonNullable<Awaited<ReturnType<typeof loadDiffEditor>>>
+  busy: boolean; note: string; failure: string; refocus: RefObject<number | null>
+  onRevertAll?: () => void; onRevert?: (block: number) => void
+  onView: (line: number | null) => void; onTyped: () => void
+}) {
+  const { box, file, text, dirty } = shown
+  const [layout, setLayout] = useState(chosenLayout)
+  const { split, room } = useSplit(box, null, layout)
+  const choose = (value: Layout) => { setLayout(value); try { localStorage.setItem(LAYOUT, value) } catch { /* for this file only */ } }
+  // The changes of the file as last read, once it is the one the server compared.
+  const read = !!file && file.sha256 === data.digest
+  const compared = useMemo(() => data.compared === 'now' ? comparedIn(data.rows!, read ? file.text! : null) : null, [data, read, file?.text])
+  const first = useRef<Compared | null>(null)  // the version before is the same in all
+  if (!first.current && file) first.current = compared
+  const matched = read && !dirty && !!compared
+  const [blocks, setBlocks] = useState<Block[]>([])
+  // Refused with unsaved text: it is not in what the server compares, and would be lost or left out without a word.
+  const [held, setHeld] = useState(false)
+  useEffect(() => { if (!dirty) setHeld(false) }, [dirty])
+  const revertBlock = (block: Block) => {
+    if (dirty) { setHeld(true); return }
+    const index = matched && !busy ? compared.blocks.findIndex((item) => sameLines(item, block)) : -1
+    if (index >= 0) onRevert!(index)
+  }
+  const { at, scrollTo, marks } = useBlocks(editor, box, blocks)
+  // A change put back: the focus its button had goes to the next one, which now has its number, or to the document.
+  useEffect(() => {
+    const block = refocus.current
+    if (busy || block === null || !matched) return
+    refocus.current = null
+    if (document.activeElement !== document.body && !box.current?.contains(document.activeElement)) return
+    if (!editor.current?.focusRevert(block)) shown.editor.current?.focus()
+  }, [busy, matched, blocks])
+  const added = blocks.reduce((sum, { b }) => sum + b.to - b.from, 0), removed = blocks.reduce((sum, { a }) => sum + a.to - a.from, 0)
+  const meta = <>{shown.state && <><span className="file-view-state-inline">{shown.state}</span>{' · '}</>}
+    {blocks.length > 0 && <><ChangesNav at={at} count={blocks.length} go={scrollTo} />{' · '}</>}
+    <span className="changes-added">+{added}</span> <span className="changes-removed">−{removed}</span>
+    {' · '}{plural(added + removed, 'line')} changed · {ago(data.created)}<span className="sr-only" role="status">{shown.state}</span></>
+  return <>
+    <ViewerHead name={'Changes to ' + name} title={path} meta={meta} onClose={closeFile} tools={<>
+      <LayoutChoice {...{ split, room, choose }} />
+      {shown.saveButton}
+      <button type="button" className="btn btn-quiet btn-small" title="Open the file in its own tab" onClick={() => onView(null)}>View file</button>
+      {onRevertAll && <button type="button" className="btn btn-small" disabled={busy} onClick={() => dirty ? setHeld(true) : onRevertAll()}
+        title="Put the file back as it was before all these changes">Revert all</button>}
+    </>} />
+    <div className="changes-body">
+      <div ref={box} className="file-view changes-view" role="region" aria-label="The document with its changes">
+        <ErrorNote>{failure}</ErrorNote>
+        {shown.notices}
+        {held && <p className="warning-note" role="alert">You have unsaved text in this file. Save it first, then put changes back.</p>}
+        {note && <p className="changes-state">{note}</p>}
+        {data.compared === 'now' ? stateNote(data) : <p className="changes-state">{data.current === 'missing' ? 'The file is no longer in the folder. Your text is still here.'
+          : 'The saved file is the version before these changes again.'}</p>}
+        {data.summary && <details className="work-fold changes-summary"><summary>What changed, in words</summary><Markdown>{data.summary}</Markdown></details>}
+        {file && first.current ? <DiffEditor split={split} name={file.name} value={text} disk={file.text} readOnly={!file.editable} handle={shown.editor} diff={editor} conflicts={file.path}
+            compared={first.current} server={matched ? compared.blocks : null} onBlocks={setBlocks}
+            onRevert={onRevert ? revertBlock : undefined} onChange={(next) => { onTyped(); shown.onText(next) }} onSyncClick={onView} onNumber={shown.comment} />
+          : file ? <DiffView rows={data.rows!} path={data.path} /> : !failure && <Loading />}
+      </div>
+      <OverviewRuler scroller={box} marks={marks} drawn={blocks} reverted={NONE} />
+    </div>
+    {shown.reply}
+  </>
+}
+
+/** The arrows from one change to the next, and the place among them. */
+export const ChangesNav = ({ at, count, go }: { at: number; count: number; go: (index: number) => void }) => <><span className="changes-nav" role="group" aria-label="Go to a change">
+  <button type="button" className="icon-btn changes-nav-up" aria-label="Previous change" title="Previous change"
+    disabled={at <= 0} onClick={() => go(at - 1)}><ChevronIcon size={15} /></button>
+  <button type="button" className="icon-btn changes-nav-down" aria-label="Next change" title="Next change"
+    disabled={at >= count - 1} onClick={() => go(at + 1)}><ChevronIcon size={15} /></button>
+</span>{' '}<span role="status">{at < 0 ? plural(count, 'change') : `Change ${at + 1} of ${count}`}</span></>
+
+export type Mark = { block: number; top: number; height: number; kind: 'add' | 'del' | 'both' }
+
+/** The changes drawn in the table, in fractions of the whole panel. */
+function tableMarks(box: HTMLElement): Mark[] {
+  const total = box.scrollHeight, origin = box.getBoundingClientRect().top - box.scrollTop
+  const found = new Map<number, { top: number; bottom: number; add: boolean; del: boolean }>()
+  box.querySelectorAll<HTMLElement>('tr[data-block]').forEach((row) => {
+    const block = Number(row.dataset.block)
+    const rect = row.getBoundingClientRect()
+    const mark = found.get(block) || { top: rect.top - origin, bottom: rect.bottom - origin, add: false, del: false }
+    mark.top = Math.min(mark.top, rect.top - origin)
+    mark.bottom = Math.max(mark.bottom, rect.bottom - origin)
+    if (row.classList.contains('diff-add') || row.classList.contains('diff-has-add')) mark.add = true
+    if (row.classList.contains('diff-del') || row.classList.contains('diff-has-del')) mark.del = true
+    found.set(block, mark)
+  })
+  return [...found].map(([block, mark]) => ({ block, top: Math.min(1, Math.max(0, mark.top / total)), height: (mark.bottom - mark.top) / total,
+    kind: mark.add && mark.del ? 'both' : mark.add ? 'add' : 'del' }))
+}
 
 /** Beside the scroll bar, a mark where each changed block is (green added, red removed, both for a replacement), at its
  * place in the whole panel, and a box for the part on screen. It works as a scroll bar: a click anywhere on it brings
  * that point of the document to the middle of the panel, and dragging along it scrolls. The header's arrows do the
  * same from the keyboard. */
-const OverviewRuler = memo(function OverviewRuler({ scroller, rows, reverted }: { scroller: RefObject<HTMLDivElement | null>; rows: DiffRow[]; reverted: number[] | 'all' }) {
+export const OverviewRuler = memo(function OverviewRuler({ scroller, marks: find, drawn, reverted }: { scroller: RefObject<HTMLDivElement | null>; reverted: number[] | 'all'
+  marks: (box: HTMLElement) => Mark[]
+  /** What the marks are of: measured again when it is another. */
+  drawn: unknown }) {
   const [marks, setMarks] = useState<Mark[]>([])
   const [view, setView] = useState({ top: 0, height: 1 })
   useLayoutEffect(() => {
     const box = scroller.current
     if (!box) return
     const measure = () => {
-      const total = box.scrollHeight
-      if (!total) return
-      const origin = box.getBoundingClientRect().top - box.scrollTop
-      const found = new Map<number, { top: number; bottom: number; add: boolean; del: boolean }>()
-      box.querySelectorAll<HTMLElement>('tr[data-block]').forEach((row) => {
-        const block = Number(row.dataset.block)
-        const rect = row.getBoundingClientRect()
-        const mark = found.get(block) || { top: rect.top - origin, bottom: rect.bottom - origin, add: false, del: false }
-        mark.top = Math.min(mark.top, rect.top - origin)
-        mark.bottom = Math.max(mark.bottom, rect.bottom - origin)
-        if (row.classList.contains('diff-add') || row.classList.contains('diff-has-add')) mark.add = true
-        if (row.classList.contains('diff-del') || row.classList.contains('diff-has-del')) mark.del = true
-        found.set(block, mark)
-      })
-      setMarks([...found].map(([block, mark]) => ({ block, top: Math.min(1, Math.max(0, mark.top / total)), height: (mark.bottom - mark.top) / total,
-        kind: mark.add && mark.del ? 'both' : mark.add ? 'add' : 'del' })))
+      if (box.scrollHeight) setMarks(find(box))
     }
     // The part of the document on screen, for the box over the marks.
     const visible = () => setView(box.scrollHeight ? { top: box.scrollTop / box.scrollHeight, height: box.clientHeight / box.scrollHeight }
@@ -321,7 +500,7 @@ const OverviewRuler = memo(function OverviewRuler({ scroller, rows, reverted }: 
     for (const child of Array.from(box.children)) observer.observe(child)
     box.addEventListener('scroll', visible, { passive: true })
     return () => { cancelAnimationFrame(frame); observer.disconnect(); box.removeEventListener('scroll', visible) }
-  }, [scroller, rows, reverted])
+  }, [scroller, find, drawn, reverted])
   // The point under the pointer, as a fraction of the strip, comes to the middle of the panel.
   const jump = (event: ReactPointerEvent<HTMLDivElement>) => {
     const box = scroller.current
@@ -388,7 +567,7 @@ const Line = memo(function Line({ type, old, now, block, html, action }: {
   // `data-now`: the line's number in the file as it is now (a removed line has none), for Reply (FileQuote.tsx).
   return <tr className={'diff-line diff-' + type} data-block={block} data-now={type === 'del' ? undefined : now ?? undefined}>
     <td className="diff-number">{old ?? ''}</td>
-    <td className="diff-number">{now ?? ''}</td>
+    <td className={'diff-number' + (type === 'del' ? '' : ' diff-now')}>{now ?? ''}</td>
     <td className="diff-text" data-version={type === 'del' ? 'old' : type === 'add' ? 'new' : 'both'}>
       <span className="diff-sign" aria-hidden="true">{SIGN[type]}</span>
       {SAID[type] && <span className="sr-only">{SAID[type]}</span>}
@@ -400,7 +579,7 @@ const Line = memo(function Line({ type, old, now, block, html, action }: {
 type Side = { type: 'context' | 'del' | 'add'; number: number | null; html: string }
 
 const sideCells = (side: Side | undefined, version: Version, action?: ReactNode) => side ? <>
-  <td className={'diff-number diff-' + side.type}>{side.number ?? ''}</td>
+  <td className={'diff-number diff-' + side.type + (version === 'new' ? ' diff-now' : '')}>{side.number ?? ''}</td>
   <td className={'diff-text diff-' + side.type} data-version={version}><span className="diff-sign" aria-hidden="true">{SIGN[side.type]}</span>
     {SAID[side.type] && <span className="sr-only">{SAID[side.type]}</span>}
     <span className="diff-code" dangerouslySetInnerHTML={{ __html: side.html }} />{action}</td>
@@ -431,6 +610,10 @@ function pickVersion(event: ReactMouseEvent<HTMLTableElement>) {
   event.currentTarget.dataset.copy = version
 }
 
+/** The changes from one text to another, to read. */
+export const DiffView = ({ rows, path }: { rows: DiffRow[]; path: string }) =>
+  <DiffTable rows={rows} path={path} reverted={NONE} busy={false} split={false} onLine={() => {}} onJump={() => {}} onCopyNotice={() => {}} />
+
 /** "lines 12–14" or "line 12", for the name of a block's Revert. */
 const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]}–${numbers[numbers.length - 1]}` : `line ${numbers[0]}`
 
@@ -439,12 +622,14 @@ const lineSpan = (numbers: number[]) => numbers.length > 1 ? `lines ${numbers[0]
  * of unchanged lines the server folded opens from either end, FOLD_STEP lines at a time, while its text was sent, and
  * its Hide folds it again. `split`: side by side, the version before left and the file now right, a block's removed
  * and added lines face to face (the place of a line one side has alone is hatched on the other). */
-const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split, onLine, onJump, onCopyNotice }: {
+const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRevert, busy, split, onLine, onNumber, onJump, onCopyNotice }: {
   rows: DiffRow[]; path: string; reverted: number[] | 'all'; current?: number; onRevert?: (block: number) => void; busy: boolean
   /** Side by side: the version before on the left, the version after on the right. */
   split: boolean
   /** A click on a line: its number after the changes (none for a removed line). */
   onLine: (line: number | null) => void
+  /** The number of a line of the file as it is now pressed, or under the pointer (`press` false): whether it takes a comment. */
+  onNumber?: (cell: Element, press: boolean) => boolean
   /** Cmd+click (Ctrl+click) on a line: the file opened in the viewer at that line (a removed line: the file). */
   onJump: (line: number | null) => void
   onCopyNotice: (notice: 'copy' | null) => void
@@ -560,7 +745,15 @@ const DiffTable = memo(function DiffTable({ rows, path, reverted, current, onRev
   }
   return <div className="diff-scroll">
     <table className={'diff-table' + (split ? ' diff-table-split' : '')} onCopy={copy}
+      onMouseOver={(event) => {
+        const cell = onNumber && event.target instanceof HTMLElement && event.target.closest<HTMLElement>('.diff-now')
+        if (!cell) return
+        const takes = onNumber(cell, false)
+        cell.title = takes ? `Comment on line ${cell.textContent}` : ''
+        cell.classList.toggle('diff-commented', takes)
+      }}
       onMouseDown={(event) => {
+        if (!event.button && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && onNumber?.(event.target as Element, true)) { event.preventDefault(); return }
         pickVersion(event)
         onLine(clickedLine(event.target))
       }}

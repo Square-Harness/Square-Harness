@@ -267,7 +267,7 @@
 .topbar-title .history-mark { width: 26px; height: 26px; font-size: 18px; }
 .topbar-title .brand-mark { width: 26px; height: 26px; }
 .connection { flex: none; padding: 7px 128px 7px 16px; font-size: 12px; background: var(--ochre-soft); border-bottom: 1px solid var(--line); }
-@media (max-width: 760px) { .connection { padding-right: 16px; } }
+@media (max-width: 639px) { .connection { padding-right: 16px; } }
 .connection-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--ink-soft); }
 /* A preference file cannot be read (Memory.tsx PreferenceWarning): shown until it is fixed. */
 .preference-warning { background: var(--ochre-soft); }
@@ -290,18 +290,18 @@
 .side-spine .history-mark { width: 22px; height: 22px; border-radius: 4px; font-size: 16px; }
 .side-spine .brand-mark { width: 22px; height: 22px; }
 
-@media (min-width: 761px) {
+@media (min-width: 640px) {
   .list-hidden .sidebar { width: 0; border-right-width: 0; visibility: hidden; transition: width 0.22s ease, visibility 0s linear 0.22s; }
 }
 /* Folded for the notebook, the list opens from its spine over the page, as on a phone. */
-@media (min-width: 761px) and (max-width: 1199px) {
+@media (min-width: 640px) and (max-width: 1199px) {
   .list-hidden .nav-open .sidebar {
     position: fixed; inset: 0 auto 0 0; z-index: 50; width: 264px; visibility: visible; border-right-width: 1px;
     box-shadow: var(--shadow-lg); transition: none;
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 639px) {
   .page-actions { top: calc(6px + env(safe-area-inset-top)); right: 10px; }
   .page-actions > button { min-height: 36px; }
   .main:has(.share-open) .feedback-open span { display: none; }
@@ -665,7 +665,7 @@ select {
 .job-navigation { flex: none; padding: 6px 16px; background: var(--paper-2); border-bottom: 1px solid var(--line); }
 .job-navigation .btn { gap: 8px; }
 .job-navigation .back-link { min-height: 40px; padding: 0 12px; font-size: 17px; }
-@media (max-width: 760px) { .job-navigation { padding: 4px 10px; } }
+@media (max-width: 639px) { .job-navigation { padding: 4px 10px; } }
 
 /* Workspace files: the explorer ("See my files", "Attach from the workspace") and the composer's attach menu. */
 .folder-actions { justify-content: flex-start; }
@@ -748,16 +748,23 @@ select {
 .file-view-title h1 { margin: 0; font: 600 20px/28px var(--font-text); overflow-wrap: anywhere; }
 .file-view-title p { margin: 2px 0 0; }
 .file-view-state { min-width: 96px; text-align: right; }
+.file-view-readonly { padding: 1px 8px; border: 1px solid var(--line-strong); border-radius: 999px; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.file-view-fixed { margin: 8px 0; }
+.file-view-conflict > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.file-view.file-view-comparing > :not(.file-view-head, .warning-note, .error-note, .file-view-compare) { display: none; }
 .file-view-compile { margin: 10px 0; font-size: 14px; }
 .file-view-compile p { margin: 0; }
 .file-view-compile ul { margin: 6px 0 0; padding-left: 20px; }
 .file-view-compile li { margin: 2px 0; }
+.file-view-compile summary { color: var(--text-2); font-size: 13px; cursor: pointer; }
+.file-view-compile code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.main-choices { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+.main-choices .btn { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
+.main-choices [aria-current] { border-color: var(--ink); }
+.main-other { margin: 12px 0; color: var(--text-2); font-size: 14px; }
 .file-view-frame { flex: 1 1 0; width: 100%; min-height: 320px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .file-view-image { flex: 1; display: grid; place-items: start center; }
 .file-view-image img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
-.file-view-editor { flex: 1 1 0; width: 100%; min-height: 240px; box-sizing: border-box; padding: 14px 16px; resize: none;
-  border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); color: var(--text); font: 14px/20px var(--font-mono); tab-size: 4; }
-.file-view-editor:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
 .file-view-markdown { max-width: var(--measure); padding: 12px 16px; border: 1px solid transparent; border-radius: 6px; cursor: text; }
 .file-view-markdown:hover { border-color: var(--line); background: var(--sheet); }
 .file-view-markdown:focus-visible { outline: 2px solid var(--focus); }
@@ -778,7 +785,7 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .result-document { max-width: var(--measure); padding: 4px 4px 12px; }
 .file-panel-dragging iframe { pointer-events: none; }
 @media (max-width: 1199px) { .work-panel.file-panel { width: min(760px, 92vw); } }
-@media (max-width: 760px) { .work-panel.file-panel { width: 100%; } }
+@media (max-width: 639px) { .work-panel.file-panel { width: 100%; } }
 @media (max-width: 560px) {
   .file-view { padding: 14px 16px; }
   .ws-file-view { display: none; }
@@ -979,6 +986,16 @@ p.side-nest { margin-top: 4px; padding-top: 2px; padding-bottom: 2px; }
    it end with their ellipsis before it instead of running beneath it. */
 .side-chat-row.side-item-active > .side-item, .side-chat-row:hover > .side-item, .side-chat-row:focus-within > .side-item { padding-right: 38px; }
 .project-row:focus-within .project-count { visibility: hidden; }
+/* Personalization: the keyboard shortcuts, one ruled row each. */
+.shortcuts { min-height: 220px; }
+.shortcut { display: flex; align-items: center; gap: 12px; min-height: 48px; border-bottom: 1px solid var(--line); }
+.shortcut > span { flex: 1; min-width: 0; }
+.shortcut-keys { flex: none; min-width: 76px; min-height: 32px; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--text); font: var(--ui); font-weight: 600; cursor: pointer; }
+.shortcut-keys:hover { background: var(--hover); }
+.shortcut-keys:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.shortcut-keys-on { background: var(--ink-soft); color: var(--ink); }
+.modal-body .shortcuts-message { min-height: 1.5em; margin: 14px 0 6px; }
+
 /* Personalization: the background as small figures at rest in the ink, then its place and its movement. */
 .figure-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
 .figure-choices-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }

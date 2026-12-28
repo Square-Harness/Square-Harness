@@ -110,7 +110,7 @@
 .agent-lane-copy > .agent-document-actions { margin-top: .4rem; }
 .agent-observations > summary { cursor: pointer; color: var(--text-2); font: 600 14px/20px var(--font-ui); padding: .3rem 0; }
 .agent-observations[open] > summary { margin-bottom: .35rem; }
-@media(max-width: 760px) {
+@media(max-width: 639px) {
   .agent-lane { grid-template-columns: 23px minmax(0, 1fr); }
   .agent-lane > .agent-cover { width: 23px; height: 26px; }
   .agent-state { grid-column: 2; justify-self: start; }

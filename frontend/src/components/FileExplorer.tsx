@@ -8,7 +8,7 @@ import { useApp, useTick } from '../store'
 import { closeFile, filesDeleted, openFile, useRoute } from '../router'
 import { BackIcon, CheckIcon, ChevronIcon, DownloadIcon, FileIcon, FolderIcon, PaperclipIcon, TrashIcon } from './Icons'
 import { ErrorNote, Loading, Modal } from './common'
-import { dropDraft } from '../views/FileView'
+import { dropDraft } from '../fileDrafts'
 import { isImagePath } from './ImageAttachments'
 
 /** A file's name and extension, the extension kept whole for archives (.tar.gz). */

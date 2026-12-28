@@ -122,6 +122,61 @@ def plain_error(message):
     return (message or '').strip()
 
 
+# What pdfTeX, LaTeX and its packages print. The formats of their messages, not the words of a user.
+_CAUSES = (
+    (re.compile(r'fontspec.*(?:requires|XeTeX|LuaTeX)|requires? (?:either )?(?:XeTeX|LuaTeX|XeLaTeX|LuaLaTeX)|cannot-use-pdftex', re.I),
+     lambda m: 'This document needs LuaLaTeX or XeLaTeX. Square uses pdfLaTeX.'),
+    (re.compile(r'^Missing \$ inserted'), lambda m: 'A formula is not between $ signs, or a $ is missing.'),
+    (re.compile(r'^(?:Runaway argument|File ended while scanning use of (\S+)|Paragraph ended before (\S+) was complete)'),
+     lambda m: 'A brace { is not closed' + (f', in the argument of {(m[1] or m[2]).rstrip(".")}.' if m[1] or m[2] else '.')),
+    (re.compile(r'^(?:Too many \}\'s|Extra \}, or forgotten)'), lambda m: 'There is one closing brace } too many.'),
+    (re.compile(r"\\begin\{([^{}]+)\} on input line (\d+) ended by \\end\{([^{}]+)\}"),
+     lambda m: f'\\begin{{{m[1]}}}, line {m[2]}, is not closed before \\end{{{m[3]}}}.'),
+    (re.compile(r'Environment (\S+) undefined'), lambda m: f'The environment {m[1]} is not defined: its package may be missing.'),
+    (re.compile(r'^TeX capacity exceeded'), lambda m: 'LaTeX ran out of room: a file or a command may include itself without end.'),
+    (re.compile(r'^Emergency stop|\*\*\* \(job aborted, no legal \\end found\)'),
+     lambda m: 'The document stops before \\end{document}: that line, or a closing brace, may be missing.'),
+    (re.compile(r'Package minted Error|requires? .*-?shell-escape|You must invoke LaTeX with the', re.I),
+     lambda m: 'This package runs another program (minted, for example), which Square does not allow from a document.'),
+)
+_COMMAND = re.compile(r'(\\(?:[A-Za-z@]+|.))\s*$')
+
+
+def undefined_command(log):
+    """(line, command) of the first unknown command: TeX breaks its line just after it, on `l.6 text \\foo`."""
+    at = log.find('Undefined control sequence')
+    if at < 0:
+        return None
+    found = re.search(r'^(?:<[^<>\n]*>|l\.\d+) ?(.*)$', log[at:], re.M)
+    line = re.search(r'^l\.(\d+) ', log[at:], re.M)
+    command = found and _COMMAND.search(found[1])
+    return (int(line[1]), command[1]) if line and command else None
+
+
+def explain(message, log='', line=None):
+    """The cause of an error of LaTeX in plain words, '' for one that is not among the common ones: its own text then
+    stands alone. For the file viewer, which always shows that text too."""
+    if re.search(r"-eps-converted-to\.pdf['’] not found|Unknown graphics extension: \.eps", message):
+        return 'EPS images need another program, which Square does not run. Save this image as PDF.'
+    name = missing_file(message)
+    if name:
+        suffix = '.' + name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+        if suffix in ('.sty', '.cls'):
+            what = 'package' if suffix == '.sty' else 'document class'
+            return f'The {what} {name.rsplit(".", 1)[0]} is not installed here.'
+        return f'The file {name} was not found.'
+    if message.startswith('Undefined control sequence'):
+        found = undefined_command(log)
+        return f'Unknown command {found[1]}: a typing mistake, or the package that defines it is missing.' \
+            if found and line in (None, found[0]) else 'Unknown command: a typing mistake, or the package that defines it is missing.'
+    return next((said(match) for pattern, said in _CAUSES if (match := pattern.search(message))), '')
+
+
+def fatal_cause(log):
+    """What a package says when it stops LaTeX itself: that error is in the package's own file, never in the document."""
+    return next((line for line in re.findall(r'^(?:! |\S+:\d+: )(.*(?:Fatal|Critical) Package .*|.*cannot-use-pdftex.*)$', log, re.M)), '')
+
+
 _LOG_REFERENCE = re.compile(r"(Reference|Citation) [`'‘]([^'’\n]+)['’] on page \S+ undefined(?: on input line (\d+))?")
 _LOG_LABEL = re.compile(r"Label [`'‘]([^'’\n]+)['’] multiply defined")
 _LOG_GLYPH = re.compile(r'Missing character: There is no (\S+)')

@@ -23,10 +23,10 @@ import { experimentChart, experimentImage } from '../artifacts'
 import { ChartBlock, RunChart, chartFence, hasChartImage } from './Chart'
 import { EmailDraft, emailFence } from './EmailDraft'
 import { api, REFRESH_CITATIONS, type DocumentCitation } from '../api'
-import { citationChat, citationTarget, openViewer, useRoute, viewerHref, type ViewerTarget } from '../router'
+import { citationChat, citationTarget, openViewer, parse, useRoute, viewerHref, type ViewerTarget } from '../router'
+import { FolderBase, linkedImage, linkedTarget, mayBeLinked, ReplyFolder } from '../linkedFile'
 import { folderVersion } from '../format'
 import { fileName, linkTarget, type Place } from '../links'
-import { viewerNotes } from '../resultPlaces'
 import { getState } from '../store'
 import { CopyButton, useLoad } from './common'
 import { CreateFile } from './BlockFile'
@@ -75,31 +75,64 @@ function MarkdownLink({ href, base, children, ...props }: AnchorProps & { base: 
 }
 
 /** A file of the open folder, opened in the viewer beside the text as a citation is. Its address can still be opened
- * in another tab or copied. In a reply, the desktop app looks for data-file in the conversation's linked folder first. */
+ * in another tab or copied. In the desktop app, a link of a reply is first looked for in the linked folder. */
 function FileLink({ path, lines, page, title, children, ...props }: AnchorProps & { path: string } & Place) {
   const route = useRoute()
-  const jobs = useContext(ReportJobs)
+  const base = useContext(FolderBase), reply = useContext(ReplyFolder), jobs = useContext(ReportJobs)
   // A report names the source relative to the open folder. The viewer
   // expects the full path, even if a place lookup fails or opens in a new tab.
-  const folder = jobs.length ? getState().status?.workspace_path : ''
-  const target: ViewerTarget = { kind: 'file', path: folder ? folder + '/' + path : path,
-    ...(lines && { lines }), ...(page && { place: { page, y: 0 } }) }
+  const workspace = jobs.length ? getState().status?.workspace_path : ''
+  const place = { ...(lines && { lines }), ...(page && { place: { page, y: 0 } }) }
+  const target: ViewerTarget = base === null ? { kind: 'file', path: workspace ? workspace + '/' + path : path, ...place } : { kind: 'folder', path, folder: base, ...place }
   const at = lines ? (lines.end > lines.start ? `, lines ${lines.start}–${lines.end}` : `, line ${lines.start}`) : page ? `, page ${page}` : ''
-  return <a {...props} href={viewerHref(route, target)} data-file={path} title={title || path + at} onClick={event => {
+  return <a {...props} href={viewerHref(route, target)} title={title || path + at} onClick={event => {
+    if (base === null && mayBeLinked(reply) && !jobs.length) {
+      event.preventDefault()
+      event.stopPropagation()
+      const chat = route.id
+      void linkedTarget(path, reply).then(({ target, note }) => { if (parse(window.location.hash).id === chat) openViewer({ ...target, ...place }, { note }) })
+      return
+    }
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     event.stopPropagation()
     if (!at || !jobs.length) { openViewer(target); return }
     // A report names the lines of the version it read: the file opens where they are now.
     api.reportPlace(path, jobs, lines).then((now) => {
-      viewerNotes.set(now.path, { text: now.state === 'edited' ? 'These lines were edited after the report.'
-        : now.state === 'removed' ? 'The lines the report speaks of are no longer in this file. They stood here.' : '' })
-      openViewer({ ...target, path: now.path, ...(now.start && now.end && { lines: { start: now.start, end: now.end } }) })
-    }, () => {
-      viewerNotes.set(target.path, { text: 'The current location could not be verified. Showing the original position.' })
-      openViewer(target)
-    })
+      const note = now.state === 'edited' ? 'These lines were edited after the report.'
+        : now.state === 'removed' ? 'The lines the report speaks of are no longer in this file. They stood here.' : ''
+      openViewer({ ...target, path: now.path, ...(now.start && now.end && { lines: { start: now.start, end: now.end } }) }, { note, reread: true })
+    }, () => openViewer(target, { note: 'The current location could not be verified. Showing the original position.', reread: true }))
   }}>{children}</a>
+}
+
+/** An image that a reply, or a file of the linked folder, shows: drawn when the linked folder has it, once it comes near
+ * the screen; `children`, its link, otherwise. */
+function LinkedImage({ path, alt, children }: { path: string; alt?: string; children: ReactNode }) {
+  const base = useContext(FolderBase), reply = useContext(ReplyFolder), route = useRoute()
+  const folder = base ?? reply
+  const place = useRef<HTMLSpanElement>(null)
+  const [image, setImage] = useState<{ url: string; folder: string } | null>(null)
+  useEffect(() => {
+    setImage(null)
+    if (!mayBeLinked(folder) || !place.current) return
+    let active = true
+    const observer = new IntersectionObserver(seen => {
+      if (!seen.some(entry => entry.isIntersecting)) return
+      observer.disconnect()
+      linkedImage(path, folder).then(found => { if (active) setImage(found) }, () => { /* its link stays */ })
+    }, { rootMargin: '100% 0px' })
+    observer.observe(place.current)
+    return () => { active = false; observer.disconnect() }
+  }, [path, folder])
+  if (!mayBeLinked(folder)) return children
+  if (!image) return <span ref={place}>{children}</span>
+  const target: ViewerTarget = { kind: 'folder', path, folder: image.folder }
+  return <a href={viewerHref(route, target)} title={path + ' · linked folder'} onClick={event => {
+    event.preventDefault()
+    event.stopPropagation()
+    openViewer(target)
+  }}><img className="experiment-inline" src={image.url} alt={alt || fileName(path)} /></a>
 }
 
 export function SourceLink({ token, label }: { token: string; label: ReactNode }) {
@@ -414,10 +447,12 @@ export const Markdown = memo(function Markdown({ children, className, onCite, fl
         : <RunChart url={src} caption={alt || undefined} />
       if (experimentImage(src)) return <img className="experiment-inline" src={src} alt={alt || 'Sandbox figure'} loading="lazy" />
       // A file of this folder or of a run that the text does not draw (a PDF, an image of the folder): a link opens it.
-      const kind = linkTarget(src, linkBase).kind
-      if (kind === 'file' || kind === 'run') {
+      const target = linkTarget(src, linkBase)
+      if (target.kind === 'file' || target.kind === 'run') {
         const label = alt || fileName(src)
-        return unlinked ? <>{label}</> : <MarkdownLink href={src} base={linkBase}>{label}</MarkdownLink>
+        if (unlinked) return <>{label}</>
+        const link = <MarkdownLink href={src} base={linkBase}>{label}</MarkdownLink>
+        return target.kind === 'file' && !inline ? <LinkedImage path={target.path} alt={alt}>{link}</LinkedImage> : link
       }
       return <span className="img-alt">(image{alt ? `: ${alt}` : ''} not loaded)</span>
     },
