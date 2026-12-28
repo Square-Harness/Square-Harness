@@ -7,14 +7,14 @@ import { hasFolder } from '../folder'
 
 let Editor: typeof import('./CodeMirrorEditor').default | undefined
 let Follow: typeof import('./Follow').default | undefined  // in the desktop app only
-let Conflicts: typeof import('./Conflicts').default | undefined  // the same
+let Conflicts: typeof import('./Conflicts').default | undefined
 
 /** Loads the editor's code, with the first text file opened and not with the page. The viewer waits for it before it shows
  * the file: a <Suspense> would hold the editor back for the 300 ms React keeps a placeholder on screen. */
 export async function loadEditor() {
   if (Editor) return
   const follow = hasFolder() ? import('./Follow').then((module) => { Follow = module.default }, () => { /* the editor does without */ }) : null
-  const conflicts = hasFolder() ? import('./Conflicts').then((module) => { Conflicts = module.default }, () => { /* the same */ }) : null
+  const conflicts = import('./Conflicts').then((module) => { Conflicts = module.default }, () => { /* the same */ })
   try { Editor = (await import('./CodeMirrorEditor')).default; await follow; await conflicts } catch { /* FileEditor says so; the next file tries again */ }
 }
 

@@ -1936,7 +1936,9 @@ refused with a short message and the buttons redraw to the current state.
   (those the PDF marks closed start closed), and clicking an entry brings its
   heading to the top. It stays open until you click the button again or press
   Escape. A PDF without an outline has no button.
-  Closing or leaving an editor with unsaved changes asks first.
+  A **●** on its tab marks a file with unsaved changes. Closing or leaving it asks first:
+  **Save**, **Don't save** or **Cancel**. If the file changed on disk meanwhile, **Merge** puts
+  both versions together, as for a file of the linked folder.
   Text files are best saved as UTF-8. Older files in Latin-1 or
   Windows-1252 (accents saved by an older editor) are read too. For a TeX
   source the reader respects a declared encoding such as `\usepackage[…]{inputenc}`.

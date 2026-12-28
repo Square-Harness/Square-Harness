@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// What cannot be put back is asked about first. A browser has its own question. The desktop app has none: its window
-// answers `window.confirm` at once, without showing it, with a promise that reads as a yes. There the page asks
-// (components/Agree.tsx).
+// What cannot be put back is asked about first. A browser has its own question, but it cannot offer to save: the page asks
+// (components/Agree.tsx) when files would lose their text. In the desktop app it always asks: that window answers
+// `window.confirm` at once, without showing it, with a promise that reads as a yes.
 
 import { useSyncExternalStore } from 'react'
 
@@ -17,9 +17,9 @@ const listeners = new Set<() => void>()
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 const put = (next: Asked | null) => { asked = next; listeners.forEach((listener) => listener()) }
 
-/** Runs `then` once the reader agrees: before this returns in a browser, later in the app. Not agreed: nothing. */
+/** Runs `then` once the reader agrees: before this returns when the browser asks, later when the page does. Not agreed: nothing. */
 export function agree(question: Question, then: () => void) {
-  if (globalThis.customElements?.get('square-commands')) put({ ...question, then })
+  if (question.unsaved || globalThis.customElements?.get('square-commands')) put({ ...question, then })
   else if (window.confirm(question.text)) then()
 }
 export const closeQuestion = () => put(null)

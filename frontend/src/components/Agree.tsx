@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// The question of agree.ts, in the desktop app: the button that agrees, Cancel, and Save when a file would lose its text.
+// The question of agree.ts, when the page asks it: the button that agrees, Cancel, and Save when a file would lose its text.
 
 import { useState } from 'react'
 import { closeQuestion, useQuestion, type Question } from '../agree'

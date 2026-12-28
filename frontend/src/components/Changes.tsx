@@ -433,7 +433,7 @@ function LiveChanges({ shown, data, diff: editor, name, path, DiffEditor, busy, 
         {data.compared === 'now' ? stateNote(data) : <p className="changes-state">{data.current === 'missing' ? 'The file is no longer in the folder. Your text is still here.'
           : 'The saved file is the version before these changes again.'}</p>}
         {data.summary && <details className="work-fold changes-summary"><summary>What changed, in words</summary><Markdown>{data.summary}</Markdown></details>}
-        {file && first.current ? <DiffEditor split={split} name={file.name} value={text} disk={file.text} readOnly={!file.editable} handle={shown.editor} diff={editor}
+        {file && first.current ? <DiffEditor split={split} name={file.name} value={text} disk={file.text} readOnly={!file.editable} handle={shown.editor} diff={editor} conflicts={file.path}
             compared={first.current} server={matched ? compared.blocks : null} onBlocks={setBlocks}
             onRevert={onRevert ? revertBlock : undefined} onChange={(next) => { onTyped(); shown.onText(next) }} onSyncClick={onView} onNumber={shown.comment} />
           : file ? <DiffView rows={data.rows!} path={data.path} /> : !failure && <Loading />}

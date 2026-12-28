@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-// The conflicts of a merge in a file of the linked folder: above each one, the buttons that keep a side or both. They only
+// The conflicts of a merge in a file: above each one, the buttons that keep a side or both. They only
 // edit the text, as typing does: Cmd+Z takes a choice back, and Save writes it. Beside the editor of a file
-// (FileEditor.tsx), in the desktop app only, and only while Git says that the file is in conflict: the same marks in
-// another text are just text. A rebase stays in the terminal: there Git swaps the two sides. The same buttons settle what
-// a merge of the unsaved text with the disk leaves (merge.ts).
+// (FileEditor.tsx), and only while Git says that the file is in conflict (linked folder), or after a merge of the unsaved
+// text with the disk (merge.ts), linked folder or workspace: the same marks in another text are just text. A rebase stays
+// in the terminal: there Git swaps the two sides.
 
 import { isolateHistory } from '@codemirror/commands'
 import { StateEffect, StateField, type EditorState, type Extension, type Text } from '@codemirror/state'
@@ -131,7 +131,6 @@ export default function Conflicts({ file, handle, readOnly }: { file: string; ha
   const on = (!!row || here) && (had || left > 0)
   useEffect(() => { if (here && !left && had && !unsaved) { merged.delete(file); setHad(false) } }, [here, left, had, unsaved])
   useLayoutEffect(() => {
-    if (!linked) return
     const scroller = handle.current?.scroller(), editor = scroller && EditorView.findFromDOM(scroller)
     if (!editor) return
     view.current = editor
@@ -142,7 +141,7 @@ export default function Conflicts({ file, handle, readOnly }: { file: string; ha
     return () => { view.current = null }
   }, [])
   useEffect(() => { view.current?.dispatch({ effects: turn.of(on) }) }, [on])
-  if (!on || !folder) return null
+  if (!on) return null
   const next = () => {
     const editor = view.current
     if (!editor) return
@@ -153,12 +152,12 @@ export default function Conflicts({ file, handle, readOnly }: { file: string; ha
     handle.current?.select(from, from)
     handle.current?.reveal(from, from)
   }
-  const request = row && { verb: 'git_stage' as const, folder, items: itemsOf([row]) } satisfies GitRequest
+  const request = row && folder !== undefined && { verb: 'git_stage' as const, folder, items: itemsOf([row]) } satisfies GitRequest
   const still = !row || unsaved || row.marks || !row.can_stage || !!shown?.error || !!shown?.committing || !!shown?.busy.has(busyKey('changes', path))
   return createPortal(left ? <>
     <span role="status">{plural(left, 'conflict')} left in this file.</span>{!readOnly && <button type="button" className="btn btn-small" onClick={next}>Next conflict</button>}</> : <>
     <span role="status">No conflict is left in this file.{!row ? ' Save it to finish.' : unsaved || row.marks ? ' Save it, then mark it as resolved.' : ''}</span>
-    {row && <button type="button" className="btn btn-small" disabled={still} data-square-git={still ? undefined : carried(request!)} onClick={() => void repository!.act(request!)}>Mark as resolved</button>}</>, bar)
+    {row && <button type="button" className="btn btn-small" disabled={still} data-square-git={still ? undefined : carried(request as GitRequest)} onClick={() => void repository!.act(request as GitRequest)}>Mark as resolved</button>}</>, bar)
 }
 
 /** The line above the text: there while the buttons are. */

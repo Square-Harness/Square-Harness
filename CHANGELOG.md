@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Closing a file with unsaved text offers **Save** in the browser too, and a **●** marks its tab. **Merge** also works on
+  the files of the workspace.
 - Fixed in Square Desktop: closing a file with unsaved text, deleting a note of Memory or a project's file, and leaving
   an unsent message answered “yes” by themselves. Square asks again, and a file can be saved as it is closed.
 - In Square Desktop, the lines you type in a file left to review are yours at once: never coloured as the Assistant's,

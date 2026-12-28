@@ -213,7 +213,7 @@ function FileTab({ chat, tabKey, front, beside, onOpen, onClose, onKey }: { chat
     return `${output.producer}${number ? ' ' + number : ''} · ${sort}`
   }, [kind, path, linked, chat, proofs, research])
   const closeKeys = useShortcuts().closeTab, closeHint = front && closeKeys ? ` (${keysShown(closeKeys)})` : ''  // in the desktop app only
-  const unsaved = useUnsavedFiles().includes(draftKey(tabKey, chat, status?.workspace_path)) && hasFolder()  // in the desktop app only
+  const unsaved = useUnsavedFiles().includes(draftKey(tabKey, chat, status?.workspace_path))
   return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : beside ? ' work-page-tab-beside' : '')}
     onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) onOpen() }}>
     {unsaved ? <span className="work-file-mark work-file-unsaved" role="img" aria-label="Unsaved changes" title="Unsaved changes">●</span> : <span className="work-file-mark" aria-hidden="true">{linked ? <FolderIcon size={15} /> : <FileIcon size={15} />}</span>}

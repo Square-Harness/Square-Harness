@@ -1292,7 +1292,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
     if (!disk || disk.text === undefined || base === undefined) return
     const both = merge(base, textNow.current(), disk.text)
     if (!both) { setError('This file is too long to be merged here.'); return }
-    if (both.conflicts) merged.add(path)
+    if (both.conflicts) { merged.add(path); setEditing(true) }  // they are settled in the text, not in rendered notes
     setCompared(null); setError(''); setBefore(undefined)
     show(disk, both.text); setStale(null)
     setNote({ text: both.conflicts ? `Merged: ${plural(both.conflicts, 'conflict')} to settle in the text. Nothing is saved yet.` : 'Merged: the text holds your changes and those made on the disk. Nothing is saved yet.' })
@@ -1396,7 +1396,7 @@ export function FileViewer({ target, onClose, writeup, note: shown, changes: giv
       <div>
         {theirs?.text !== undefined && <>
           {!inChanges && <button type="button" className="btn btn-small" aria-expanded={!!compared} onClick={() => void showChanges()}>{compared ? 'Back to my text' : 'Compare'}</button>}
-          {linked && !conflicting.left && theirs.editable && file?.text !== undefined && <button type="button" className="btn btn-small" disabled={saving} onClick={mergeBoth}
+          {!conflicting.left && theirs.editable && file?.text !== undefined && <button type="button" className="btn btn-small" disabled={saving} onClick={mergeBoth}
             title="Put your changes and those made on the disk together. Where both changed the same lines, you choose">Merge</button>}
           {theirs.editable && <button type="button" className="btn btn-quiet btn-small" disabled={saving} onClick={() => void save(undefined, theirs)} {...saves(theirs.sha256)}
             title="Replace the file on disk with your text">Keep my text</button>}
