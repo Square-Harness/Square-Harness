@@ -1,8 +1,9 @@
 //! Launcher settings and the private app-data layout.
 //!
-//! `<app-data>/settings.json` keeps the workspace, the optional CA file and metadata about the
-//! scoped token (its model and expiry, never the token itself). The token lives in
-//! `<app-data>/deepinfra/credential`, written by the minting helper with mode 0600.
+//! `<app-data>/settings.json` keeps the workspace, the optional CA file, the model provider and
+//! metadata about its credential (model and expiry, never the credential itself). The credential
+//! lives in `<app-data>/<provider>/credential` with mode 0600: DeepInfra's scoped token, written
+//! by helper/mint.py, or the OpenRouter key, checked and written by helper/openrouter.py.
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -14,17 +15,55 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const BUNDLED_MODEL: &str = env!("SH_BUNDLED_MODEL");
 const RENEW_NOTICE_SECONDS: u64 = 7 * 24 * 3600;
 
+/// Who serves the model. Both serve the model the harness pins (DeepSeek V4.1 Flash).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    #[default]
+    Deepinfra,
+    Openrouter,
+}
+
+pub const PROVIDERS: [Provider; 2] = [Provider::Deepinfra, Provider::Openrouter];
+
+impl Provider {
+    /// The harness's `--api-profile`, also the credential's folder name.
+    pub fn profile(self) -> &'static str {
+        match self {
+            Provider::Deepinfra => "deepinfra",
+            Provider::Openrouter => "openrouter",
+        }
+    }
+    /// The variable through which the harness reads the credential file.
+    pub fn key_file_env(self) -> &'static str {
+        match self {
+            Provider::Deepinfra => "DEEPINFRA_API_KEY_FILE",
+            Provider::Openrouter => "OPENROUTER_API_KEY_FILE",
+        }
+    }
+    pub fn display(self) -> &'static str {
+        match self {
+            Provider::Deepinfra => "DeepInfra",
+            Provider::Openrouter => "OpenRouter",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TokenInfo {
+    /// The model a DeepInfra token is restricted to (OpenRouter keys are not restricted).
     pub model: String,
-    /// Unix seconds, from the token's `exp` claim.
-    pub expires_at: u64,
+    /// Unix seconds: the token's `exp` claim, or the OpenRouter key's expiry. None: never expires.
+    pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
     pub workspace: Option<PathBuf>,
     pub ca_file: Option<PathBuf>,
+    /// Missing in settings saved before OpenRouter was offered: DeepInfra.
+    #[serde(default)]
+    pub provider: Provider,
     pub token: Option<TokenInfo>,
 }
 
@@ -52,11 +91,8 @@ impl Paths {
     pub fn settings(&self) -> PathBuf {
         self.data.join("settings.json")
     }
-    pub fn credential_dir(&self) -> PathBuf {
-        self.data.join("deepinfra")
-    }
-    pub fn credential(&self) -> PathBuf {
-        self.credential_dir().join("credential")
+    pub fn credential(&self, provider: Provider) -> PathBuf {
+        self.data.join(provider.profile()).join("credential")
     }
     pub fn logs(&self) -> PathBuf {
         self.data.join("logs")
@@ -119,17 +155,18 @@ impl Settings {
     }
 
     pub fn access(&self, paths: &Paths) -> Access {
-        if !paths.credential().is_file() {
+        if !paths.credential(self.provider).is_file() {
             return Access::None;
         }
         let Some(token) = &self.token else { return Access::Ok };
-        if token.model != BUNDLED_MODEL {
+        if self.provider == Provider::Deepinfra && token.model != BUNDLED_MODEL {
             return Access::ModelChanged;
         }
+        let Some(expires_at) = token.expires_at else { return Access::Ok };
         let now = now();
-        if token.expires_at <= now {
+        if expires_at <= now {
             Access::Expired
-        } else if token.expires_at - now <= RENEW_NOTICE_SECONDS {
+        } else if expires_at - now <= RENEW_NOTICE_SECONDS {
             Access::Expiring
         } else {
             Access::Ok

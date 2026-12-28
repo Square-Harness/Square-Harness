@@ -51,20 +51,25 @@ double-click it.
 
 ### 3. Connect the model
 
-The app sends its model requests to [DeepInfra](https://deepinfra.com), a paid
-provider. Your prompts and the sources you select go to DeepInfra.
+The app sends its model requests to a paid provider of your choice,
+[DeepInfra](https://deepinfra.com) or [OpenRouter](https://openrouter.ai). Both
+serve the same model. Your prompts and the sources you select go to that
+provider.
 
-1. Create an account at [deepinfra.com](https://deepinfra.com/login) and add
-   credit under Billing (leave automatic top-up off).
-2. At [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys), create a key
-   named `square-harness-local` with `inference`, `models:read` and
-   `account_scoped_jwt` enabled.
-3. In the app, choose a folder for your work, paste the key, and choose a
-   spending cap (default $10) and a duration (default 90 days).
+In the app, choose a folder for your work, then a provider:
 
-The app does not keep your key. It uses it once to create a limited token that
-stops at your spending cap and expires at the end of the duration. When it
-expires, use **Workspace → Renew API Access…**.
+- **DeepInfra:** create an account and add credit under Billing (leave
+  automatic top-up off). At [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys),
+  create a key named `square-harness-local` with `inference`, `models:read`
+  and `account_scoped_jwt` enabled. Paste it, and choose a spending cap
+  (default $10) and a duration (default 90 days). The app does not keep this
+  key: it creates a limited, expiring token from it.
+- **OpenRouter:** create an account and buy credits. At
+  [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys), create a
+  key with a credit limit and an expiration date, and paste it. The app checks
+  the limit and expiry, then keeps the key.
+
+When access expires, use **Workspace → Renew API Access…**.
 
 ### 4. Use it
 

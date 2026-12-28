@@ -11,7 +11,7 @@ mod webview;
 
 use harness::{Event, Harness, Launch};
 use serde_json::{json, Value};
-use settings::{Access, Paths, Settings};
+use settings::{Access, Paths, Provider, Settings};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -96,7 +96,12 @@ fn start_harness(app: &AppHandle<Wry>) {
     *launcher.failure.lock().unwrap() = None;
     *launcher.origin.write().unwrap() = None;
     show(app, "starting");
-    let launch = Launch { workspace, path_env: launcher.path_env(), ssl_cert_file: launcher.ssl_cert_file(&settings) };
+    let launch = Launch {
+        provider: settings.provider,
+        workspace,
+        path_env: launcher.path_env(),
+        ssl_cert_file: launcher.ssl_cert_file(&settings),
+    };
     let handle = app.clone();
     let notify: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |event| {
         let launcher = handle.state::<Launcher>();
@@ -177,6 +182,7 @@ fn launcher_state(launcher: State<Launcher>) -> Value {
         "workspace_chosen": settings.workspace.is_some(),
         "folder_warning": settings::folder_warning(&workspace),
         "ca_file": settings.ca_file,
+        "provider": settings.provider,
         "access": settings.access(&launcher.paths),
         "token": settings.token,
         "bundled_model": settings::BUNDLED_MODEL,
@@ -245,12 +251,41 @@ async fn mint_access(app: AppHandle<Wry>, key: String, key_name: String, limit: 
     let minted = tauri::async_runtime::spawn_blocking(move || mint::mint(&paths, &path_env, ssl, key, &key_name, limit, days))
         .await
         .map_err(|e| e.to_string())??;
-    settings.token = Some(settings::TokenInfo { model: minted.model, expires_at: minted.expires_at });
+    settings.provider = Provider::Deepinfra;
+    settings.token = Some(settings::TokenInfo { model: minted.model, expires_at: Some(minted.expires_at) });
     if settings.workspace.is_none() {
         settings.workspace = Some(Settings::default_workspace());
     }
     settings.save(&launcher.paths).map_err(|e| format!("The token was saved, but the settings could not be: {e}"))?;
-    Ok(json!({ "expires_at": settings.token.as_ref().map(|t| t.expires_at) }))
+    Ok(json!({ "expires_at": minted.expires_at }))
+}
+
+/// Check the OpenRouter key typed on the access page with OpenRouter, and save it. A key without
+/// a credit limit or an expiry is saved only with `confirm` (the page asks the user first).
+#[tauri::command]
+async fn save_openrouter_key(app: AppHandle<Wry>, key: String, confirm: bool) -> Result<Value, String> {
+    let launcher = app.state::<Launcher>();
+    if launcher.harness.is_running() {
+        return Err("Square Harness is still running; wait for it to pause and try again.".into());
+    }
+    let mut settings = Settings::load(&launcher.paths);
+    let ssl = launcher.ssl_cert_file(&settings);
+    let path_env = launcher.path_env();
+    let paths = launcher.paths.clone();
+    let checked = tauri::async_runtime::spawn_blocking(move || mint::save_openrouter(&paths, &path_env, ssl, key, confirm))
+        .await
+        .map_err(|e| e.to_string())??;
+    let expires_at = match checked {
+        mint::OpenRouterKey::NeedsConfirmation(warnings) => return Ok(json!({ "saved": false, "warnings": warnings })),
+        mint::OpenRouterKey::Saved { expires_at } => expires_at,
+    };
+    settings.provider = Provider::Openrouter;
+    settings.token = Some(settings::TokenInfo { model: settings::BUNDLED_MODEL.into(), expires_at });
+    if settings.workspace.is_none() {
+        settings.workspace = Some(Settings::default_workspace());
+    }
+    settings.save(&launcher.paths).map_err(|e| format!("The key was saved, but the settings could not be: {e}"))?;
+    Ok(json!({ "saved": true, "expires_at": expires_at }))
 }
 
 #[tauri::command]
@@ -300,12 +335,14 @@ fn on_menu(app: &AppHandle<Wry>, id: &str) {
         "renew" => stop_then_show(app, "access"),
         "forget" => {
             let launcher = app.state::<Launcher>();
-            let _ = std::fs::remove_file(launcher.paths.credential());
+            for provider in settings::PROVIDERS {
+                let _ = std::fs::remove_file(launcher.paths.credential(provider));
+            }
             let mut settings = Settings::load(&launcher.paths);
             settings.token = None;
             let _ = settings.save(&launcher.paths);
             app.dialog()
-                .message("The saved API access was deleted from this computer. To cancel the token itself, delete or rotate the key in your DeepInfra dashboard.")
+                .message("The saved API access was deleted from this computer. To cancel it for good, delete the key (or, for DeepInfra, delete or rotate the account key) in your provider's dashboard.")
                 .kind(MessageDialogKind::Info)
                 .title("API access forgotten")
                 .show(|_| {});
@@ -381,10 +418,11 @@ fn main() {
                 });
             }
             if access == Access::Expiring {
-                if let Some(token) = &settings.token {
-                    let days = token.expires_at.saturating_sub(settings::now()) / 86_400;
+                if let Some(expires_at) = settings.token.as_ref().and_then(|token| token.expires_at) {
+                    let days = expires_at.saturating_sub(settings::now()) / 86_400;
+                    let provider = settings.provider.display();
                     app.dialog()
-                        .message(format!("Your DeepInfra access for Square Harness expires in {days} day(s). Renew it from Workspace → Renew API Access…"))
+                        .message(format!("Your {provider} access for Square Harness expires in {days} day(s). Renew it from Workspace → Renew API Access…"))
                         .title("API access expires soon")
                         .show(|_| {});
                 }
@@ -392,7 +430,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            launcher_state, choose_folder, choose_ca_file, start, mint_access, show_log, open_link, quit_app
+            launcher_state, choose_folder, choose_ca_file, start, mint_access, save_openrouter_key, show_log, open_link,
+            quit_app
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Square Harness launcher")

@@ -59,10 +59,19 @@
     <section data-view="access" hidden>
       <h2>Model access</h2>
       <p id="access-status"></p>
-      <p class="muted">Square Harness uses the DeepSeek model through DeepInfra. Your questions and the sources you attach are sent to DeepInfra. Research also looks up arXiv, zbMATH and similar sources, unless you ask it not to.</p>
+      <p class="muted" id="access-privacy"></p>
 
       <details id="access-setup-box">
-        <summary id="access-summary">Set up access with your DeepInfra account</summary>
+        <summary id="access-summary">Set up model access</summary>
+        <fieldset class="providers">
+          <legend>Provider</legend>
+          <label class="choice"><input type="radio" name="provider" value="deepinfra">
+            <span><strong>DeepInfra</strong><br><span class="muted small">Square Harness creates a limited, expiring token from your key and does not keep the key.</span></span></label>
+          <label class="choice"><input type="radio" name="provider" value="openrouter">
+            <span><strong>OpenRouter</strong><br><span class="muted small">You create a key with its own credit limit and expiry date; Square Harness keeps that key.</span></span></label>
+        </fieldset>
+
+        <div data-provider="deepinfra">
         <ol class="steps">
           <li>Create an account at <a href="https://deepinfra.com/login" data-link>deepinfra.com</a> and add credit under Billing. Leave automatic top-up off.</li>
           <li>In <a href="https://deepinfra.com/dash/keys" data-link>Dashboard → Keys</a>, create a key named <code>square-harness-local</code> and enable <strong>inference</strong>, <strong>models:read</strong> and <strong>account_scoped_jwt</strong>.</li>
@@ -81,6 +90,24 @@
             <button id="mint" type="submit" class="primary">Set up access and open my work</button>
           </div>
         </form>
+        </div>
+
+        <div data-provider="openrouter" hidden>
+          <ol class="steps">
+            <li>Create an account at <a href="https://openrouter.ai" data-link>openrouter.ai</a> and buy credits under <a href="https://openrouter.ai/settings/credits" data-link>Settings → Credits</a>.</li>
+            <li>In <a href="https://openrouter.ai/settings/keys" data-link>Settings → API Keys</a>, create a key with a <strong>credit limit</strong> (for example $10) and an <strong>expiration date</strong>.</li>
+            <li>Paste the key below. Square Harness checks its limit and expiry with OpenRouter, then saves it.</li>
+          </ol>
+          <form id="openrouter-form" autocomplete="off">
+            <label>OpenRouter key<input id="or-key" type="password" required spellcheck="false"></label>
+            <p class="muted small">The key is saved in a file only you can read; it is not encrypted. Its credit limit and expiry date limit the damage if it leaks. To cancel it, delete it in OpenRouter.</p>
+            <ul id="or-warnings" class="warning" hidden></ul>
+            <p id="or-error" class="error" hidden></p>
+            <div class="actions">
+              <button id="or-save" type="submit" class="primary">Save the key and open my work</button>
+            </div>
+          </form>
+        </div>
       </details>
 
       <div class="actions">

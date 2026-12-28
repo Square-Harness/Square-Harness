@@ -421,7 +421,9 @@ mkdir -p ~/research/my-paper
 
 The desktop app is the API trial packaged for people who don't use a terminal.
 It contains its own Python and the harness. It sends model requests to
-DeepInfra, so your prompts and the source text you select go to that provider.
+DeepInfra or OpenRouter, whichever you choose, so your prompts and the source
+text you select go to that provider. Both serve the same model, DeepSeek V4.1
+Flash; OpenRouter passes requests only to providers that keep no data.
 Web research contacts arXiv, zbMATH and similar sources with public queries.
 The Python Lab is not included.
 
@@ -467,19 +469,33 @@ missing, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or run it with
    home folder. On a Mac, avoid Documents, Desktop, Downloads and iCloud Drive:
    macOS would ask for permission again after each update, and iCloud may move
    files off the disk.
-2. Set up DeepInfra access. Create an account at
-   [deepinfra.com](https://deepinfra.com/login), add credit under Billing (leave
-   automatic top-up off), and create a key named `square-harness-local` at
-   [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) with
-   `inference`, `models:read` and `account_scoped_jwt` enabled. Paste the key
-   into the app and choose a spending cap ($1–$500, default $10) and a
-   duration (30–365 days, default 90).
+2. Choose a provider and set up access.
+   - **DeepInfra.** Create an account at
+     [deepinfra.com](https://deepinfra.com/login), add credit under Billing
+     (leave automatic top-up off), and create a key named
+     `square-harness-local` at
+     [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) with
+     `inference`, `models:read` and `account_scoped_jwt` enabled. Paste the key
+     into the app and choose a spending cap ($1–$500, default $10) and a
+     duration (30–365 days, default 90).
+   - **OpenRouter.** Create an account at [openrouter.ai](https://openrouter.ai)
+     and buy credits. At
+     [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys), create
+     a key with a **credit limit** and an **expiration date**, and paste it into
+     the app.
 
-The app does not keep your account key. It uses it once to create a limited
-token that works only with the harness's model, stops at your spending cap and
-expires at the end of the duration. Only that token is saved, in a file only
-you can read. Renewing creates a new token but does not cancel the old one; to
-cancel every token, delete or rotate the key in DeepInfra.
+With DeepInfra, the app does not keep your account key. It uses it once to
+create a limited token that works only with the harness's model, stops at your
+spending cap and expires at the end of the duration. Renewing creates a new
+token but does not cancel the old one; to cancel every token, delete or rotate
+the key in DeepInfra.
+
+With OpenRouter, the app keeps the key you paste, so its own credit limit and
+expiry date are what protect you if it leaks. The app checks them with
+OpenRouter before saving the key, and asks you to confirm if either is missing.
+It refuses management keys. To cancel the key, delete it in OpenRouter.
+
+Either way, only that token or key is saved, in a file only you can read.
 
 The app then opens the usual web interface in its own window. Closing it pauses
 running work, which you can resume at the next launch.
@@ -487,8 +503,9 @@ running work, which you can resume at the next launch.
 **The Workspace menu.**
 
 - **Change Folder…** switches to another work folder, keeping your access.
-- **Renew API Access…** creates a new token: when the old one expires, when the
-  spending cap is reached, or when an update of the app uses a newer model.
+- **Renew API Access…** sets up access again, with the same provider or the
+  other one: when the token or key expires, when its spending cap is reached,
+  or when an update of the app uses a newer model.
   When access has expired, **Open my work without the model** still shows your
   saved conversations, proofs and reports.
 - **Forget API Access** deletes the saved token.
@@ -499,7 +516,7 @@ running work, which you can resume at the next launch.
 
 **Limits.**
 
-- The app ignores proxy settings, so it can't reach DeepInfra on a network that
+- The app ignores proxy settings, so it can't reach the provider on a network that
   only allows traffic through an HTTP proxy.
 - It uses its own list of trusted certificates. On a network that inspects
   secure connections with its own certificate (some company networks), choose

@@ -40,6 +40,7 @@ pub enum Event {
 }
 
 pub struct Launch {
+    pub provider: crate::settings::Provider,
     pub workspace: PathBuf,
     pub path_env: String,
     pub ssl_cert_file: Option<PathBuf>,
@@ -98,7 +99,7 @@ impl Harness {
             .args(["--gui-port", &PREFERRED_PORT.to_string()])
             .arg("--workspace")
             .arg(&launch.workspace)
-            .args(["--backend", "openai", "--api-profile", "deepinfra", "--allow-remote-model"])
+            .args(["--backend", "openai", "--api-profile", launch.provider.profile(), "--allow-remote-model"])
             .args(["--assistant-concurrency", "5"])
             .current_dir(&launch.workspace)
             .stdin(Stdio::null())
@@ -109,7 +110,7 @@ impl Harness {
         }
         command
             .env("PATH", &launch.path_env)
-            .env("DEEPINFRA_API_KEY_FILE", self.paths.credential())
+            .env(launch.provider.key_file_env(), self.paths.credential(launch.provider))
             .env("SH_DEEPINFRA_SERVICE_TIER", "standard");
         match &launch.ssl_cert_file {
             Some(file) => {

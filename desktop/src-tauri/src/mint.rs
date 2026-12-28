@@ -1,5 +1,6 @@
-//! Runs desktop/helper/mint.py with the bundled Python to create the scoped DeepInfra token.
-//! The account key goes to the helper on stdin only, never in argv, the environment or a log.
+//! Runs the credential helpers with the bundled Python: desktop/helper/mint.py creates the scoped
+//! DeepInfra token, desktop/helper/openrouter.py checks and saves an OpenRouter key. Keys go to
+//! the helpers on stdin only, never in argv, the environment or a log.
 //! The helper inherits the harness's environment rules (PATH, scrubbed variables, CA file), so
 //! the minting call trusts the same certificates as the harness will.
 use crate::settings::Paths;
@@ -25,18 +26,19 @@ struct Reply {
     error: Option<String>,
 }
 
-pub fn mint(
+/// Run a helper script with the bundled Python, sending `request` (which may hold a key) on stdin.
+/// Returns the helper's JSON reply.
+fn run_helper(
     paths: &Paths,
     path_env: &str,
     ssl_cert_file: Option<PathBuf>,
-    key: String,
-    key_name: &str,
-    limit: f64,
-    days: u32,
-) -> Result<Minted, String> {
-    let helper = paths.helper.join("mint.py");
+    script: &str,
+    provider: &str,
+    request: String,
+) -> Result<serde_json::Value, String> {
+    let helper = paths.helper.join(script);
     if !helper.is_file() || !paths.interpreter().is_file() {
-        return Err("The bundled Python or its minting helper is missing. In a development checkout, run desktop/build-backend.sh.".into());
+        return Err(format!("The bundled Python or its helper {script} is missing. In a development checkout, run desktop/build-backend.sh."));
     }
     let mut command = Command::new(paths.interpreter());
     command
@@ -53,12 +55,10 @@ pub fn mint(
     if let Some(file) = ssl_cert_file {
         command.env("SSL_CERT_FILE", file);
     }
-    let mut child = command.spawn().map_err(|e| format!("Could not start the minting helper: {e}"))?;
-    let request = serde_json::json!({ "key": key, "key_name": key_name, "limit": limit, "days": days }).to_string();
-    drop(key);
+    let mut child = command.spawn().map_err(|e| format!("Could not start the helper {script}: {e}"))?;
     {
         let mut stdin = child.stdin.take().expect("piped stdin");
-        stdin.write_all(request.as_bytes()).map_err(|e| format!("Could not talk to the minting helper: {e}"))?;
+        stdin.write_all(request.as_bytes()).map_err(|e| format!("Could not talk to the helper {script}: {e}"))?;
     }
     drop(request);
     let started = Instant::now();
@@ -69,7 +69,7 @@ pub fn mint(
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("DeepInfra did not answer in time. Check your network and try again.".into());
+                return Err(format!("{provider} did not answer in time. Check your network and try again."));
             }
         }
     };
@@ -81,12 +81,65 @@ pub fn mint(
     if let Some(mut err) = child.stderr.take() {
         let _ = err.read_to_string(&mut stderr);
     }
-    let reply: Reply = serde_json::from_str(stdout.trim()).map_err(|_| {
+    serde_json::from_str(stdout.trim()).map_err(|_| {
         let detail = stderr.lines().last().unwrap_or("no output");
-        format!("The minting helper failed ({status}): {detail}")
-    })?;
+        format!("The helper {script} failed ({status}): {detail}")
+    })
+}
+
+pub fn mint(
+    paths: &Paths,
+    path_env: &str,
+    ssl_cert_file: Option<PathBuf>,
+    key: String,
+    key_name: &str,
+    limit: f64,
+    days: u32,
+) -> Result<Minted, String> {
+    let request = serde_json::json!({ "key": key, "key_name": key_name, "limit": limit, "days": days }).to_string();
+    drop(key);
+    let reply: Reply = serde_json::from_value(run_helper(paths, path_env, ssl_cert_file, "mint.py", "DeepInfra", request)?)
+        .map_err(|_| "The minting helper sent an unexpected reply.".to_string())?;
     match reply {
         Reply { ok: true, model: Some(model), expires_at: Some(expires_at), .. } => Ok(Minted { model, expires_at }),
         Reply { error, .. } => Err(error.unwrap_or_else(|| "Minting failed.".into())),
+    }
+}
+
+/// What helper/openrouter.py decided about a pasted OpenRouter key.
+pub enum OpenRouterKey {
+    /// Saved; its expiry (None: never).
+    Saved { expires_at: Option<u64> },
+    /// Not saved: the key has no credit limit or no expiry; save only if the user confirms.
+    NeedsConfirmation(Vec<String>),
+}
+
+#[derive(Deserialize)]
+struct OpenRouterReply {
+    ok: bool,
+    expires_at: Option<u64>,
+    #[serde(default)]
+    warnings: Vec<String>,
+    error: Option<String>,
+}
+
+/// Check the OpenRouter key with OpenRouter and save it (see helper/openrouter.py).
+pub fn save_openrouter(
+    paths: &Paths,
+    path_env: &str,
+    ssl_cert_file: Option<PathBuf>,
+    key: String,
+    confirm: bool,
+) -> Result<OpenRouterKey, String> {
+    let request = serde_json::json!({ "key": key, "confirm": confirm }).to_string();
+    drop(key);
+    let reply: OpenRouterReply =
+        serde_json::from_value(run_helper(paths, path_env, ssl_cert_file, "openrouter.py", "OpenRouter", request)?)
+            .map_err(|_| "The OpenRouter helper sent an unexpected reply.".to_string())?;
+    match reply {
+        OpenRouterReply { ok: true, expires_at, .. } => Ok(OpenRouterKey::Saved { expires_at }),
+        OpenRouterReply { error: Some(error), .. } => Err(error),
+        OpenRouterReply { warnings, .. } if !warnings.is_empty() => Ok(OpenRouterKey::NeedsConfirmation(warnings)),
+        _ => Err("Saving the OpenRouter key failed.".into()),
     }
 }

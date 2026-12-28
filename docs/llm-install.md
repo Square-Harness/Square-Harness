@@ -545,7 +545,8 @@ from `uname -m` (`arm64`: `macOS-Apple-silicon`; `x86_64` on macOS:
   `xattr -dr com.apple.quarantine "/Applications/Square Harness.app"`.
 - **Wrong architecture:** `lipo -archs "/Applications/Square Harness.app/Contents/MacOS/square-harness-desktop"`
   must print `arm64` on Apple silicon.
-- **Files:** settings, the token (`deepinfra/credential`, mode 0600) and
+- **Files:** settings, the credential (`deepinfra/credential` or
+  `openrouter/credential`, mode 0600, chosen by `provider` in `settings.json`) and
   `logs/harness.log` are in `~/Library/Application Support/org.squareharness.desktop/`
   (macOS) or `~/.local/share/org.squareharness.desktop/` (Linux). Never print the
   credential file. The default work folder is `~/Square Harness`.
