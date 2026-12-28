@@ -271,7 +271,9 @@ function codeMirrorHandle(view: EditorView, scroller: HTMLElement, listeners: Se
       const { from } = view.state.selection.main, caret = view.state.doc.lineAt(from).number
       const shown = scroller.getBoundingClientRect(), block = view.lineBlockAt(from), top = view.documentTop
       if (top + block.bottom > shown.top && top + block.top < shown.bottom && (from > 0 || focused())) return caret
-      return view.state.doc.lineAt(view.lineBlockAtHeight(shown.top + shown.height / 3 - top).from).number
+      const third = shown.top + shown.height / 3 - top
+      if (third > view.lineBlockAt(view.state.doc.length).bottom) return caret  // the text ends above: no line is there
+      return view.state.doc.lineAt(view.lineBlockAtHeight(third).from).number
     },
     topOfLine: (line) => {
       const top = topInView(line)

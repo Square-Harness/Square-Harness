@@ -39,6 +39,8 @@ const OTHERS: &str = "The settings or the programs of this repository changed si
 const STOPPED: &str = "Stopped.";
 const UNNAMED: &str = "This folder’s .git leads to a repository that does not name it back. Use Git in a terminal here.";
 
+const NO_HOOK: &str = "The hooks of this repository did not run: they could have run what these commits bring.";
+
 /// What one click asks for. The bridge took these values as it saw the click. Any other verb or option is refused.
 #[derive(Deserialize)]
 #[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
@@ -57,7 +59,8 @@ enum Act {
     GitDiscard {
         items: Vec<Item>,
     },
-    /// Give back texts that a discard replaced. The runtime does it (square_git_write.py): Git takes no part.
+    /// Give back texts that a discard replaced. The runtime does it (square_git_write.py). Git takes part only to put back
+    /// in conflict a file that `take` had resolved.
     GitUndo {
         #[serde(rename = "operations")]
         _operations: Vec<String>,
@@ -311,6 +314,21 @@ struct Seen {
     /// To change branch, abandon a merge or pull: the files with text that is not saved, from the linked folder.
     #[serde(default)]
     drafts: Vec<String>,
+    /// To undo: the conflicts that `take` resolved, as it gave them.
+    #[serde(default)]
+    conflicts: Vec<Taken>,
+}
+
+/// A conflict as it was before one side was taken.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Taken {
+    item: String,
+    path: String,
+    /// The mode, the name and the stage of each side, as the index had them.
+    stages: Vec<(String, String, String)>,
+    /// What the merge was about (`Work::about`): the conflict belongs to no other.
+    about: String,
 }
 
 struct Refusal {
@@ -1411,12 +1429,23 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Whether another commit brings hooks of its own. The user was not asked about those.
-    fn foreign_hooks(&self, from: &str, to: &str) -> Result<bool, String> {
-        let set = self.settings()?.iter().any(|(_, key, ..)| key == "core.hookspath");
-        let hooks = self.hooks(set)?;
-        let inside = hooks.strip_prefix(&self.place.top.path).ok().and_then(Path::to_str).filter(|path| !path.is_empty());
-        Ok(inside.map(|path| self.differ(from, to, &[path])).transpose()?.is_some_and(|found| !found.is_empty()))
+    /// The settings with which no hook runs while files of another commit come in, and whether one would have. A hook can
+    /// be, or call, a file that this very commit brings, by a link or by its name: nothing tells which ones do, and the
+    /// user was asked about none of those.
+    fn without_hooks(&self) -> Result<(Vec<String>, bool), String> {
+        const RUN: [&str; 4] = ["post-checkout", "post-merge", "post-index-change", "reference-transaction"];
+        let settings = self.settings()?;
+        let folder = self.hooks(settings.iter().any(|(_, key, ..)| key == "core.hookspath"))?;
+        let mut left = RUN.iter().any(|name| folder.join(name).metadata().is_ok_and(|info| info.is_file() && info.mode() & 0o111 != 0));
+        let mut options = vec!["core.hooksPath=/dev/null".to_owned()];
+        for (_, key, value, _) in &settings {
+            // A hook can be a setting too, `hook.<name>.command`, for the events of `hook.<name>.event`.
+            if let Some(name) = key.strip_prefix("hook.").and_then(|key| key.strip_suffix(".event")) {
+                left |= RUN.contains(&value.as_str());
+                options.push(format!("hook.{name}.enabled=false"));
+            }
+        }
+        Ok((options, left))
     }
 
     /// Go to another branch as `git switch` does, never by force: Git refuses when a change that is not committed would be
@@ -1434,24 +1463,22 @@ impl<'a> Work<'a> {
             answer.branch = json!({"name":branch, "created":false, "note":null});
             return Ok(());
         }
-        let mut settings = Vec::new();
         if let Some(head) = &head {
             let contains = format!("--contains={head}");
             if from.is_none() && line(&self.read(&["for-each-ref", "--count=1", &contains])?.ok()?).is_empty() {
                 return Err(refusal("alone", "The commit you are on belongs to no branch, and it would be hard to find again. Create a branch here first."));
             }
             self.unsaved(head, &there, drafts, "it is not the same on the other branch")?;
-            settings.extend(self.foreign_hooks(head, &there)?.then_some("core.hooksPath=/dev/null"));
         }
+        let (settings, left) = self.without_hooks()?;
+        let settings: Vec<_> = settings.iter().map(String::as_str).collect();
         let quiet = ["-q", "--no-progress", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules"];
         let args = [&["switch"][..], &quiet, &[branch]].concat();
         let ended = self.long(self.command(&settings, &args), Stdio::null(), answer)?;
         if self.branch()?.as_deref() == Some(&full) {
-            let note = match (&ended.failed, ended.well) {
-                (Some(Some(hook)), false) => Some(format!("The {hook} hook failed after that.")),
-                (_, false) => Some("Git had something to say after that.".to_owned()),
-                _ if !settings.is_empty() => Some("This branch has other hooks, which did not run.".to_owned()),
-                _ => None,
+            let note = match ended.well {
+                false => Some("Git had something to say after that."),
+                true => left.then_some(NO_HOOK),
             };
             answer.branch = json!({"name":branch, "created":false, "note":note});
             return Ok(());
@@ -1582,7 +1609,13 @@ impl<'a> Work<'a> {
         if self.at(&entry.item).as_ref() != Some(&entry.path) || entry.item.starts_with("../") {
             return Err(refusal("denied", OUTSIDE));
         }
-        let (_, _, conflicts) = self.index(None)?;
+        let (raw, _, conflicts) = self.index(None)?;
+        let stages = raw.split(|b| *b == 0).filter_map(|record| {
+            let (head, path) = std::str::from_utf8(record).ok()?.split_once('\t')?;
+            let mut fields = head.split(' ').map(str::to_owned);
+            (path == entry.path).then_some((fields.next()?, fields.next()?, fields.next()?))
+        });
+        let taken = Taken { item: entry.item.clone(), path: entry.path.clone(), stages: stages.collect(), about: self.about()? };
         let known = conflicts.get(entry.path.as_bytes()).filter(|(ours, _, theirs)| *ours == entry.index && *theirs == entry.head);
         let Some((ours, width, theirs)) = known.filter(|_| self.version(&entry.path) == entry.file) else {
             return Err(refusal("changed", CHANGED));
@@ -1629,11 +1662,41 @@ impl<'a> Work<'a> {
             Some((mode, oid)) => format!("{mode} {oid}\t{}\0", entry.path),
             None => format!("0 {}\t{}\0", "0".repeat(*width), entry.path),
         }.as_bytes())?;
+        answer.taken = Some(taken);
         if !entry.text {
             let _ = self.run(self.command(&[], &["update-index", "-q", "--refresh"]), None, None);
             answer.done.push(entry.item.clone());
         }
         Ok(())
+    }
+
+    /// Names the merge under way, or whatever left files in conflict.
+    fn about(&self) -> Result<String, String> {
+        let heads = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].map(|name| fs::read(self.place.git.join(name)).ok());
+        Ok(format!("{:x}", Sha256::digest(json!([self.head()?, heads]).to_string())))
+    }
+
+    /// Put back in conflict what `take` had resolved, before the runtime gives the text back: a commit would hold the side
+    /// that was taken, whatever the file shows. Once that merge is over, there is nothing to put back.
+    fn conflict_again(&self, taken: &Taken) -> Result<(), Refusal> {
+        if self.at(&taken.item).as_ref() != Some(&taken.path) || taken.item.starts_with("../") {
+            return Err(refusal("denied", OUTSIDE));
+        }
+        let (_, _, conflicts) = self.index(None)?;
+        if self.about()? != taken.about || conflicts.contains_key(taken.path.as_bytes()) {
+            return Ok(());
+        }
+        let known = |(mode, oid, stage): &(String, String, String)| {
+            mode.bytes().all(|b| b.is_ascii_digit()) && hexadecimal(oid) && matches!(stage.as_str(), "1" | "2" | "3")
+        };
+        let Some((_, oid, _)) = taken.stages.first().filter(|_| taken.stages.iter().all(known)) else {
+            return Err(refusal("changed", CHANGED));
+        };
+        let mut lines = format!("0 {}\t{}\0", "0".repeat(oid.len()), taken.path);
+        for (mode, oid, stage) in &taken.stages {
+            lines += &format!("{mode} {oid} {stage}\t{}\0", taken.path);
+        }
+        self.write(lines.as_bytes())
     }
 
     /// Names that Git lists, each ended by a NUL.
@@ -1926,10 +1989,13 @@ impl<'a> Work<'a> {
         if new > 0 && own > 0 {
             return Err(refusal("diverged", format!("Your branch and {name} each have commits that the other does not: {own} here, {new} there. Square only moves a branch forward, so nothing of yours was changed. Join them in a terminal, with git merge or git rebase.")));
         }
-        let mut settings = vec!["submodule.recurse=false"];
+        let mut note = None;
         if new > 0 {
             self.unsaved(shown, &there, drafts, "the server has another version of it")?;
-            settings.extend(self.foreign_hooks(shown, &there)?.then_some("core.hooksPath=/dev/null"));
+            let (mut settings, left) = self.without_hooks()?;
+            settings.push("submodule.recurse=false".to_owned());
+            let settings: Vec<_> = settings.iter().map(String::as_str).collect();
+            note = left.then_some(NO_HOOK);
             let args = ["merge", "-q", "--ff-only", "--commit", "--no-squash", "--no-autostash", "--no-overwrite-ignore", "--no-progress", &there];
             let ended = self.long(self.command(&settings, &args), Stdio::null(), answer)?;
             if self.head()?.as_deref() != Some(&there) {
@@ -1942,7 +2008,6 @@ impl<'a> Work<'a> {
                 });
             }
         }
-        let note = (settings.len() > 1).then_some("This brought other hooks, which did not run.");
         answer.server = json!({"did":"pull", "remote":remote, "name":name, "commits":new, "note":note});
         Ok(())
     }
@@ -2139,6 +2204,8 @@ struct Answer {
     abandoned: Value,
     /// What a fetch, a pull or a push did with a server.
     server: Value,
+    /// The conflict that `take` resolved, for the runtime to keep with the text it replaces.
+    taken: Option<Taken>,
     /// Parts of the addresses in the settings that nothing may show.
     secrets: Vec<String>,
 }
@@ -2152,7 +2219,7 @@ impl Answer {
         let refused: Vec<_> = self.refused.iter().map(|r| json!({"path":r.path, "code":r.code, "note":hide(&r.note, &self.secrets)})).collect();
         let output = hide(&self.output.text(), &self.secrets);
         json!({"done":self.done, "trashed":self.trashed, "refused":refused, "commit":self.commit, "branch":self.branch, "undone":self.undone,
-            "abandoned":self.abandoned, "server":self.server,
+            "abandoned":self.abandoned, "server":self.server, "taken":self.taken,
             "output":(!output.trim().is_empty()).then_some(output), "cut":self.output.cut})
     }
 }
@@ -2407,7 +2474,7 @@ impl Commands {
             }
             return Ok(Answer::default().view());
         }
-        if let Task::Act(Act::GitUndo { .. }, _) = task {
+        if matches!(&task, Task::Act(Act::GitUndo { .. }, seen) if seen.conflicts.is_empty()) {
             return Ok(Answer::default().view()); // the click was real and serves once: the runtime does the rest
         }
         let limit = match &task {
@@ -2521,7 +2588,14 @@ impl Commands {
                 Act::GitFetch {} => work.fetch(&mut answer),
                 Act::GitPull { head } => work.pull(head, &seen.drafts, &mut answer),
                 Act::GitPush { remote, to, addresses, seal, head } => work.push(remote, to, addresses, seal, head, &mut answer),
-                Act::GitTrust { .. } | Act::GitStop {} | Act::GitUndo { .. } => unreachable!("answered above"),
+                Act::GitUndo { .. } => {
+                    for taken in &seen.conflicts {
+                        let refused = work.conflict_again(taken).err();
+                        answer.refused.extend(refused.map(|why| Refusal { path: Some(taken.item.clone()), ..why }));
+                    }
+                    Ok(())
+                }
+                Act::GitTrust { .. } | Act::GitStop {} => unreachable!("answered above"),
             })
         };
         if let Err(refusal) = result {

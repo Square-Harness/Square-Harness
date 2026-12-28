@@ -144,7 +144,7 @@ export function ReviewPanel({ chat }: { chat: string }) {
     <section className="review-list" aria-label="Files to review">
       <header>
         <h2>{files?.length ? plural(files.length, 'file') + ' to review' : 'To review'}</h2>
-        {!!undoable.length && <button type="button" className="btn btn-small" aria-label="Undo all files" title="Put back every file as you last had it. Your own lines stay" {...requestOf('undo', folder, undoable)} onClick={() => act('Undone', pathsOf(undoable))}>Undo all</button>}
+        {!!undoable.length && <button type="button" className="btn btn-small" aria-label="Undo all files" title="Put back every file as it was before these changes. The lines you typed in Square stay; what another program wrote during a command goes too. Redo brings it back" {...requestOf('undo', folder, undoable)} onClick={() => act('Undone', pathsOf(undoable))}>Undo all</button>}
         {!!keepable.length && <button type="button" className="btn btn-small" aria-label="Keep all files" title="Accept every change. The files stay as they are" {...requestOf('keep', folder, keepable)} onClick={() => act('Kept', pathsOf(keepable))}>Keep all</button>}
       </header>
       <ErrorNote>{error}</ErrorNote>
@@ -193,7 +193,7 @@ const toolsOf = ({ folder, path, id, row, read, act, refuse }: { folder: string;
       onClick={() => here ? here() : stop ? refuse(path, stop) : act(done, new Map([[id, path]]))}>{text}</button>
   }
   return row && read && <>
-    {row.can_undo && button('undo', 'Undo', 'Put this file back as you last had it. Your own lines stay', 'Undone')}
+    {row.can_undo && button('undo', 'Undo', 'Put this file back as it was before these changes. The lines you typed in Square stay; what another program wrote during a command goes too. Redo brings it back', 'Undone')}
     {row.can_keep && button('keep', 'Keep', 'Accept these changes. The file stays as it is', 'Kept', ' btn-primary')}
   </>
 }

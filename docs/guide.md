@@ -1023,7 +1023,8 @@ files, files that are not text, files too large or closed to Square.
 **Git in the linked folder.** Click **Changes**, beside **Files**, to see what
 changed since the last commit. **Turn on Git** lets Square write with Git in this
 folder; before that, the list is only for reading. Square asks again when the
-repository's hooks or settings change, not when a script that they call does. Staged files are what the next commit
+repository's hooks or settings change, not when a script that they call does.
+The hooks do not run when you change branch or pull, since they could run what the new commits bring. Staged files are what the next commit
 holds; the same file can be in both lists, with a different diff in each. **Review**, on a file that the
 Assistant changed, opens it with **Keep** and **Undo** for each change. Click
 a file to compare it, inline or side by side. Point at it, or reach it with the
@@ -1291,8 +1292,8 @@ citation to check the lines the Assistant saw while access remains valid.
 Git results can be partial. Square never fetches missing revisions during
 inspection. The reply stays visible in the chat. Later messages about the
 project know your requests and the replies, and read the files again when they
-need them. Specialists and web searches see none of it, except a passage that you quote with **Reply**, which goes
-with your message to the model you chose. Sharing and feedback
+need them. Specialists and web searches see none of it, except a passage that you quote with **Reply**: it is part
+of your message, which the model you chose, the specialists and a web search can use. Sharing and feedback
 exports are restricted.
 
 **Desktop commands.** In an ordinary desktop chat on macOS or Linux, ask

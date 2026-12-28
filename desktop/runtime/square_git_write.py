@@ -33,6 +33,7 @@ _CHANGED = 'This changed since it was shown. Nothing was done to it.'
 _DRAFT = 'This file has text that is not saved. Save it or undo it first.'
 _LATER = 'This file changed since it was discarded, so that cannot be undone. Nothing was done to it.'
 _UNSURE = 'Square could not tell whether this was written. Look at this file before you go on.'
+_TAKEN = ' Git already counts this file as resolved, with the version you chose.'
 _ALONE = 'This file may hold secrets. Stage it on its own if you mean to.'
 
 
@@ -70,6 +71,8 @@ def _kept(status, journal, entries):
             if pairs is None or pairs[0] == pairs[1]:
                 raise ValueError
             journal.keeps(path, *pairs)
+            if journal.fixed(path):  # nothing could be written there, and the native part says so before it does anything
+                raise ValueError
             journal.snapshot(path)  # not a file with an access list or another name, which Git replaces all the same
             texts[path], entry['text'] = pairs, True
         except (ValueError, OSError):
@@ -95,26 +98,40 @@ def _part(status, journal, verb, entries, item):
     return {path: ((old, mode), (new, mode))}
 
 
-def _discard(journal, texts, answer):
+def _discard(journal, texts, answer, taken=None):
+    after_take = _TAKEN if taken else ''
     for path, (before, after) in texts.items():
         operation = uuid.uuid4().hex
         try:
-            written, reason = journal.discard(operation, path, before, after)
+            written, reason = journal.discard(operation, path, before, after, taken)
         except (OSError, ValueError):
-            answer['refused'].append(_refused('changed', _CHANGED, path))
+            answer['refused'].append(_refused('changed', _CHANGED + after_take, path))
             continue
         if not written:
-            answer['refused'].append(_refused('failed', reason or _UNSURE, path))
+            answer['refused'].append(_refused('failed', (reason or _UNSURE) + after_take, path))
             continue
         answer['done'].append(path)
         answer['operations'].append(operation)
 
 
+def _conflicts(journal, status, operations):
+    """The conflicts to put back in Git, for the texts that will come back."""
+    found = []
+    for operation in operations:
+        with suppress(OSError, ValueError):  # `_undo` says why
+            if not status.unsaved(journal.discarded(operation)) and (conflict := journal.discarded_conflict(operation)):
+                found.append(conflict)
+    return found
+
+
 def _undo(journal, status, operations, answer):
+    left = {one['path'] for one in answer['refused']}  # the text would come back without its conflict
     for operation in operations:
         path = None
         try:
             path = journal.discarded(operation)
+            if path in left:
+                continue
             if status.unsaved(path):
                 answer['refused'].append(_refused('draft', _DRAFT, path))
                 continue
@@ -187,14 +204,17 @@ def _act(client, chat, scope, request, status, answer, sent):
     if not stop:
         sent.append(True)
         drafts = sorted(status.drafts.values()) if verb in ('git_switch', 'git_abort', 'git_pull') else []
-        answer = native(client, chat, 'git_act', {'entries': entries, 'limit': MAX_BYTES, 'drafts': drafts}, scope['id'])
+        answer = native(client, chat, 'git_act', {
+            'entries': entries, 'limit': MAX_BYTES, 'drafts': drafts,
+            'conflicts': _conflicts(journal, status, request['operations']) if verb == 'git_undo' else []}, scope['id'])
+        taken = answer.pop('taken', None)
         # Its answer says that the click was real and that nothing holds the repository.
         answer.update(operations=[], refused=refused + answer['refused'])
-        if verb == 'git_undo':
+        if verb == 'git_undo' and all(one['path'] is not None for one in answer['refused']):
             _undo(journal, status, request['operations'], answer)
-        elif all(one['path'] is not None for one in answer['refused']):
+        elif verb != 'git_undo' and all(one['path'] is not None for one in answer['refused']):
             left = {one['path'] for one in answer['refused']}
-            _discard(journal, {path: pairs for path, pairs in texts.items() if path not in left}, answer)
+            _discard(journal, {path: pairs for path, pairs in texts.items() if path not in left}, answer, taken)
     else:
         answer['refused'] = refused
     return answer

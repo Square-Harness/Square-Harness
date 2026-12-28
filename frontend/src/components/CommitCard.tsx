@@ -55,6 +55,7 @@ export function CommitCard({ id, folder: from, message, error }: { id: string; f
   }
   const text = typed.get(id) ?? proposal.message, taken: Pick<GitRow, 'path' | 'status'>[] = [...status.staged, ...status.outside]
   const files = [...new Map([...taken, ...proposal.files].map((file) => [file.path, file])).values()]
+  const parts = new Set(status.staged.map(({ path }) => path)), whole = new Set(proposal.files.map(({ path }) => path).filter((path) => parts.has(path)))
   const request: GitRequest = { verb: 'git_commit', folder, index: proposal.index, all: proposal.files.length ? itemsOf(proposal.files as GitRow[]) : null }
   const off = !!proposal.stale || shown.committing || !!shown.error || !text.trim()
   const send = async () => {
@@ -65,7 +66,7 @@ export function CommitCard({ id, folder: from, message, error }: { id: string; f
   }
   return <div className="commit-card" role="group" aria-label="Suggested commit">
     <strong>Commit {plural(files.length, 'file')}{status.repo?.branch ? <> on <bdi>{status.repo.branch}</bdi></> : ''}?</strong>
-    <ul>{files.map(({ path, status }) => <li key={path}><span>{path}</span><em aria-hidden="true">{status}</em></li>)}</ul>
+    <ul>{files.map(({ path, status }) => <li key={path}><span>{path}{whole.has(path) && <strong> · with the changes you left unstaged</strong>}</span><em aria-hidden="true">{status}</em></li>)}</ul>
     <textarea data-square-git-message aria-label="Message of the suggested commit" rows={3} value={text} readOnly={shown.committing}
       onChange={(event) => { typed.set(id, event.target.value); again((n) => n + 1) }}
       onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) { event.preventDefault(); if (!event.repeat) void send() } }} />

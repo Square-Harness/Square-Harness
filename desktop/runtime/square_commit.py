@@ -26,7 +26,9 @@ def tool():
                   'decides. Give the message alone to fill in the message field, or add files to suggest the whole commit.',
                   {'message': {**text, 'description': 'The whole commit message.'},
                    'files': {'type': 'array', 'items': text, 'description': 'Changed files to include besides those '
-                             'already staged. An empty list means the staged files alone.'}}, ['message'])
+                             'already staged. A file named here goes whole, with what the user left unstaged '
+                             'in it: do not name a file staged in part to commit only that part. An empty list means the '
+                             'staged files alone.'}}, ['message'])
 
 
 def suggest(command, args, key, scope, status: Status):

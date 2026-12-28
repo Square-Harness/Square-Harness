@@ -978,14 +978,15 @@ class Journal:
             return all('current' in entry for entry in record['entries'].values()), reason
         return False, reason
 
-    def discard(self, operation_id, path, before, after):
-        """Write `after` in the place of the user's own text `before`, which `discards` lists until it is given back."""
+    def discard(self, operation_id, path, before, after, conflict=None):
+        """Write `after` in the place of the user's own text `before`, which `discards` lists until it is given back.
+        `conflict`: the one in Git that this resolved, which comes back with the text."""
         with self._locked(write=True):
             seen, pair = self._observe(path)
             _require(pair == before)
             return self._attempt(operation_id, {path: seen}, {path: after}, {
                 'by': 'discard', 'description': '', 'turn_id': '', 'moves': [], 'kinds': {path: 'discard'},
-                'additions': 0, 'deletions': 0})
+                'additions': 0, 'deletions': 0, **({'conflict': conflict} if conflict else {})})
 
     def give_back(self, operation_id):
         """Undo a discard. Whether the text is back, and what went wrong, by the rule of `_attempt`."""
@@ -1009,6 +1010,13 @@ class Journal:
     def discarded(self, operation_id):
         with self._locked():
             return self._discarded(operation_id)[1]
+
+    def discarded_conflict(self, operation_id):
+        """The conflict to put back in Git before this text, None when there is none or the text cannot come back."""
+        with self._locked():
+            record, path, entry = self._discarded(operation_id)
+            ready = 'current' in entry and _unchanged(self._observe(path)[0], entry['current'])
+            return record['metadata'].get('conflict') if ready else None
 
     def discarded_text(self, operation_id):
         """The text that a discard replaced, to read when it can no longer be put back in its file."""

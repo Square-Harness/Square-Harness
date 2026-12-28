@@ -13,7 +13,7 @@ import { Beside, type Pair, type SideBySide } from './SideBySide'
 import { chatOutputs, type OutputKind } from '../outputs'
 import { hasResultPlace } from '../resultPlaces'
 import { cameFrom, hasDraft, mayClose, movedPath, useUnsavedFiles } from '../fileDrafts'
-import { FilePanel, InNotebookTab } from '../views/FileView'
+import { FilePanel, InNotebookTab, writeupPath } from '../views/FileView'
 import { ResultPanel } from './ResultPanel'
 import { FileIcon, FolderIcon } from './Icons'
 import { useApp } from '../store'
@@ -195,6 +195,10 @@ function FileTab({ chat, tabKey, front, beside, onOpen, onClose, onKey }: { chat
   const { proofs, research, status } = useApp()
   const at = tabKey.indexOf(':'), kind = tabKey.slice(0, at), path = tabKey.slice(at + 1)
   const linked = kind === 'folder' ? path.slice(path.indexOf(':') + 1) : ''
+  const output = useMemo(() => {
+    if (kind !== 'result') return
+    return chatOutputs(chat, proofs || [], research || []).find((item) => item.id === path || item.aliases.includes(path))
+  }, [kind, path, chat, proofs, research])
   const name = useMemo(() => {
     if (linked) return linked.split('/').pop() || linked
     if (kind === 'file') return path.split('/').pop() || path
@@ -202,8 +206,6 @@ function FileTab({ chat, tabKey, front, beside, onOpen, onClose, onKey }: { chat
     if (path.startsWith('changes:')) return 'Changes'
     if (isGitDiff(path)) return parseGitDiff(path).path.split('/').pop()!
     if (isCommit(path)) return parseCommit(path).commit.slice(0, 7)
-    const outputs = chatOutputs(chat, proofs || [], research || [])
-    const output = outputs.find((item) => item.id === path || item.aliases.includes(path))
     if (!output) return 'Document'
     // A document a job made is named by its work: its file name, made from the title, says neither which nor what.
     const sort = FILE_SORTS[output.kind]
@@ -211,9 +213,11 @@ function FileTab({ chat, tabKey, front, beside, onOpen, onClose, onKey }: { chat
     const agents = chat.agents || [], worker = agents.find((agent) => agent.job_id === output.job)
     const number = worker ? workerNumber(agents, worker) : 0
     return `${output.producer}${number ? ' ' + number : ''} · ${sort}`
-  }, [kind, path, linked, chat, proofs, research])
+  }, [kind, path, linked, chat, output])
   const closeKeys = useShortcuts().closeTab, closeHint = front && closeKeys ? ` (${keysShown(closeKeys)})` : ''  // in the desktop app only
-  const unsaved = useUnsavedFiles().includes(draftKey(tabKey, chat, status?.workspace_path))
+  // A write-up not yet in the folder keeps its text under its job, and closing its tab keeps it.
+  const own = output && writeupPath(output.job, output.fileName || 'writeup.tex')
+  const unsaved = useUnsavedFiles().some((key) => key === draftKey(tabKey, chat, status?.workspace_path) || key === own)
   return <div className={'work-page-tab' + (front ? ' work-page-tab-on' : beside ? ' work-page-tab-beside' : '')}
     onClick={(event) => { if (!(event.target as Element).closest('.work-page-close')) onOpen() }}>
     {unsaved ? <span className="work-file-mark work-file-unsaved" role="img" aria-label="Unsaved changes" title="Unsaved changes">●</span> : <span className="work-file-mark" aria-hidden="true">{linked ? <FolderIcon size={15} /> : <FileIcon size={15} />}</span>}

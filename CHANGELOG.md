@@ -11,7 +11,6 @@
 - In Square Desktop, when a file changes on disk while you type in it, **Merge** puts both versions together and asks
   only about the lines that both changed. An edit of the Assistant that waited for your unsaved text has
   **Save and apply**: it is worked out again on your text.
-- Fixed: the comparison of two versions could flicker without end in a narrow notebook.
 - In Square Desktop, **Push**, **Pull** or **Publish branch** stands beside **Commit** when there is something to send or
   to receive, and the list of **Commit** has **Commit and push…**. Square shows where before it sends.
 - In Square Desktop, **Reply** works in **Changes** too, removed lines included: the Assistant is told which version the
@@ -19,9 +18,7 @@
 - In Square Desktop, **Changes** says how many files of the next commit you have not reviewed yet, and selects the file
   open beside it. In **To review**, what LaTeX writes beside a document, and build output, are folded on one line.
 - In Square Desktop, compiling no longer asks to replace a PDF that a command of the Assistant has just built.
-- Fixed: the **Reply** button was hidden behind an expanded notebook, and the mark of a passage quoted in a comparison
-  was beside it. The row reached with the arrow keys shows in the search of the linked folder.
-- Fixed in Square Desktop: a message sent with the comments of files and an empty box lost the access of its conversation.
+- Fixed: the **Reply** button was hidden behind an expanded notebook.
 - In Square Desktop, **Reply** works on an answer that used the linked folder. It was refused with
   “This answer uses private folder evidence”.
 - In Square Desktop, the line of an edit, or of a command that changed files, has **Open in editor** beside
@@ -53,12 +50,9 @@
 - In a LaTeX file, `\cite{` lists the bibliography, searched by key, author, title or year, and
   `\ref{` the labels of the document. Unsaved changes count. In Square Desktop, this also works
   in the linked folder.
-- Fixed: `\cite{` completion added a brace in a list of keys on several lines. In the linked
-  folder, a file that was read-only for a moment can be edited again, and **Save it again
-  here** keeps the permissions and the byte-order mark.
 - In Square Desktop, files the Assistant changed in the linked folder are marked **to
   review**, and open with their changes coloured in the editor. Keep or undo a change, a
-  file or everything, and redo what you undid. Your own lines stay. **Review … files** in
+  file or everything, and redo what you undid. Lines you type in Square stay. **Review … files** in
   the notebook's **Contents** lists them.
 - In Square Desktop, files changed while a command of the Assistant's ran are listed for
   review too, with **Undo** where Square knows the earlier text and the reason elsewhere.
@@ -70,6 +64,7 @@
   Stage, unstage or discard one change alone, change or create a branch, and amend or undo
   the last commit. Fetch, pull (fast-forward only), push and publish a branch, never by
   force. Settle a merge conflict by conflict in the editor, then finish or abandon the merge.
+  Hooks do not run when you change branch or pull.
   The Assistant can suggest a commit; only your click makes it. Under the lists,
   **Graph** shows the commits of every branch, and what each one changed.
 - In Square Desktop, go to a definition in Python and Julia files, follow

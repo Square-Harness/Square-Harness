@@ -5349,13 +5349,14 @@ the user's terminal, with their name, signature, hooks and filters. No tool lead
   only the journal will do, never the trash.
 - `git_switch` never forces: Git refuses to write over a change or an ignored file, and its
   words are shown. Unsaved texts that differ on the other branch refuse it first, and so does a
-  commit that no branch holds. Hooks that the other branch brings do not run. `git_amend` and
+  commit that no branch holds. No hook runs in a switch or a pull (`without_hooks`):
+  one can be, or call, a file that these commits bring. A filter named in the settings still runs. `git_amend` and
   `git_uncommit` carry `pushed`, what the user was told, and are refused if a server's branch
   has the commit otherwise. `git_uncommit` moves only the branch, from the commit shown.
 - A conflict's `digest` covers both sides. `Conflicts.tsx` reads Git's marks and only edits
   the text in the editor; it offers nothing for marks that it cannot pair with certainty.
   `git_take` puts one whole side in the file, and the replaced text goes to the journal or the
-  trash. `git_abort` first makes a stash commit of the files (`commit-tree`, `stash store`);
+  trash. The journal keeps the stages too (`Taken`): `git_undo` puts the conflict back in the index before the text. `git_abort` first makes a stash commit of the files (`commit-tree`, `stash store`);
   if that fails, nothing is abandoned. In a rebase "ours" is the other branch, so `sides` is null.
 - `git_fetch`, `git_pull` and `git_push` run on a click only. Children have no terminal and
   `GIT_TERMINAL_PROMPT=0`: a missing password is an answer, never a wait. A push names the
