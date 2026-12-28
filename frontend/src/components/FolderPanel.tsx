@@ -388,6 +388,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges, 
   // What the Assistant changed in this folder and is left to review: the files, and the folders that hold them.
   const { list: reviewed } = useReview(chat), toReview = linkedNow && reviewed?.folder === linkedNow ? reviewed.files : NONE
   const marked = useMemo(() => new Set(toReview.flatMap(({ path }) => [path, ...parents(path).map((directory) => directory + '/')])), [toReview])
+  const made = useMemo(() => new Set(toReview.filter(({ generated }) => generated).map(({ path }) => path)), [toReview])
   const tree: ReactNode[] = []
   const rows: string[] = []
   const act = useCallback((id: string) => press.current(id), [])
@@ -685,7 +686,7 @@ export function FolderPanel({ chat, form, asked, at, front, onClose, onChanges, 
         onClick={() => { setTab('changes'); onChanges?.() }}>Changes{changed > 0 && <span className="git-count">{changed}</span>}</button>}
       <button type="button" aria-pressed={tab === 'text'} className="explorer-loupe" aria-label="Search in all files" title={'Search in all files' + hint(shortcuts.searchFiles)} onClick={() => choose('text')}><SearchIcon size={16} /></button>
     </div>
-    {tab === 'changes' && linkedNow && <GitPanel key={linkedNow} folder={linkedNow} shown={shown} review={review} marked={marked} onReview={reviewOne}
+    {tab === 'changes' && linkedNow && <GitPanel key={linkedNow} folder={linkedNow} shown={shown} review={review} marked={marked} made={made} open={frontPath} onReview={reviewOne}
       graph={form !== 'menu' && <GitGraph folder={linkedNow} shown={shown} onLarge={onGraph} />} onLeave={form === 'menu' ? leave : undefined} />}
     <div className="explorer-find" role="search" hidden={tab === 'changes'}>
       {/* First here, last on screen: Tab goes from the field to the list. */}

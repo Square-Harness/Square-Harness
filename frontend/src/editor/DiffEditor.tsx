@@ -14,6 +14,7 @@ import type { EditorProps } from '../components/CodeEditor'
 import { plural } from '../format'
 import { languageOf, MAX_COLOURED, tokensIn, type Token } from '../highlight'
 import CodeMirrorEditor, { changesTo, colours, handOver, marks, takeOver, textOf, type Mount } from './CodeMirrorEditor'
+import { placeOfRange, type Place } from './place'
 import { FileConflicts, FileFollow } from './FileEditor'
 import { followed } from './ownLines'
 import type { EditorHandle } from './handle'
@@ -37,6 +38,8 @@ export type DiffHandle = {
   focusRevert: (block: number) => boolean
   /** Put a block back as it was before, or all of them, in the text on screen only. */
   putBack: (block?: number) => void
+  /** The passage selected in the version before, removed lines included: its bounds there, from 1, and the text. */
+  before: () => { start: [number, number]; end: [number, number]; text: string; place: Place } | null
 }
 
 /** Beyond this many differing characters in a stretch, a coarser comparison: CodeMirror's own value for its diffs. */
@@ -465,6 +468,37 @@ export default function DiffEditor({ split, compared, server, onBlocks, onRevert
     if (known.server !== server || known.revertable !== told.revertable || known.acts?.stamp !== told.acts?.stamp) view.dispatch({ effects: setTold.of(told) })
   })
   useImperativeHandle(api, () => ({
+    before: () => {
+      const selection = window.getSelection(), { view, before } = now.current!
+      if (!selection?.rangeCount || selection.isCollapsed) return null
+      const range = selection.getRangeAt(0).cloneRange(), A = before()
+      let beside: EditorView | null = null, element = (node: Node) => node instanceof Element ? node : node.parentElement
+      /** Where a point of the page is in the version before: beside the file, or in its removed lines. */
+      const at = (node: Node, offset: number) => {
+        const from = element(node), row = from?.closest<HTMLElement>('.cm-deletedLine[data-old]')
+        if (row && view.dom.contains(row)) {
+          const line = A.line(Math.min(A.lines, Number(row.dataset.old))), ahead = document.createRange()
+          ahead.setStart(row, 0); ahead.setEnd(node, offset)
+          return line.from + Math.min(line.length, ahead.toString().length)
+        }
+        const editor = from?.closest<HTMLElement>('.cm-editor'), other = editor && EditorView.findFromDOM(editor)
+        return other && other !== view && box.current?.contains(editor) && other.contentDOM.contains(node) ? (beside = other).posAtDOM(node, offset) : null
+      }
+      const from = at(range.startContainer, range.startOffset), end = at(range.endContainer, range.endOffset)
+      if (from === null || end === null || from >= end) return null
+      const to = A.lineAt(end).from === end && end - 1 > from ? end - 1 : end, editor = beside as EditorView | null  // a whole line, without its break
+      // The editor beside draws its lines again as it likes: they are asked for each time.
+      const drawnNow = () => {
+        if (editor?.dom.isConnected) {
+          const first = editor.domAtPos(from, 1), last = editor.domAtPos(to, -1)
+          range.setStart(first.node, first.offset); range.setEnd(last.node, last.offset)
+        }
+        return placeOfRange(range)
+      }
+      const bound = (place: number): [number, number] => { const line = A.lineAt(place); return [line.number, Array.from(line.text.slice(0, place - line.from)).length + 1] }
+      return { start: bound(from), end: bound(to), text: A.sliceString(from, to),
+        place: { rects: () => drawnNow().rects(), under: (element) => element.contains(view.dom), bringIntoView: (scroller) => drawnNow().bringIntoView(scroller), mark: () => drawnNow().mark() } }
+    },
     drawn: () => {
       const { view, review } = now.current!, { doc } = view.state
       const origin = view.documentTop - box.current.getBoundingClientRect().top + box.current.scrollTop

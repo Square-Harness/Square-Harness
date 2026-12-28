@@ -167,9 +167,11 @@ const Labels = ({ all, most = all.length }: { all: Label[]; most?: number }) => 
 /** Where the list is: its first row on screen, kept when it is read again or changes form. */
 type Place = { id: string; index: number; offset: number; active: string }
 
-function Commits({ history, wide, selected, place, needed, onOpen, onMore, focus }: {
+function Commits({ history, wide, selected, place, needed, onOpen, onMore, onHead, focus }: {
   history: History; wide: boolean; selected?: string; place: RefObject<Place>; needed: RefObject<number>
   onOpen: (id: string) => void; onMore: () => void
+  /** Whether the current commit is in sight. */
+  onHead: (seen: boolean) => void
   /** Give the keyboard to the list when it appears. */
   focus: boolean
 }) {
@@ -189,7 +191,18 @@ function Commits({ history, wide, selected, place, needed, onOpen, onMore, focus
     const { id, index, offset } = place.current
     box.current!.scrollTop = index || offset ? ((layout.at.get(id) ?? index) * height) + offset : 0
   }, [layout, height])
+  const at = facts?.head ? layout.at.get(facts.head) : undefined
+  const sight = () => {
+    const view = box.current!
+    onHead(at !== undefined && at * height >= view.scrollTop - height / 2 && (at + 1) * height <= view.scrollTop + view.clientHeight + height / 2)
+  }
+  useLayoutEffect(() => {
+    const size = new ResizeObserver(sight)
+    size.observe(box.current!); sight()
+    return () => size.disconnect()
+  }, [at, height])
   const scrolled = () => {
+    sight()
     const top = box.current!.scrollTop, index = Math.floor(top / height)
     place.current = { ...place.current, id: commits[index]?.id ?? '', index, offset: top - index * height }
   }
@@ -379,18 +392,19 @@ export function GitGraph({ folder, shown, onLarge }: {
     } finally { setSeeking(false) }
   }
   const [moves, setMoves] = useState(0)
+  const [seen, setSeen] = useState(true)
   const upstream = facts?.upstream, branch = facts && (facts.detached ? 'HEAD (detached)' : plainName(facts.branch))
   const ahead = upstream && !upstream.gone && [upstream.ahead && `↑${upstream.ahead}`, upstream.behind && `↓${upstream.behind}`].filter(Boolean).join(' ')
   const compared = upstream && (upstream.gone ? `${plainName(upstream.name)} is gone from the last known state of the remote`
     : `${plural(upstream.ahead, 'commit')} ahead and ${upstream.behind} behind ${plainName(upstream.name)}, as last fetched`)
   const tools = open && !!history?.layout.commits.length && <>
-    {facts?.head && <button type="button" className="icon-btn graph-here" disabled={seeking} aria-label="Go to the current commit" title="Go to the current commit" onClick={() => void goHead()}>
+    {facts?.head && !seen && <button type="button" className="icon-btn graph-here" disabled={seeking} aria-label="Go to the current commit" title="Go to the current commit" onClick={() => void goHead()}>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3.5" /><path d="M12 3v5.5M12 15.5V21M3 12h5.5M15.5 12H21" /></svg></button>}
     <button type="button" ref={large ? undefined : enlarge} className="icon-btn" aria-label={large ? 'Back to Changes' : 'Open the graph large'} title={large ? 'Back to Changes' : 'Open the graph large'} onClick={() => resize(!large)}>
       {large ? <RestoreIcon size={15} /> : <ExpandIcon size={15} />}</button>
   </>
   const where = open && branch && <small className="graph-where" title={[branch, compared].filter(Boolean).join('\n')}><span>{branch}</span>{ahead && <b> {ahead}</b>}{compared && <span className="sr-only">, {compared}</span>}</small>
-  const list = history && <Commits key={'c' + moves} history={history} wide={wide} selected={wide ? commit : front?.folder === folder ? front.commit : ''} place={place} needed={needed} focus={keyboard.current} onOpen={choose} onMore={() => void more()} />
+  const list = history && <Commits key={'c' + moves} history={history} wide={wide} selected={wide ? commit : front?.folder === folder ? front.commit : ''} place={place} needed={needed} onHead={setSeen} focus={keyboard.current} onOpen={choose} onMore={() => void more()} />
   const detail = large && commit && history && <div className="graph-detail">
     <div className="graph-detail-bar"><button type="button" className="link-btn" onClick={back}><BackIcon size={13} /> {file ? 'Back to the commit' : 'Close'}</button></div>
     <Reading id={commit} file={file} folder={folder} facts={facts} onCommit={choose} onFile={setFile} />

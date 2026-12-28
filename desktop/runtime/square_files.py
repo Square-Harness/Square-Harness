@@ -38,6 +38,17 @@ def generated(path, directory=False):
     return any(part in _GENERATED for part in (parts if directory else parts[:-1]))
 
 
+# What LaTeX and its companions write beside a document, its PDF aside (latexmk's own list of files to clean).
+_FROM_TEX = ('aux', 'bbl', 'bcf', 'blg', 'fdb_latexmk', 'fls', 'idx', 'ilg', 'ind', 'lof', 'log', 'lot', 'nav', 'out', 'run.xml',
+             'snm', 'synctex.gz', 'toc', 'vrb', 'xdv')
+
+
+def from_tex(path, exists):
+    """Written by a build of LaTeX: by its ending, and by the `.aux` that every build leaves under the same name."""
+    stem = next((path[:-len(end) - 1] for end in _FROM_TEX if path.endswith('.' + end)), None)
+    return bool(stem) and exists(stem + '.aux')
+
+
 def _secret(path):
     parts = path.casefold().split('/')
     for name in parts:

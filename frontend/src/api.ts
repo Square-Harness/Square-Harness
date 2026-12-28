@@ -181,7 +181,10 @@ export type ReplyQuote = { reply: number; text: string; comment: string } | File
  * 1 (columns in characters, the end just after the last character) and its text when quoted. */
 export type FileQuote = { file: string; start: [number, number]; end: [number, number]; text: string; comment: string
   /** From the linked folder (linkedFile.ts, desktop app only): the revision and the name of that folder. `file` is then a path in it. */
-  folder?: string; folder_name?: string }
+  folder?: string; folder_name?: string
+  /** Of a version that Git has, not of the file on the disk: the side of Changes it was read in, and which of its two texts. */
+  version?: GitVersion }
+export type GitVersion = 'changes:before' | 'staged:before' | 'staged:after'
 /** How a passage of the linked folder is sent: the app found it on the disk, and keeps it under this receipt. */
 export type QuoteReceipt = { receipt: string; comment: string }
 export const isFileQuote = (quote: ReplyQuote): quote is FileQuote => 'file' in quote

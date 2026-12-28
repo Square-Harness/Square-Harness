@@ -10,6 +10,15 @@
   only about the lines that both changed. An edit of the Assistant that waited for your unsaved text has
   **Save and apply**: it is worked out again on your text.
 - Fixed: the comparison of two versions could flicker without end in a narrow notebook.
+- In Square Desktop, **Push**, **Pull** or **Publish branch** stands beside **Commit** when there is something to send or
+  to receive, and the list of **Commit** has **Commit and push…**. Square shows where before it sends.
+- In Square Desktop, **Reply** works in **Changes** too, removed lines included: the Assistant is told which version the
+  passage comes from.
+- In Square Desktop, **Changes** says how many files of the next commit you have not reviewed yet, and selects the file
+  open beside it. In **To review**, what LaTeX writes beside a document, and build output, are folded on one line.
+- In Square Desktop, compiling no longer asks to replace a PDF that a command of the Assistant has just built.
+- Fixed: the **Reply** button was hidden behind an expanded notebook, and the mark of a passage quoted in a comparison
+  was beside it. The row reached with the arrow keys shows in the search of the linked folder.
 - Fixed in Square Desktop: a message sent with the comments of files and an empty box lost the access of its conversation.
 - In Square Desktop, **Reply** works on an answer that used the linked folder. It was refused with
   “This answer uses private folder evidence”.

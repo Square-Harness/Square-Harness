@@ -193,7 +193,7 @@ export async function folderTexNames(path: string, folder: string, unsaved: Reco
 }
 /** The passages of a message about to be sent, looked for on the disk: a receipt for each, or why there is none. */
 export type FoundPassage = { file: string } & ({ receipt: string } | { note: string })
-export async function findPassages(folder: string, passages: { file: string; start: [number, number]; end: [number, number]; text: string }[]): Promise<FoundPassage[]> {
+export async function findPassages(folder: string, passages: { file: string; start: [number, number]; end: [number, number]; text: string; version?: string }[]): Promise<FoundPassage[]> {
   return (await ask({ verb: 'quote', folder, text: JSON.stringify(passages) })).quotes
 }
 /** The folder linked now, asked again: what the earlier revisions became is then known too (placeNow). Null for none. */

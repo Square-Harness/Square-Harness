@@ -48,6 +48,7 @@ ACTS = frozenset(('save', 'create', 'rename', 'trash', 'compile'))
 # Neither is a limit on what can be found: an answer that stops at one of them carries `next_cursor`.
 PAGE = 200  # results sent at once
 SLICE = 0.5  # seconds of work per answer, so that a search nobody waits for any more stops by itself
+_VERSIONS = ('changes:before', 'staged:before', 'staged:after')
 _OVERTAKEN = 'A newer search replaced this one.'
 AROUND = 200  # characters shown on each side of a match. `clipped` says when the line has more.
 
@@ -216,8 +217,8 @@ class Folder:
             self.streams = {verb: s for verb, s in self.streams.items() if chat is not None and s.owner[0] != chat}
             self.quoted = {owner: found for owner, found in self.quoted.items() if chat is not None and owner != chat}
 
-    def answer(self, chat, scope, request, journal):
-        """`journal` supplies the root, its identity and the authorization, as for the other cards."""
+    def answer(self, chat, scope, request, journal, versions=None):
+        """`versions(path, side)`: the two texts of a file in Changes. `journal` supplies the root, its identity and the authorization, as for the other cards."""
         verb = request['verb']
         journal.authorize()
         try:
@@ -226,7 +227,7 @@ class Folder:
             elif verb in square_git_view.VERBS:
                 result = self.history.answer(chat, scope, request, journal, shown(journal).allows)
             elif verb == 'quote':
-                result = self._quote(chat, scope, journal, request)
+                result = self._quote(chat, scope, journal, request, versions)
             elif verb in square_latex.VERBS:
                 reader = self.tex_reader(journal, request) if verb == 'tex_mains' else None
                 result = square_latex.answer(verb, journal, changing, reader, request)
@@ -283,10 +284,21 @@ class Folder:
                      text=text, encoding=encoding or 'utf-8', line_breaks=_breaks(text), sha256=_sha(data), fixed=fixed)
         return dict(found, **square_latex.facts(journal, changing, path, found))
 
-    def _quote(self, chat, scope, journal, request):
+    @staticmethod
+    def _of_git(path, version, journal, versions):
+        """The text of a version that Git has, and why there is none. Only of a file the Assistant may read."""
+        if not journal.files.allows(path):
+            return None, 'The Assistant cannot read this file.'
+        side, which = version.split(':')
+        found = versions(path, side)
+        text = found[which]
+        return text, '' if text is not None else found['note'] or 'This version is no longer there.'
+
+    def _quote(self, chat, scope, journal, request, versions):
         """Passages of the linked folder that the user quotes in the message being sent. `text`: a JSON list of their file,
         bounds and text. Each is looked for in the file as it is on the disk, with the rights of the Assistant's own reads,
-        and gets a receipt, the only thing the message carries (quotes.py). The answer never gives the text of a file."""
+        and gets a receipt, the only thing the message carries (quotes.py). The answer never gives the text of a file.
+        `version`: the passage is of a text shown in Changes, which `versions` reads again, and not of the file."""
         try:
             asked = json.loads(_text(request, 'text'))
         except (ValueError, RecursionError):
@@ -295,25 +307,29 @@ class Folder:
             raise FilesError('invalid')
         rows, kept, texts = [], {}, {}
         for item in asked:
-            path = item['file']
+            path, version = item['file'], item.get('version')
+            if version not in (None, *_VERSIONS):
+                raise FilesError('invalid')
             passage, = notes.checked_selections([{key: item.get(key) for key in ('start', 'end', 'text')}])
-            if path not in texts:
+            if (path, version) not in texts:
+                texts[path, version] = self._of_git(path, version, journal, versions) if version else None
+            if texts[path, version] is None:
                 try:
                     data, _ = journal.files.read_bytes(path, MAX_BYTES)
-                    texts[path] = decode_text(data, path.rpartition('/')[2])[0], ''
+                    texts[path, version] = decode_text(data, path.rpartition('/')[2])[0], ''
                 except FilesError as error:
                     if error.code not in OF_FILE:
                         raise
-                    texts[path] = None, refusal(path, error.code)['note']
+                    texts[path, version] = None, refusal(path, error.code)['note']
                 except (ValueError, LookupError):
-                    texts[path] = None, _WHY['encoding']
-            text, note = texts[path]
+                    texts[path, version] = None, _WHY['encoding']
+            text, note = texts[path, version]
             found = notes.locate(text, [passage])[0] if text is not None else []
             if not found:
                 rows.append({'file': path, 'note': note or 'This passage is no longer in the file.'})
                 continue
             receipt = uuid.uuid4().hex
-            kept[receipt] = {'folder': scope['revision'], 'folder_name': Path(scope['root']).name, 'file': path, **found[0]}
+            kept[receipt] = {'folder': scope['revision'], 'folder_name': Path(scope['root']).name, 'file': path, **found[0], **({'version': version} if version else {})}
             rows.append({'file': path, 'receipt': receipt})
         with self.lock:
             self.quoted[chat] = kept

@@ -52,7 +52,8 @@
 }
 .explorer-row:hover, .explorer-hit:hover { background: var(--hover); }
 .explorer-row-on { background: var(--sheet); font-weight: 600; }
-.explorer-row:focus-visible, .explorer-hit:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* The row the arrow keys are on: a background too, for in Safari the rows below cover most of the outline. */
+.explorer-row:focus-visible, .explorer-hit:focus-visible { background: var(--ink-soft); box-shadow: inset 3px 0 0 var(--ink); outline: 2px solid var(--focus); outline-offset: -2px; }
 .explorer-row svg { flex: none; color: var(--text-3); }
 .explorer-row-fold { flex: none; display: grid; place-items: center; width: 11px; margin-right: -3px; }
 .explorer-row-open svg { transform: rotate(90deg); }

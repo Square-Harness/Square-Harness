@@ -37,7 +37,7 @@ export function placed(lines: string[], quote: FileQuote): Span | null {
 const boundsOf = (lines: string[], span: Span) => selectionsOf(lines, [{ id: '', ...span }])[0] ?? null
 
 /** The file whose passages are quoted: its path in the workspace, or in the linked folder with that folder. */
-type Quoted = Pick<FileQuote, 'file' | 'folder' | 'folder_name'>
+type Quoted = Pick<FileQuote, 'file' | 'folder' | 'folder_name' | 'version'>
 
 /** Passages of the text file `of` open in `editor`: the editor's own selection; a quote found again in the text as
  * it is now. */

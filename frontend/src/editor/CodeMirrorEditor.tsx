@@ -274,7 +274,7 @@ function codeMirrorHandle(view: EditorView, scroller: HTMLElement, listeners: Se
     },
     topOfLine: (line) => {
       const top = topInView(line)
-      return top === null ? null : top + scroller.scrollTop
+      return top === null ? null : top + scroller.getBoundingClientRect().top - view.scrollDOM.getBoundingClientRect().top + view.scrollDOM.scrollTop
     },
     topInView,
     showLine,
@@ -287,9 +287,10 @@ function codeMirrorHandle(view: EditorView, scroller: HTMLElement, listeners: Se
       draw()
       const at = clamp(from), end = clamp(to)
       const first = view.viewport.from <= at && at <= view.viewport.to ? view.coordsAtPos(at, 1) : null
-      const line = view.lineBlockAt(at), origin = scroller.getBoundingClientRect().top - scroller.scrollTop
+      // From the layer they are drawn on, which is in the editor even when something around it scrolls (DiffEditor.tsx).
+      const { scrollDOM } = view, layer = scrollDOM.getBoundingClientRect(), line = view.lineBlockAt(at), origin = layer.top - scrollDOM.scrollTop
       return { top: (first ? first.top : view.documentTop + line.top) - origin,
-        boxes: at === end ? [] : marked(at, end, { left: scroller.getBoundingClientRect().left, top: origin }) }
+        boxes: at === end ? [] : marked(at, end, { left: layer.left, top: origin }) }
     },
     onDrawn: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     placeOf: (start, stop) => {

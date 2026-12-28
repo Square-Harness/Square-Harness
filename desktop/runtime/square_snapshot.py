@@ -607,14 +607,15 @@ class Photo:
         """Write one record for the end of the command, and one for each earlier date."""
         journal, (parts, told, stamps) = self.journal, found
         entries, listed = parts.pop(None, ({}, {}))
-        if not (parts or entries or listed or more.get('git') or always):
-            return False
+        changed = bool(parts or entries or listed or more.get('git') or always)
+        if not changed and not more.get('ignored'):
+            return False  # the names of ignored files are kept for square_latex.py, and shown nowhere
         for at in sorted(parts):
             self._write(at, *parts[at], last=False)
         created = journal.clock()
         self._write(created, entries, listed, note=note, last=last, **more)
         self._share(told, stamps, created - 1)
-        return True
+        return changed
 
     def _write(self, created, entries, listed, *, note='', last, git=0, ignored=()):
         def alone(entries):

@@ -42,9 +42,10 @@ _locks, _guard = {}, threading.Lock()
 class Place:
     """A folder other than the workspace, which the desktop app compiles in (desktop/runtime/square_latex.py). `records`:
     where its builds are described, outside it. `closed(path)`: a file that stays closed. `publish(path, data, digest)`:
-    write the PDF, as revisions.replace_file does. No function here changes for the workspace, where there is none."""
-    def __init__(self, records, closed, publish):
-        self.records, self.closed, self.publish = Path(records), closed, publish
+    write the PDF, as revisions.replace_file does. `wrote(path)`: the Assistant built this PDF itself, and nothing touched
+    it since. No function here changes for the workspace, where there is none."""
+    def __init__(self, records, closed, publish, wrote=lambda path: False):
+        self.records, self.closed, self.publish, self.wrote = Path(records), closed, publish, wrote
 
 
 def _sha(data):
@@ -528,6 +529,8 @@ def facts(base, path, result, place=None):
     target = main or path
     pair = pair_of(base, target, digest=sha if target == path else None, place=place) if own or main else None
     existing = sibling(base, path) if own and target == path and not pair else None
+    if existing and place and place.wrote(existing):
+        existing = None
     return {'compilable': True, **({'pair': pair} if pair else {}), **({'existing_pdf': existing} if existing else {}),
             **({} if own else {'chapter': True}), **({'main': main} if main else {})}
 
@@ -631,7 +634,7 @@ def compile_source(base, tex, rebuild=False, confirmed_sha=None, *, copy=False, 
             pdf_sha = file_sha(existing)
         _check_confirmation(rebuild, confirmed_sha, pdf_sha)
         owned = bool(meta) and meta.get('pdf_sha') == pdf_sha  # ours, even when the source was edited elsewhere since
-        if pdf_sha is not None and not owned and not rebuild:
+        if pdf_sha is not None and not owned and not rebuild and not (place and place.wrote(pdf_rel)):
             return {**answer, 'needs_rebuild': True, 'pdf_sha': pdf_sha,
                     'note': f'{pdf.name} may belong to another document. Confirm to replace it with a new build.'}
         # A PDF that lacks something is built again: what it lacked may be there now.

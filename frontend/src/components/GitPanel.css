@@ -51,6 +51,10 @@
 .git-commit-more svg { transform: rotate(90deg); }
 .git-commit-stop { padding: 5px 14px; }
 .git-commit button:is(:disabled, [aria-disabled=true]) { opacity: .5; cursor: default; }
+.git-commit .git-commit-apart { flex: none; margin-left: 6px; padding: 5px 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--sheet); color: var(--ink); }
+.git-commit .git-commit-apart:hover { background: var(--hover); }
+.git-commit .git-commit-apart:focus-visible { outline-color: var(--focus); }
+.git-unread { margin: 7px 12px 0; font: var(--small); color: var(--text-2); }
 .git-running { margin: 0 12px 8px; font: var(--small); color: var(--text-2); }
 .git-empty { margin: 0; padding: 8px 14px 10px; border-top: 1px solid var(--line); font: var(--small); color: var(--text-3); }
 

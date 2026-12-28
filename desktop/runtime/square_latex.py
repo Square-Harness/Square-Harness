@@ -16,7 +16,8 @@ from pathlib import Path
 
 from mathagent.gui import texsync
 from square_files import FilesError, _secret, generated
-from square_journal import place as named
+from square_journal import MALFORMED, place as named
+from square_snapshot import CLOSED, OLDER, SWITCHED, file_info
 
 VERBS = frozenset(('tex_mains', 'tex_forward', 'tex_inverse'))
 
@@ -27,8 +28,32 @@ def _place(journal, changing):
     def publish(pdf, data, digest):
         holder, inside, _ = changing(journal, Path(pdf).relative_to(root).as_posix())
         holder.publish(inside, data, digest)
+
+    def wrote(pdf):
+        with suppress(ValueError, LookupError, OSError):
+            holder, inside, _ = changing(journal, pdf)
+            return _by_command(holder, inside)
+        return False
     # Beside the journals of the conversations (square_journal.private_folder), in the profile of the app.
-    return texsync.Place(journal.directory.parent / ('tex-' + named(journal.root, journal.folder)), _secret, publish)
+    return texsync.Place(journal.directory.parent / ('tex-' + named(journal.root, journal.folder)), _secret, publish, wrote)
+
+
+def _by_command(journal, path):
+    """Whether a command of the Assistant's, in this conversation, was the last to write this file. A file it moved here
+    could be the user's only copy: a move changes the second date of a file and not the first."""
+    info = file_info(journal.root, path)
+    if not info or info.st_mtime_ns != info.st_ctime_ns:
+        return False
+    for note in journal.notes('.json'):
+        with suppress(*MALFORMED):
+            record = json.loads(note.read_bytes())
+            told = record['metadata']
+            if told.get('by') != 'command' or record['created'] < info.st_ctime_ns:
+                continue
+            if path in told['ignored'] or any(row['path'] == path and row['kind'] != 'deleted' and row['reason'] not in (CLOSED, OLDER, SWITCHED)
+                                              for row in told['listed']):
+                return True
+    return False
 
 
 def facts(journal, changing, path, result):

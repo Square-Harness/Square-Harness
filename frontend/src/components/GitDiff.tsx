@@ -5,17 +5,25 @@
 // from GitPanel.tsx, in the desktop app only. The two versions come from Git (git.ts); the diff is that of the changes
 // edited in place (editor/DiffEditor.tsx), here read only. Each change can be staged, unstaged or discarded alone.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FOLDER_RELINKED, placeNow } from '../folder'
 import { busyKey, carried, parseGitDiff, readGitDiff, useGit, type GitDiff, type GitReply, type GitRequest } from '../git'
 import { loadDiffEditor } from '../editor/FileEditor'
 import type { Acts, Block, Compared, DiffHandle, Fold } from '../editor/DiffEditor'
 import { useInFront } from '../keptTabs'
-import { closeFile, openViewer } from '../router'
+import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
+import type { EditorHandle } from '../editor/handle'
+import { placeOfRange } from '../editor/place'
+import { quotedKey } from '../linkedFile'
+import { useDraftQuotes } from '../quoteDrafts'
+import { assistantChat, closeFile, openViewer, useRouteValue } from '../router'
+import { fileLines } from '../selections'
 import { ViewerHead, ViewerPanel } from '../views/FileView'
 import { chosenLayout, LAYOUT, LayoutChoice, useSplit, type Layout } from './Changes'
 import { ErrorNote, Loading } from './common'
+import { fileSource, linePassage, QuoteMargin } from './FileQuote'
 import { followGitDiff } from './GitPanel'
+import { QUOTE_SEND, ReplySelection, type Picked, type QuoteSend, type QuoteSource } from './ReplyQuote'
 import './Review.css'
 
 /** Unchanged lines shown on each side of a change, as in the other diffs (revisions.py). */
@@ -115,6 +123,36 @@ export function GitDiffPanel({ id }: { id: string }) {
   const given: GitRequest | null = said?.operations?.length ? { verb: 'git_undo', folder, operations: said.operations } : null
   const opens = !gone && !!row && row.status !== 'D' && ['text', 'binary', 'large'].includes(row.kind)
   const { Editor, compared } = read ?? {}
+  // Reply, as in the file itself. On the disk side a passage is one of the file; any other one says which version of Git
+  // it is of. It is looked for there again as the message goes (square_folder.py).
+  const chat = useRouteValue(assistantChat), { quotes, editing, setQuotes, setEditing } = useDraftQuotes(chat ?? null)
+  const text = useRef<EditorHandle>(null), opener = useRef<((passage: Picked) => void) | null>(null), scroller = useMemo(() => ({ get current() { return shownDiff ? box.current : null } }), [!!shownDiff])
+  const folderName = read?.folder === folder ? read.folder_name : ''
+  const now = useMemo(() => ({ file: path, folder, folder_name: folderName, ...(back && { version: 'staged:after' as const }) }), [path, folder, folderName, back])
+  const old = useMemo(() => ({ file: path, folder, folder_name: folderName, version: back ? 'staged:before' as const : 'changes:before' as const }), [path, folder, folderName, back])
+  const quotable = chat != null && !!row && !row.secret && row.kind === 'text' && !!shownDiff
+  const here = useMemo(() => quotes.filter((quote): quote is FileQuote => isFileQuote(quote) && quotedKey(quote) === quotedKey(now)), [quotes, now])
+  const source = useMemo<QuoteSource>(() => {
+    const file = fileSource(now, text)
+    return { ...file,
+      pick: (...given) => {
+        const found = editor.current?.before()
+        if (found) return found.text.trim() ? { where: { ...old, start: found.start, end: found.end }, text: found.text, place: found.place, marked: true, spot: null, upward: false } : null
+        const selected = text.current?.selection()
+        return selected && !editor.current?.folded(selected.from, selected.to) ? file.pick(...given) : null  // folded lines were not seen
+      },
+      locate: (quote, root, chip, macros) => {
+        if (!isFileQuote(quote) || quotedKey(quote) !== quotedKey(old)) return file.locate(quote, root, chip, macros)
+        const line = root.querySelector(`.cm-deletedLine[data-old="${quote.start[0]}"]`) ?? chip
+        if (!line) return null
+        const range = document.createRange()
+        range.selectNodeContents(line)
+        return { where: { ...old, start: quote.start, end: quote.end }, text: quote.text, place: placeOfRange(range), marked: false, spot: null, upward: false }
+      } }
+  }, [now, old])
+  const mine = editing && isFileQuote(editing) && [quotedKey(now), quotedKey(old)].includes(quotedKey(editing)) ? editing : null
+  const lines = useMemo(() => fileLines(compared?.now ?? ''), [compared])
+  const comment = (line: number) => { const passage = text.current && linePassage(now, text.current, line); if (passage) opener.current?.(passage) }
   return <ViewerPanel label={'Changes in ' + name}>
     <ViewerHead name={name} title={path} onClose={closeFile}
       meta={<>{between}{shownDiff && <>{' · '}<span className="changes-added">+{added}</span> <span className="changes-removed">−{removed}</span></>}</>} tools={<>
@@ -133,9 +171,15 @@ export function GitDiffPanel({ id }: { id: string }) {
         : !read ? !error && !shown?.error && <Loading />
         : read.note !== null ? <p className="changes-state">{read.note}</p>
         : !compared ? <p className="changes-state">The text is the same. Only its line breaks, its name or its permissions changed.</p>
-        : Editor ? <Editor key={read.digest} split={split} name={name} value={compared.now} readOnly onChange={() => {}} compared={compared} server={compared.blocks} onBlocks={setBlocks} acts={acts} onAct={onAct} diff={editor} />
+        : Editor ? <Editor key={read.digest} split={split} name={name} value={compared.now} readOnly onChange={() => {}} compared={compared} server={compared.blocks} onBlocks={setBlocks} acts={acts} onAct={onAct} diff={editor} handle={text}
+            onNumber={quotable ? comment : undefined} overlay={quotable ? <QuoteMargin editor={text} lines={lines} quotes={here} editing={mine} onOpen={setEditing} /> : undefined} margin={quotable} />
         : <ErrorNote>The changes could not be drawn. Reload the page to try again.</ErrorNote>}
       {error && <button type="button" className="btn btn-small" onClick={() => { setError(''); setRound((n) => n + 1) }}>Try again</button>}
     </div>
+    {quotable && <ReplySelection root={scroller} enabled sendable comment={opener} source={source} editing={mine}
+      onQuote={(quote) => setQuotes((all) => [...all, quote])}
+      onEdit={(quote: ReplyQuote, changed) => setQuotes((all) => changed ? all.map((item) => item === quote ? changed : item) : all.filter((item) => item !== quote))}
+      onEditEnd={() => setEditing(null)}
+      onSend={(quote, words, turn) => window.dispatchEvent(new CustomEvent<QuoteSend>(QUOTE_SEND, { detail: { chat: chat!, quote, text: words, turn } }))} />}
   </ViewerPanel>
 }

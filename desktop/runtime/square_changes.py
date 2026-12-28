@@ -858,7 +858,8 @@ class Changes:
                 result = getattr(self.folder, verb)(request, self._journal(chat, scope), **known)
                 self._notify_outcome(chat)  # An edit of the Assistant's may no longer be as it left it.
             else:
-                result = self.folder.answer(chat, scope, request, self._journal(chat, scope))
+                journal = self._journal(chat, scope)
+                result = self.folder.answer(chat, scope, request, journal, lambda path, side: self._status(chat, scope, journal, None).diff(path, side))
             return dict(result, folder=scope['revision'], folder_name=Path(scope['root']).name, earlier=earlier,
                         around=self._around(chat, scope))
         if verb == 'browse':

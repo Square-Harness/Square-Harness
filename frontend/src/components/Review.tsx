@@ -90,7 +90,8 @@ const Outcome = ({ said, folder, act, undone, children }: { said: Said | null; f
 export function ReviewPanel({ chat }: { chat: string }) {
   const { list, error } = useReview(chat)
   const [picked, pick] = useState<{ folder: string; row: ReviewRow } | null>(null)
-  const files = list?.files, folder = list?.folder ?? ''
+  // What a program wrote comes last, folded.
+  const files = useMemo(() => list && [...list.files.filter(({ generated }) => !generated), ...list.files.filter(({ generated }) => generated)], [list]), folder = list?.folder ?? ''
   const listed = useRef<HTMLUListElement>(null)
 
   // The file shown stays shown once nothing of it is left to review, for the reader may still be typing in it; unless it is
@@ -123,6 +124,20 @@ export function ReviewPanel({ chat }: { chat: string }) {
   const pathsOf = (rows: ReviewRow[]) => new Map(rows.map(({ id, path }) => [id, path]))
   const undoable = files?.filter((item) => item.can_undo) ?? [], keepable = files?.filter((item) => item.can_keep) ?? []
   const notes = [...new Set(list?.commands.filter(({ note, files: changed }) => note && files!.some(({ path }) => changed.includes(path))).map(({ note }) => note))]
+  const made = files?.filter(({ generated }) => generated) ?? []
+  const line = (item: ReviewRow) => {
+    const at = item.path.lastIndexOf('/'), current = item.id === picked?.row.id
+    return <li key={item.id} className={'review-file' + (current ? ' review-file-on' : '')} data-path={item.path}>
+      <button type="button" className="review-name" aria-current={current} title={item.path} onClick={() => pick({ folder, row: item })}>
+        <span className="review-stem">{nameOf(item.path)}</span>
+        <span className="review-where">{[item.kind === 'modified' ? '' : origin(item), at > 0 ? item.path.slice(0, at) : ''].filter(Boolean).join(' · ')}</span>
+      </button>
+      <Counts row={item} />
+      {item.can_undo && <button type="button" className="btn btn-small review-act" aria-label={'Undo ' + item.path} {...requestOf('undo', folder, [item])} onClick={() => act('Undone', pathsOf([item]))}>Undo</button>}
+      {item.can_keep && <button type="button" className="btn btn-small review-act" aria-label={'Keep ' + item.path} {...requestOf('keep', folder, [item])} onClick={() => act('Kept', pathsOf([item]))}>Keep</button>}
+      {item.reason && <p className="review-reason">{item.reason}</p>}
+    </li>
+  }
   const undone = list?.undone ?? [], undonePaths = new Map(undone.map(({ id, path }) => [id, path]))
 
   return <div className="review" aria-busy={busy}><div className="review-panes">
@@ -136,20 +151,9 @@ export function ReviewPanel({ chat }: { chat: string }) {
       {list?.problems.map(({ id, reason, recovery_path }) => <p key={id} className="warning-note">{reason}{recovery_path && <> <code>{recovery_path}</code></>}</p>)}
       {notes.map((note) => <p key={note} className="muted">{note}</p>)}
       <ul ref={listed} tabIndex={-1}>
-        {files?.map((item) => {
-          const at = item.path.lastIndexOf('/'), current = item.id === picked?.row.id
-          return <li key={item.id} className={'review-file' + (current ? ' review-file-on' : '')} data-path={item.path}>
-            <button type="button" className="review-name" aria-current={current} title={item.path} onClick={() => pick({ folder, row: item })}>
-              <span className="review-stem">{nameOf(item.path)}</span>
-              <span className="review-where">{[item.kind === 'modified' ? '' : origin(item), at > 0 ? item.path.slice(0, at) : ''].filter(Boolean).join(' · ')}</span>
-            </button>
-            <Counts row={item} />
-            {item.can_undo && <button type="button" className="btn btn-small review-act" aria-label={'Undo ' + item.path} {...requestOf('undo', folder, [item])} onClick={() => act('Undone', pathsOf([item]))}>Undo</button>}
-            {item.can_keep && <button type="button" className="btn btn-small review-act" aria-label={'Keep ' + item.path} {...requestOf('keep', folder, [item])} onClick={() => act('Kept', pathsOf([item]))}>Keep</button>}
-            {item.reason && <p className="review-reason">{item.reason}</p>}
-          </li>
-        })}
+        {files?.filter(({ generated }) => !generated).map(line)}
       </ul>
+      {!!made.length && <details className="work-fold review-made" open={made.some(({ id }) => id === picked?.row.id) || undefined}><summary>{plural(made.length, 'generated file')}</summary><ul>{made.map(line)}</ul></details>}
       {list && !files!.length && <p className="muted review-none">Nothing left to review.</p>}
       {!list && !error && <p className="muted review-none">Link a folder to this conversation to review what the Assistant changes in it.</p>}
       {!!undone.length && <details className="work-fold review-undone"><summary>Undone ({undone.length})</summary>

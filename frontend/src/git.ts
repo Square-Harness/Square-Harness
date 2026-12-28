@@ -48,7 +48,7 @@ export interface GitStatus {
   proposal?: null | { id: string; message: string; files: Pick<GitRow, 'path' | 'digest' | 'status'>[] | null; index: string; stale: string | null }
   problems: (string | { path?: string | null; note?: string | null })[]
 }
-export interface GitDiff { folder: string; path: string; side: GitSide; digest: string; before: string | null; after: string | null; note: string | null }
+export interface GitDiff { folder: string; folder_name: string; path: string; side: GitSide; digest: string; before: string | null; after: string | null; note: string | null }
 
 /** Lines counted from 0, the last left out, in the two texts of a diff. */
 export type GitChange = { before: [number, number]; after: [number, number] }

@@ -30,6 +30,7 @@ from uuid import uuid4
 
 from mathagent.source_views.changes import _lines, _matcher
 from mathagent.source_views.contracts import path_valid, valid_digest
+from square_files import from_tex, generated
 from square_journal import MALFORMED, _digest, _encode, _image, _inverse, _persist, _require, file_stamp
 
 _BOM = b'\xef\xbb\xbf'
@@ -499,7 +500,12 @@ class Review:
         first. `problems`: records that could not be read, or edits cut short: each hides nothing but itself."""
         with self.journal._locked():
             state = _State(self.journal)
-        return {'files': [file.row() for file in state.files], 'problems': state.problems,
+            files = [file.row() for file in state.files]
+            named = {row['path'] for row in files}
+            for row in files:
+                if generated(row['path']) or from_tex(row['path'], lambda path: path in named or (self.journal.root / path).is_file()):
+                    row['generated'] = True
+        return {'files': files, 'problems': state.problems,
                 'undone': [{'id': key, 'path': point['now'] or point['row'][1], 'created': point['created'],
                             'turns': point['turns']} for key, point in reversed(state.undone.items())],
                 'commands': sorted(state.commands.values(), key=lambda c: c['created'], reverse=True)}

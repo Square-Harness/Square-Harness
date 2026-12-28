@@ -28,6 +28,8 @@
 .review-where { color: var(--text-2); font: 12px/16px var(--font-ui); }
 .review-counts { flex: 1; font: 12px/16px var(--font-ui); white-space: nowrap; }
 .review-reason { flex: 1 1 100%; margin: 0; color: var(--text-2); font: 12px/16px var(--font-ui); }
+.review-made { margin: 4px 12px 8px; font: var(--small); }
+.review-made ul { margin-inline: -12px; }
 .review-undone { margin: 8px 12px 16px; font: var(--small); }
 .review-undone li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .review-undone li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

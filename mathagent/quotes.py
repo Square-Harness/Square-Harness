@@ -91,13 +91,21 @@ def _lines(start, end):
     return f'line {start}' if start == end else f'lines {start}-{end}'
 
 
+# Read in the comparison of two versions that Git has: `version` of a quote, given by the desktop runtime.
+_VERSIONS = {
+    'changes:before': 'of its version before the changes not staged yet (the file on disk differs)',
+    'staged:before': 'of its version in the last commit (the file on disk may differ)',
+    'staged:after': 'of its staged version (the file on disk may differ)',
+}
+
+
 def _where(quote, read):
     """Where a quoted passage of a file is: its file, and its lines in the file as saved now (`read(path)`: the file's
     text, or None when it cannot be read, and its path as the model's tools name it)."""
     if 'folder' in quote:
         return (f'from the file {json.dumps(quote["file"], ensure_ascii=False)} of the linked folder '
                 f'{json.dumps(quote["folder_name"], ensure_ascii=False)}, '
-                f'{_lines(quote["start"][0], quote["end"][0])} as saved when the user sent this message')
+                f'{_lines(quote["start"][0], quote["end"][0])} ' + _VERSIONS.get(quote.get('version'), 'as saved when the user sent this message'))
     text, path = read(quote['file']) if read else (None, quote['file'])
     if text is None:
         return f'from the file {path} ({_lines(quote["start"][0], quote["end"][0])} when quoted; '\

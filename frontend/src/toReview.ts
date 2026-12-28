@@ -18,7 +18,7 @@ import { useTick } from './store'
 export type ReviewChange = { id: number; before: [number, number]; after: [number, number] }
 export interface ReviewRow {
   id: string; digest: string; path: string; was: string | null; kind: 'created' | 'deleted' | 'moved' | 'modified'; missing: boolean
-  changes: ReviewChange[]; additions: number; deletions: number; can_keep: boolean; can_undo: boolean; reason: string
+  changes: ReviewChange[]; additions: number; deletions: number; can_keep: boolean; can_undo: boolean; reason: string; generated?: boolean
   /** A command changed it, or another application while the command ran. */
   command: boolean
 }

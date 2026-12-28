@@ -142,6 +142,15 @@ function Lines({ lines, folder, write, busy, frozen, front, marked, does, onEmpt
       else { wanted.current = { key: to, control: kept.control }; setReached(to) }
     }
   }, [lines])
+  // The file shown beside the list is in sight in it.
+  useEffect(() => {
+    const at = index.get(front), view = box.current!
+    if (at === undefined) return
+    const top = room.above + at * LINE
+    if (top - LINE < view.scrollTop) view.scrollTop = top - LINE
+    else if (top + LINE > view.scrollTop + view.clientHeight) view.scrollTop = top + LINE - view.clientHeight
+    measure()
+  }, [front])
   const scrollTo = useRef<number | null>(null)
   const flush = (above: number, scroll: number, height: number) => { scrollTo.current = scroll; setRoom({ above, height }) }
   useLayoutEffect(() => {
@@ -301,14 +310,14 @@ function Discarded({ found: { discards, unreadable }, folder, busy, act, show }:
 type Dialog = { kind: 'branch' } | { kind: 'amend' | 'uncommit'; last: GitLast } | { kind: 'abandon' } | { kind: 'side'; path: string } | { kind: 'push'; server: GitServer } | { kind: 'text'; path: string; text: string }
 
 /** `review`: the files the Assistant changed, still to read. `graph`: the history, under the list. `marked`: the paths
- * still to read, and `onReview` shows one with what keeps or undoes its changes. `menu`: the panel closes once a file is chosen. */
-export function GitPanel({ folder, shown, review, graph, marked, onReview, onLeave }: {
-  folder: string; shown: boolean; review?: ReactNode; graph?: ReactNode; marked?: ReadonlySet<string>; onReview?: (path: string) => void; onLeave?: () => void
+ * still to read, `made` those of them that a program wrote, `open` the file in front in the notebook, and `onReview` shows one with what keeps or undoes its changes. `menu`: the panel closes once a file is chosen. */
+export function GitPanel({ folder, shown, review, graph, marked, made, open = '', onReview, onLeave }: {
+  folder: string; shown: boolean; review?: ReactNode; graph?: ReactNode; marked?: ReadonlySet<string>; made?: ReadonlySet<string>; open?: string; onReview?: (path: string) => void; onLeave?: () => void
 }) {
   const { repository, shown: now } = useGit(folder, false)  // FolderPanel, which holds the tab, watches it
   useFollow(folder, shown ? repository : null, now?.status ?? null)
   const root = useRef<HTMLDivElement>(null), field = useRef<HTMLTextAreaElement>(null)
-  const [asking, setAsking] = useState<'all' | 'marks' | GitRow[] | null>(null), [unresolved, setUnresolved] = useState<GitRow | null>(null)
+  const [asking, setAsking] = useState<'all' | 'push' | 'marks' | GitRow[] | null>(null), [unresolved, setUnresolved] = useState<GitRow | null>(null)
   const [empty, setEmpty] = useState(false)
   const [menu, setMenu] = useState<{ kind: 'more' | 'commit' | 'branches'; from: HTMLElement; branches?: GitBranch[]; error?: string } | null>(null)
   const [dialog, setDialog] = useState<Dialog | null>(null), [typed, setTyped] = useState(''), [, setTypedAgain] = useState(0)
@@ -319,14 +328,28 @@ export function GitPanel({ folder, shown, review, graph, marked, onReview, onLea
     const rows = status[group]
     return rows.length ? [{ key: group, group, name, rows }, ...rows.map((row): Line => ({ key: busyKey(group as GitSide, row.path), group, name, rows, row }))] : []
   }) : [], [status])
+  const front = diff ? diff.folder === folder ? busyKey(diff.side, diff.path) : ''
+    : open && ((['changes', 'conflicts', 'staged'] as const).flatMap((group) => lines.filter((line) => line.group === group && line.row?.path === open))[0]?.key ?? '')
+  // A branch that no server has yet: whether there is a server to publish it on. Nothing is asked of it.
+  const unpublished = shown && write && !!repo?.branch && !!repo.head && !repo.upstream ? repo.branch + ' ' + repo.head : ''
+  const [publishable, setPublishable] = useState('')
+  useEffect(() => {
+    if (!unpublished) return
+    let mine = true
+    readServer(folder).then((server) => { if (mine) setPublishable(server.first || server.commits ? unpublished : '') }, () => { if (mine) setPublishable('') })
+    return () => { mine = false }
+  }, [unpublished, folder])
   const act = useCallback(async (request: GitRequest) => {
     setMenu(null); setAsking(null); setDialog(null)
     const reply = await repository!.act(request)
     followGitDiff(reply)
+    if (reply?.commit && thenPush.current === request) pushNow.current()
     if (reply?.branch?.created) setTyped('')
     // The button pressed may have gone with what it asked.
     if (root.current?.isConnected && document.activeElement === document.body && request.verb !== 'git_stage' && request.verb !== 'git_unstage') field.current?.focus()
   }, [repository])
+  /** The commit after which the question about the push comes, and that question. */
+  const thenPush = useRef<GitRequest | null>(null), pushNow = useRef(() => {})
   const does = useMemo<Do>(() => ({
     review: onReview && ((path) => { onReview(path); onLeave?.() }),
     act: (request) => void act(request),
@@ -355,7 +378,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onReview, onLea
   }
   const showText = (operation: string) => void askAfter('git_undo', readDiscarded(folder, operation), ({ path, text }) => setDialog({ kind: 'text', path, text }))
   const resolving = asking === 'marks' && status?.conflicts.find((row) => row.path === unresolved?.path)
-  const asks = asking === 'all' || !!resolving || Array.isArray(asking) && asking.length > 0
+  const all = asking === 'all' || asking === 'push', asks = all || !!resolving || Array.isArray(asking) && asking.length > 0
 
   if (!repository || !now) return null
   const closeDialog = () => setDialog(null)
@@ -395,6 +418,9 @@ export function GitPanel({ folder, shown, review, graph, marked, onReview, onLea
   const movable = staged.filter((row) => row.can_unstage)
   const menuItem = (what: string, request: GitRequest | null, onClick: () => void, off = false, hint = '') => <button type="button" role="menuitem" tabIndex={-1} aria-disabled={off || undefined}
     data-square-git={request && !off ? carried(request) : undefined} onClick={() => { if (!off) onClick() }}>{what}{hint && <small>{hint}</small>}</button>
+  function menuless(what: string, request: GitRequest | null, onClick: () => void, title?: string) {
+    return <button type="button" className="git-commit-apart" title={title} data-square-git={request ? carried(request) : undefined} onClick={onClick}>{what}</button>
+  }
   const doing = (what: string, request: GitRequest, items: GitItem[]) => menuItem(what, request, () => void act(request), !write || committing || !items.length)
   const discarded = Array.isArray(asking) ? asking : []
   const fresh = discarded.filter((row) => row.status === 'U').length, first = discarded[0], one = discarded.length === 1 ? nameOf(first.path) : ''
@@ -405,17 +431,17 @@ export function GitPanel({ folder, shown, review, graph, marked, onReview, onLea
       : `The file goes back to ${target}. ${kept ? 'You can undo this.' : 'Yours goes to the Trash.'}`
   const cancel = () => { setAsking(null); requestAnimationFrame(() => { if (document.activeElement === document.body) field.current?.focus() }) }
   /** The button of an answer carries its request, as any other. */
-  const answer = (what: string, request: GitRequest, off = false) => <button type="button" className="btn btn-primary" disabled={off || !write || committing}
-    data-square-git={off || !write || committing ? undefined : carried(request)} onClick={() => void act(request)}>{what}</button>
-  const question = !asks ? null : <Modal title={asking === 'all' ? 'Nothing is staged.' : resolving ? `Mark ${nameOf(resolving.path)} as resolved?` : one ? fresh ? `Move ${one} to the Trash?` : first.status === 'D' ? `Restore ${one}?` : `Discard the changes in ${one}?` : `Discard the changes in ${discarded.length} files?`}
-    icon={asking === 'all' || resolving ? <BranchIcon size={18} /> : <UndoIcon size={18} />} onClose={cancel}>
-    <p>{asking === 'all' ? <>Stage {stageable.length === 1 ? 'the only change' : `all ${stageable.length} changes`} and commit?{alone > 0 && ` Not ${plural(alone, 'new file')} that may hold secrets: stage ${alone === 1 ? 'it' : 'them'} one by one if you mean to.`}</>
+  const answer = (what: string, request: GitRequest, off = false, push = false) => <button type="button" className="btn btn-primary" disabled={off || !write || committing}
+    data-square-git={off || !write || committing ? undefined : carried(request)} onClick={() => { if (push) thenPush.current = request; void act(request) }}>{what}</button>
+  const question = !asks ? null : <Modal title={all ? 'Nothing is staged.' : resolving ? `Mark ${nameOf(resolving.path)} as resolved?` : one ? fresh ? `Move ${one} to the Trash?` : first.status === 'D' ? `Restore ${one}?` : `Discard the changes in ${one}?` : `Discard the changes in ${discarded.length} files?`}
+    icon={all || resolving ? <BranchIcon size={18} /> : <UndoIcon size={18} />} onClose={cancel}>
+    <p>{all ? <>Stage {stageable.length === 1 ? 'the only change' : `all ${stageable.length} changes`} and commit?{alone > 0 && ` Not ${plural(alone, 'new file')} that may hold secrets: stage ${alone === 1 ? 'it' : 'them'} one by one if you mean to.`}</>
       : resolving ? 'The marks of the conflict (<<<<<<<) are still in this file. It would be committed with them.' : said}</p>
-    <div className={'modal-actions' + (asking === 'all' ? ' git-default' : '')}>
-      {asking === 'all' && answer('Stage all and commit', everything(), barred || !spoken)}
+    <div className={'modal-actions' + (all ? ' git-default' : '')}>
+      {all && answer(asking === 'push' ? 'Stage all, commit and push…' : 'Stage all and commit', everything(), barred || !spoken, asking === 'push')}
       <button type="button" className="btn" onClick={cancel}>Cancel</button>
       {resolving ? answer('Mark as resolved', { verb: 'git_stage', folder, items: itemsOf([resolving]) })
-        : asking !== 'all' && answer(one ? fresh ? 'Move to Trash' : first.status === 'D' ? 'Restore' : 'Discard' : 'Discard', { verb: 'git_discard', folder, items: itemsOf(discarded) })}
+        : !all && answer(one ? fresh ? 'Move to Trash' : first.status === 'D' ? 'Restore' : 'Discard' : 'Discard', { verb: 'git_discard', folder, items: itemsOf(discarded) })}
     </div>
   </Modal>
   const last = dialog && 'last' in dialog ? dialog.last : null, held = !!last?.pushed.length, off = !write || committing
@@ -444,6 +470,14 @@ export function GitPanel({ folder, shown, review, graph, marked, onReview, onLea
     else if (server.behind) repository.failed('git_push', `${server.remote} has ${plural(server.behind, 'commit')} that your branch does not have. Pull first. Square never pushes by force.`)
     else setDialog({ kind: 'push', server })
   })
+  pushNow.current = askPush
+  // What the branch and its server do not share, one click away; the menu has them all the same.
+  const apart = off || !repo?.branch || !repo.head || repo.operation ? null
+    : !upstream ? publishable === unpublished && publishable ? menuless('Publish branch…', null, askPush) : null
+      : ahead ? menuless(`Push ↑${ahead}${behind ? ` ↓${behind}` : ''}`, null, askPush, `${plural(ahead, 'commit')} to push to ${upstream}. Square shows where before it sends`)
+        : behind ? menuless(`Pull ↓${behind}`, pull, () => void act(pull), `${plural(behind, 'commit')} to pull from ${upstream}`) : null
+  // What the commit would take and the reader has not looked at. It does not hold the commit back.
+  const unread = [...new Set((direct ? [...staged, ...outside] : stageable).map(({ path }) => path))].filter((path) => marked?.has(path) && !made?.has(path))
   const asked = dialog?.kind === 'branch' ? <Modal title="Create a branch" icon={<BranchIcon size={18} />} onClose={closeDialog}>
       <p>It starts at the {repo?.head ? 'current' : 'first'} commit. Your changes stay as they are.</p>
       <input className="git-name" data-square-git-branch value={typed} aria-label="Name of the branch" placeholder="Name" autoComplete="off" autoCapitalize="off" spellCheck={false}
@@ -518,16 +552,18 @@ export function GitPanel({ folder, shown, review, graph, marked, onReview, onLea
           if (!event.repeat) send()
         }} />
       {empty && <p id="git-message-empty" className="git-missing" role="alert">Write a message first.</p>}
+      {unread.length > 0 && !committing && <p className="git-unread" role="status">{plural(unread.length, 'file')} not reviewed yet{onReview && <> · <button type="button" className="git-link" title={unread.join('\n')} onClick={() => does.review!(unread[0])}>Review</button></>}</p>}
       <div className="git-commit">
         <button type="button" className="git-commit-main" disabled={barred && !committing} aria-disabled={committing || undefined} data-square-git={!barred && spoken && direct ? carried(commit) : undefined} onClick={send}>{committing ? now.doing && RUNNING[now.doing] || 'Committing…' : label}</button>
         {committing ? <button type="button" className="git-commit-stop" disabled={now.stopping} data-square-git={carried(stop)} onClick={() => void act(stop)}>{now.stopping ? 'Stopping…' : 'Stop'}</button>
           : <button type="button" className="git-commit-more" disabled={off} aria-label="More commit actions" title="More commit actions" aria-haspopup="menu" aria-expanded={menu?.kind === 'commit'}
             onClick={(event) => { const from = event.currentTarget; setMenu(menu ? null : { kind: 'commit', from }) }}><ChevronIcon size={14} /></button>}
+        {!committing && apart}
       </div>
       {committing && <p className="git-running" role="status">{now.doing && ON_LINE.includes(now.doing) ? 'Waiting for the server.' : 'A check of this repository may be running.'} What it prints is shown when it ends.</p>}
     </>}
     {lines.length > 0 ? <Lines lines={lines} folder={folder} write={write} busy={now.busy} frozen={committing} marked={marked} does={does} onEmpty={() => field.current?.focus()}
-      front={diff?.folder === folder ? busyKey(diff.side, diff.path) : ''} />
+      front={front} />
       : <p className="git-empty">{repo?.head ? 'Everything is committed.' : 'There is nothing to commit yet.'}</p>}
     {discardedTexts(false)}
     {graph}
@@ -552,6 +588,7 @@ export function GitPanel({ folder, shown, review, graph, marked, onReview, onLea
         {menuItem('Create branch…', null, newBranch, off || !!repo?.operation)}
       </> : <>
         {menuItem('Commit', spoken && direct ? commit : null, () => { setMenu(null); send() }, barred, MAC ? '⌘Enter' : 'Ctrl+Enter')}
+        {menuItem('Commit and push…', spoken && direct ? commit : null, () => { if (!spoken) wordless(); else { thenPush.current = commit; if (direct) void act(commit); else { setMenu(null); setAsking('push') } } }, barred || !repo?.branch)}
         {menuItem('Stage all and commit', spoken ? everything() : null, () => { if (spoken) void act(everything()); else wordless() }, barred || !stageable.length)}
         {menuItem('Amend last commit…', null, () => askLast('amend'), off || !repo?.head || !!repo.operation)}
         {menuItem('Undo last commit…', null, () => askLast('uncommit'), off || !repo?.head || !!repo.operation)}

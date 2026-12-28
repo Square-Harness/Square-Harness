@@ -9,6 +9,8 @@ import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffec
 import { createPortal } from 'react-dom'
 import { isFileQuote, type FileQuote, type ReplyQuote } from '../api'
 import { placeOfRange, type Place as PagePlace } from '../editor/place'
+import { placeNow } from '../folder'
+import { gitDiffId, openAlone } from '../git'
 import { quotedKey, quoteTarget } from '../linkedFile'
 import { fileTabKey, openViewer, parse } from '../router'
 import { CheckIcon, CloseIcon, CommentAddIcon, CommentIcon, FileIcon, ReplyIcon, TrashIcon } from './Icons'
@@ -160,7 +162,7 @@ export type QuoteSource = {
 /** The quote of a passage with a comment. */
 const quoteOf = (passage: Picked, comment: string): ReplyQuote => ({ ...passage.where, text: passage.text, comment })
 const quoteKey = (quote: ReplyQuote) => JSON.stringify(isFileQuote(quote)
-  ? [quote.folder, quote.file, quote.start, quote.end, quote.text, quote.comment] : [quote.reply, quote.text, quote.comment])
+  ? [quote.folder, quote.version, quote.file, quote.start, quote.end, quote.text, quote.comment] : [quote.reply, quote.text, quote.comment])
 const sameQuote = (a: ReplyQuote, b: ReplyQuote) => quoteKey(a) === quoteKey(b)
 
 /** The passage selected in a reply under `root`, or null: both ends in the same reply. */
@@ -189,7 +191,7 @@ const withSpot = (quote: ReplyQuote, spot: Spot | null): ReplyQuote => spot ? Ob
 /** The quotes of the message box as kept in the conversation's draft, with where their passages are. */
 export const storedQuotes = (quotes: ReplyQuote[]) => quotes.map((quote) => isFileQuote(quote)
   ? { file: quote.file, start: quote.start, end: quote.end, text: quote.text, comment: quote.comment,
-    ...(quote.folder !== undefined && { folder: quote.folder, folder_name: quote.folder_name }) }
+    ...(quote.folder !== undefined && { folder: quote.folder, folder_name: quote.folder_name, version: quote.version }) }
   : { reply: quote.reply, text: quote.text, comment: quote.comment, spot: (quote as Spotted)[SPOT] ?? null })
 
 const isBound = (value: unknown): value is [number, number] =>
@@ -199,11 +201,11 @@ const isBound = (value: unknown): value is [number, number] =>
 export function restoredQuotes(value: unknown): ReplyQuote[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((item) => {
-    const { reply, file, start, end, text, comment, spot, folder, folder_name } = (item ?? {}) as Record<string, unknown>
+    const { reply, file, start, end, text, comment, spot, folder, folder_name, version } = (item ?? {}) as Record<string, unknown>
     if (typeof text !== 'string' || !text || typeof comment !== 'string') return []
     if (typeof file === 'string' && file && isBound(start) && isBound(end)) return [{ file, start, end, text, comment,
       // Never taken for a passage of the workspace: what says its folder is kept as it is, and judged when it is used.
-      ...(folder !== undefined && { folder: String(folder), folder_name: String(folder_name ?? '') }) }]
+      ...(folder !== undefined && { folder: String(folder), folder_name: String(folder_name ?? ''), ...(version !== undefined && { version: version as FileQuote['version'] }) }) }]
     if (!Number.isInteger(reply)) return []
     const place = Array.isArray(spot) && spot.length === 2 && spot.every(Number.isInteger) ? spot as Spot : null
     return [withSpot({ reply: reply as number, text, comment }, place)]
@@ -500,12 +502,19 @@ const showReply = (index: number) =>
   document.querySelector<HTMLElement>(`[data-reply="${index}"]`)?.firstElementChild?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 
 /** Opens a quoted file in the viewer at the passage's lines. */
+const inGit = ({ folder, file, version }: FileQuote) => {
+  if (!version || folder === undefined) return false
+  const now = placeNow(folder, file)
+  openAlone(gitDiffId(version === 'changes:before' ? 'changes' : 'staged', now.folder, now.path))
+  return true
+}
 export const showFileQuote = (quote: FileQuote) =>
-  openViewer({ ...quoteTarget(quote), lines: { start: quote.start[0], end: quote.end[0] } })
+  inGit(quote) || openViewer({ ...quoteTarget(quote), lines: { start: quote.start[0], end: quote.end[0] } })
 
 /** Opens a quoted file to edit its quote, when the viewer does not show it already: the Reply bubble of the file then
  * brings the passage into view (no lines given: they would be selected in the editor, and become the passage). */
 export const openFileQuote = (quote: FileQuote) => {
+  if (inGit(quote)) return
   const shown = parse(window.location.hash).viewer
   if (fileTabKey({ viewer: shown }) !== quotedKey(quote)) openViewer(quoteTarget(quote))
 }
@@ -514,6 +523,7 @@ export const openFileQuote = (quote: FileQuote) => {
 export const fileQuotePlace = (quote: FileQuote) => (quote.file.split('/').pop() || quote.file)
   + (quote.folder === undefined ? ', ' : ` in the linked folder ${quote.folder_name}, `)
   + (quote.start[0] === quote.end[0] ? `line ${quote.start[0]}` : `lines ${quote.start[0]}–${quote.end[0]}`)
+  + (quote.version ? { 'changes:before': ' before the changes', 'staged:before': ' in the last commit', 'staged:after': ' as staged' }[quote.version] ?? '' : '')
 
 /** The passage and the comment in full, for a chip's hover title. */
 const fullQuote = (quote: ReplyQuote) => (isFileQuote(quote) ? fileQuotePlace(quote) + '\n' : '')

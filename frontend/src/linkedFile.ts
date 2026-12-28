@@ -87,11 +87,11 @@ export async function linkedTarget(path: string, folder: string): Promise<{ targ
 }
 
 /** The file a passage is quoted from (Reply): of the workspace, or of the linked folder by the revision it has now. */
-type QuotedFile = Pick<FileQuote, 'file' | 'folder' | 'folder_name'>
+type QuotedFile = Pick<FileQuote, 'file' | 'folder' | 'folder_name' | 'version'>
 export const quoteTarget = ({ file, folder }: QuotedFile): ViewerTarget =>
   folder === undefined ? { kind: 'file', path: file } : { kind: 'folder', ...placeNow(folder, file) }
 /** The same for two quotes of one file, and only then: a path of the workspace never equals one of a linked folder. */
-export const quotedKey = (quote: QuotedFile) => fileTabKey({ viewer: quoteTarget(quote) })!
+export const quotedKey = (quote: QuotedFile) => (quote.version ? quote.version + ' ' : '') + fileTabKey({ viewer: quoteTarget(quote) })!
 
 /** The passages of a message about to be sent, as they go. Those of the linked folder are looked for on the disk first: the
  * message then carries a receipt in their place. Throws, and nothing is sent, when one is no longer there. */
@@ -102,7 +102,7 @@ export async function checkedQuotes(quotes: ReplyQuote[]): Promise<(ReplyQuote |
   const now = await folderNow(), places = linked.map((quote) => placeNow(quote.folder, quote.file))
   const left = places.findIndex(({ folder }) => folder !== now)
   if (left >= 0) throw refuse(linked[left], 'Its folder is no longer linked to this conversation.')
-  const found = await findPassages(now!, linked.map(({ start, end, text }, i) => ({ file: places[i].path, start, end, text })))
+  const found = await findPassages(now!, linked.map(({ start, end, text, version }, i) => ({ file: places[i].path, start, end, text, version })))
   return quotes.map((quote) => {
     const at = linked.indexOf(quote as typeof linked[number])
     if (at < 0) return quote
