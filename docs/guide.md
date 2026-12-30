@@ -20,21 +20,23 @@ the terminal. The current release is version 1.6.0.
 Self-hosting on your own computer or research GPU is the primary setup. For a
 temporary hosted-model test, `--backend openai --api-profile deepinfra`
 uses DeepSeek V4.1 Flash 1017. With `--api-profile openrouter`, choose
-**DeepSeek V4.1 Flash 1214**, **Mistral 5 Flash**, **Amazon Ergo 1.0** or
-**Kimi K3.1 Pro** from the model menu in the sidebar. A turn keeps the model
-you selected when you sent or queued it, including its routing and worker
-calls. You can choose a different model for the next turn. Mistral 5 Flash
-always reasons and offers Low, High and Max. A turn or job started with
-Mistral Large 4 still uses that model when resumed. Each model has its
-own list of eligible endpoints and input/output price caps. For DeepSeek and Kimi,
-OpenRouter chooses automatically among compatible endpoints. A Proof started with the
-previous Kimi settings keeps them when you resume it. The setup commands
-are `scripts/setup-deepinfra.py` and `scripts/setup-openrouter.py`.
-The harness and
-saved jobs run on the computer or server hosting SH; model prompts, selected source
-text and tool context are sent to the provider. Its retention policy applies to that
-processing: with OpenRouter, every request asks for zero data retention and no
-data collection; also turn on Zero Data Retention for all models and keep prompt
+**DeepSeek V4.1 Flash 1214**, **Mistral 5 Flash**, **Amazon Ergo 1.0**,
+**Kimi K3.1 Pro** or **Kimi K3.2 Flash** from the model menu in the sidebar.
+When you send or queue a turn, the app saves your model choice for that
+turn, including routing and worker calls. You can switch models for the
+next turn. Mistral 5 Flash, Amazon Ergo and both Kimi models always reason
+and offer Low, High and Max.
+Each model has its own list of eligible endpoints and input/output price caps.
+OpenRouter chooses among compatible endpoints for DeepSeek and Kimi K3.1 Pro.
+Kimi K3.2 Flash uses Modal. A Proof started with the previous Pro settings
+keeps them when resumed. Work started with Mistral Large 4 still resumes on
+that model. The setup commands are `scripts/setup-deepinfra.py` and
+`scripts/setup-openrouter.py`.
+The harness and saved jobs run on the computer or server hosting SH.
+The provider receives model prompts, selected source text and tool context.
+The provider's retention policy applies. With OpenRouter, every request asks
+for zero data retention and no data collection. Also turn on Zero Data
+Retention for all models and keep prompt
 logging off in your OpenRouter privacy settings. You can give the key a credit limit
 for hosted use. New Assistant turns remember the provider and endpoint that
 started them. If you switch providers, select the original one again to resume
@@ -162,9 +164,10 @@ the uncertainty. Reasoning tokens count toward generated-token usage.
 
 DS4 enables thinking for the solver and verifier. Its provider reasoning effort
 defaults to High and is separate from workflow limits. In the interface, the
-“Reasoning” setting at the foot of the model menu chooses Low, High or Max; the
-model's button names the level when it is not High. Sending
-or queueing a message records the displayed level for the turn. Its workers use that level whenever
+“Reasoning” setting is at the foot of the model menu. Click Low, High or Max,
+or use Tab and the arrow keys to reach a level and Enter to select it.
+The model's button names the level when it is not High. Sending or queueing
+a message records the displayed level for the turn. Its workers use that level whenever
 they reason, including after you resume. Changing the picker sets a new
 default for later turns. Each Proof call can use up
 to three hours by default, configurable with `--proof-call-seconds`.

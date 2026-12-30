@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The OpenRouter model menu now offers Kimi K3.2 Flash alongside Kimi K3.1 Pro.
+  Existing Pro selections and paused jobs keep their model.
+- Clicking a reasoning level in Safari now selects it and keeps the model
+  menu open.
+
 ## 1.6.0 — 2026-12-26
 
 - A review shows when proofs were left unchecked. In Square Code, command
