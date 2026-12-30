@@ -33,7 +33,9 @@ context and up to 262,144 output tokens including reasoning. The caps of $0.21
 and $0.60 per million input and output tokens use the regular rates. OpenRouter
 reports the discounted cost when the launch discount applies.
 
-Kimi K3.2 Flash uses only `modal/mxfp4` under the zero-retention policy.
+Kimi K3.2 Flash uses automatic routing within its allowlist, with `only`
+and no initial `order` or `sort`. Its only approved endpoint is currently
+`modal/mxfp4` under the zero-retention policy.
 Its price caps are $0.30 per million input tokens and $1.20 per million
 output tokens. The harness keeps its 384,000-token output ceiling.
 

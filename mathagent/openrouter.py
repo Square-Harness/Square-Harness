@@ -86,7 +86,7 @@ MODEL_CHOICES = {
     # OpenRouter, 2026-12-30. Modal is the only zero-retention endpoint for Flash.
     _KIMI_FLASH: ModelChoice('Kimi K3.2 Flash', _KIMI_FLASH, ('modal/mxfp4',), ('mxfp4',), '0.30', '1.20',
                              reasoning_efforts=('low', 'high', 'max'), quick_route_effort='low',
-                             provider_sampling=True, origin='Moonshot AI, China',
+                             automatic_routing=True, provider_sampling=True, origin='Moonshot AI, China',
                              note='Lower cost per token than Pro. Served by Modal.'),
 }
 

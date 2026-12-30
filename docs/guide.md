@@ -27,10 +27,11 @@ turn, including routing and worker calls. You can switch models for the
 next turn. Mistral 5 Flash, Amazon Ergo and both Kimi models always reason
 and offer Low, High and Max.
 Each model has its own list of eligible endpoints and input/output price caps.
-OpenRouter chooses among compatible endpoints for DeepSeek and Kimi K3.1 Pro.
-Kimi K3.2 Flash uses Modal. A Proof started with the previous Pro settings
-keeps them when resumed. Work started with Mistral Large 4 still resumes on
-that model. The setup commands are `scripts/setup-deepinfra.py` and
+OpenRouter chooses among approved endpoints for DeepSeek and both Kimi models.
+Modal is currently the only approved provider for Kimi Flash. A Proof started
+with the previous Pro settings keeps them when resumed. Work started with
+Mistral Large 4 still resumes on that model. The setup commands are
+`scripts/setup-deepinfra.py` and
 `scripts/setup-openrouter.py`.
 The harness and saved jobs run on the computer or server hosting SH.
 The provider receives model prompts, selected source text and tool context.
