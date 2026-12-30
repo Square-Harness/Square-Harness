@@ -10,7 +10,7 @@ inspection. Around it, the same principles serve literature checks, literature
 reviews, manuscript reviews, explanations, LaTeX write-ups, the slides of a
 talk, figures and numerical experiments.
 
-**Version 1.6.0. Self-host first.** Run the model, harness and workspace on your own
+**Version 1.6.1. Self-host first.** Run the model, harness and workspace on your own
 computer or research server. This setup needs no model-provider API key.
 
 <img alt="A request typed on the start page of the Square Harness web app, the proof at work in the notebook, then the reviewed proof in the conversation" src="https://raw.githubusercontent.com/Square-Harness/Square-Harness/main/docs/images/demo.gif">
@@ -21,7 +21,13 @@ the reviewed proof in the conversation. The model here is DeepSeek V4.1 Flash,
 through the API trial route.* More at
 [squareharness.org](https://squareharness.org/).
 
-## What’s new in 1.6.0
+## What’s new in 1.6.1
+
+- **Kimi K3.2 Flash.** Choose Flash or Kimi K3.1 Pro from the OpenRouter model menu.
+- **Reasoning in Safari.** Click Low, High or Max to set the level without
+  closing the model menu.
+
+## Highlights from 1.6.0
 
 - **Follow the work.** Try an example from Tips, then open a worker to see
   its progress, results and any checks still missing.
@@ -32,7 +38,8 @@ through the API trial route.* More at
   undo changes from the conversation.
 
 Back up the entire workspace before upgrading. Keep the chat and run files
-together. Version 1.5.0 cannot open unfinished work saved by 1.6.0. Before
+together. Version 1.5.0 cannot open unfinished work saved by 1.6.0 or later.
+Version 1.6.0 cannot resume work started with Kimi K3.2 Flash. Before
 downgrading, finish or cancel that work and keep a copy of the updated workspace.
 
 See the [changelog](CHANGELOG.md) for all changes and compatibility notes.

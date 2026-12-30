@@ -356,7 +356,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.6.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.6.1
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
