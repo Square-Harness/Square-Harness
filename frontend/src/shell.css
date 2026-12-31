@@ -126,7 +126,7 @@
 }
 .model-card { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 2px 0 8px; }
 .model-card:has(.model-picker) { padding-left: 0; }
-.model-picker { flex: 1; min-width: 0; position: relative; }
+.model-picker { flex: 1; min-width: 0; }
 .model-trigger, .model-option { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; font-family: var(--font-ui); color: var(--text); cursor: pointer; }
 .model-trigger { min-height: 40px; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--sheet); box-shadow: var(--shadow-sm); }
 .model-trigger:hover, .model-trigger[aria-expanded="true"] { border-color: var(--ink); }
@@ -136,9 +136,15 @@
 .model-picker .model-mark img { width: 19px; height: 19px; }
 .model-chevron { display: grid; color: var(--text-3); transform: rotate(-90deg); }
 .model-trigger[aria-expanded="true"] .model-chevron { transform: rotate(90deg); }
-.model-options { position: absolute; z-index: 20; bottom: calc(100% + 6px); left: 0; right: 0; overflow-y: auto; max-height: calc(100dvh - 140px); padding: 4px; background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow-lg); }
-.model-options .model-search { position: sticky; top: 0; z-index: 1; width: 100%; background: var(--sheet); }
-.model-options:has(.model-search) { scroll-padding-top: 44px; }
+/* Size against the whole footer, which grows when it shows an allowance or warning. */
+.model-options {
+  position: absolute; z-index: 20; bottom: calc(100% - 6px); left: 12px; right: 12px;
+  max-height: calc(100dvh - 100% - env(safe-area-inset-top)); overflow-y: auto;
+  padding: 4px; background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: var(--shadow-lg);
+}
+.model-options, .model-options > [role="menu"] { display: flex; flex-direction: column; min-height: 0; }
+.model-options .model-search { flex: none; width: 100%; background: var(--sheet); }
+.model-list { overflow-y: auto; min-height: 6rem; }
 .model-menu-label { margin: 4px 8px; font-size: 12px; color: var(--text-2); }
 .model-menu-privacy { margin: -2px 8px 6px; font-size: 11.5px; line-height: 1.35; color: var(--text-3); }
 .model-option { border: 0; border-radius: 6px; background: transparent; padding: 7px; }
@@ -929,7 +935,7 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .model-picker .model-mark img { width: 16px; height: 16px; }
 .model-name { font: var(--ui); }
 .model-chevron { transform: rotate(-90deg); }
-/* Reasoning, at the foot of the model menu: always in view, the list of models scrolls behind it. */
+/* Keep reasoning below the scrollable list so it never covers a focused model. */
 .model-trigger:has(.model-level) { padding-top: 7px; padding-bottom: 7px; }
 .model-level { display: block; font: 12px/16px var(--font-ui); color: var(--text-3); }
 .model-reasoning > .model-menu-label { margin: 4px 0 6px; }
@@ -940,8 +946,7 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .model-reasoning > .segmented > button[aria-disabled="true"] { cursor: progress; }
 .model-reasoning > .model-note { margin: 6px 0 0; font: 12px/16px var(--font-ui); color: var(--text-3); }
 .model-reasoning > .error-note { margin: 6px 0 0; }
-.model-options:has(.model-reasoning) { scroll-padding-bottom: 116px; }
-.model-options .model-reasoning { position: sticky; bottom: -4px; margin: 6px -4px -4px; padding: 8px 12px 10px; border-top: 1px solid var(--line); background: var(--sheet); }
+.model-options .model-reasoning { flex: none; margin: 6px -4px -4px; padding: 8px 12px 10px; border-top: 1px solid var(--line); background: var(--sheet); }
 .side-menu { border-radius: var(--r-control); background: transparent; }
 .side-menu-item { min-height: 36px; padding: 0 10px; gap: 8px; color: var(--text); font: var(--ui); }
 .side-menu-item > svg { color: var(--text-2); }

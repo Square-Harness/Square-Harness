@@ -51,11 +51,12 @@ class ModelChoice:
 _MISTRAL = 'mistralai/mistral-5-flash'
 _MISTRAL_LARGE_4 = 'mistralai/mistral-large-4-0'
 _ERGO = 'amazon/ergo-1.0'
-_KIMI = 'moonshotai/kimi-k3.1-pro'
+_KIMI_PRO = 'moonshotai/kimi-k3.1-pro'
+_KIMI_FLASH = 'moonshotai/kimi-k3.2-flash'
 # Only exact, previously shipped policies may be restored by a paused Proof.
 _PREVIOUS_ROUTES = {
     MODEL: (('relace/fp4', 'inferact-vllm', 'cohere/fp8', 'morph/fp8'), ('fp4', 'unknown', 'fp8'), '0.10', '0.50', True),
-    _KIMI: (('morph/fp8', 'deepinfra/bf16'), ('fp8', 'bf16'), '1.90', '9.50', False),
+    _KIMI_PRO: (('morph/fp8', 'deepinfra/bf16'), ('fp8', 'bf16'), '1.90', '9.50', False),
 }
 _FIRST_PARTY_PRECISION = ('unknown', 'fp8', 'fp16', 'bf16', 'fp32')
 MODEL_CHOICES = {
@@ -73,15 +74,20 @@ MODEL_CHOICES = {
                        _FIRST_PARTY_PRECISION, '1.10', '3.30', output_tokens=131_072, context_tokens=1_048_568,
                        image_support=False, reasoning_efforts=('low', 'high', 'max'), provider_sampling=True,
                        origin='Amazon, United States', note='Does not read images.'),
-    # OpenRouter ZDR endpoints checked 2026-12-08. Kimi uses native MXFP4 weights.
+    # OpenRouter ZDR endpoints checked 2026-12-08. Pro uses native MXFP4 weights.
     # Fireworks reports no precision. Parameter support is filtered per request.
-    _KIMI: ModelChoice('Kimi K3.1 Pro', _KIMI,
-                       ('morph/fp8', 'deepinfra/bf16', 'fireworks', 'particle-ai/mxfp4', 'inference-net/mxfp4',
-                        'wafer/mxfp4', 'primalabs/mxfp4', 'pareto-inference/mxfp4', 'modal/mxfp4',
-                        'baseten/fp8', 'doubleword/mxfp4'),
-                       ('fp8', 'bf16', 'mxfp4', 'unknown'), '2', '10', automatic_routing=True,
-                       reasoning_efforts=('low', 'high', 'max'), quick_route_effort='low',
-                       origin='Moonshot AI, China', note='The most capable, and the most expensive.'),
+    _KIMI_PRO: ModelChoice('Kimi K3.1 Pro', _KIMI_PRO,
+                           ('morph/fp8', 'deepinfra/bf16', 'fireworks', 'particle-ai/mxfp4', 'inference-net/mxfp4',
+                            'wafer/mxfp4', 'primalabs/mxfp4', 'pareto-inference/mxfp4', 'modal/mxfp4',
+                            'baseten/fp8', 'doubleword/mxfp4'),
+                           ('fp8', 'bf16', 'mxfp4', 'unknown'), '2', '10', automatic_routing=True,
+                           reasoning_efforts=('low', 'high', 'max'), quick_route_effort='low',
+                           origin='Moonshot AI, China', note='Available through several providers.'),
+    # OpenRouter, 2026-12-30. Modal is the only zero-retention endpoint for Flash.
+    _KIMI_FLASH: ModelChoice('Kimi K3.2 Flash', _KIMI_FLASH, ('modal/mxfp4',), ('mxfp4',), '0.30', '1.20',
+                             reasoning_efforts=('low', 'high', 'max'), quick_route_effort='low',
+                             automatic_routing=True, provider_sampling=True, origin='Moonshot AI, China',
+                             note='Lower cost per token than Pro. Served by Modal.'),
 }
 
 

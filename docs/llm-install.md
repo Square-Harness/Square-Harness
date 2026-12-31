@@ -356,7 +356,7 @@ Fallbacks:
 Check:
 
 ```bash
-.venv/bin/square-harness --version        # prints: Square Harness 1.6.0
+.venv/bin/square-harness --version        # prints: Square Harness 1.6.1
 ```
 
 If this fails with `ModuleNotFoundError: mathagent`, run the harness as
@@ -425,9 +425,11 @@ Keep each tester's existing quota path, budget and rates when changing providers
 The OpenRouter GUI offers a curated model menu. Each request uses the selected
 model’s endpoint allowlist, standard service tier, ZDR requirement and price caps.
 A key with model restrictions must permit the models you intend to use.
-The default model is `deepseek/deepseek-v4.1-flash-1214`. Keep access to
-`deepseek/deepseek-v4.1-flash-1017` and `mistralai/mistral-large-4-0` for paused
-jobs that use them. The current Mistral choice uses `mistralai/mistral-5-flash`.
+The default model is `deepseek/deepseek-v4.1-flash-1214`. The two Kimi choices
+use `moonshotai/kimi-k3.1-pro` and `moonshotai/kimi-k3.2-flash`. Flash requires
+access to Modal MXFP4. The current Mistral choice uses `mistralai/mistral-5-flash`.
+Keep access to `deepseek/deepseek-v4.1-flash-1017` and `mistralai/mistral-large-4-0`
+for paused jobs that use them.
 Leave `SH_OPENROUTER_PROVIDERS` unset for automatic selection. New DeepSeek
 1214 work uses Relace FP4, Inferact vLLM and Cohere FP8. To restrict DeepSeek
 to a particular set of providers, set a comma-separated provider order.

@@ -9,6 +9,10 @@ export type NewsAction = 'personalization' | 'new-project'
 export type NewsItem = { title: string; text: string; action?: { label: string; opens: NewsAction } }
 
 export const WHATS_NEW: Record<string, NewsItem[]> = {
+  '1.6.1': [
+    { title: 'Kimi K3.2 Flash', text: 'Open the OpenRouter model menu to choose Flash or Kimi K3.1 Pro.' },
+    { title: 'Reasoning in Safari', text: 'Click Low, High or Max to set the level without closing the model menu.' },
+  ],
   '1.6.0': [
     { title: 'Find a starting point', text: 'Open Tips to try an example. You can edit the request before sending it.' },
     { title: 'Follow the work', text: 'Open a worker to see what it has done, what comes next and which checks remain open.' },

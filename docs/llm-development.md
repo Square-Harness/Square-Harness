@@ -33,12 +33,17 @@ context and up to 262,144 output tokens including reasoning. The caps of $0.21
 and $0.60 per million input and output tokens use the regular rates. OpenRouter
 reports the discounted cost when the launch discount applies.
 
-For Kimi, send the eligible endpoints in `only` and omit `order` and `sort`.
-OpenRouter chooses among endpoints that support the request and meet the
-privacy and price limits. The pool includes native MXFP4 endpoints. The caps
-are $2 per million input tokens and $10 per million output tokens. A paused
-Proof may resume with the exact previous Kimi policy. Rebuild that policy
-from the catalog after checking the whole saved policy, including JSON types.
+Kimi K3.2 Flash uses automatic routing within its allowlist, with `only`
+and no initial `order` or `sort`. Its only approved endpoint is currently
+`modal/mxfp4` under the zero-retention policy.
+Its price caps are $0.30 per million input tokens and $1.20 per million
+output tokens. The harness keeps its 384,000-token output ceiling.
+
+Kimi K3.1 Pro uses automatic routing among eligible endpoints, with `only`
+and no `order` or `sort`. Its price caps are $2 per million input tokens
+and $10 per million output tokens. A paused Proof may also use the earlier
+two-provider Pro policy. Rebuild that policy from
+the catalog after checking the whole saved policy, including JSON types.
 Never copy an endpoint list from a checkpoint into a request.
 
 For each model, `Hub.model_args` uses `model_limits.for_model` to fit
@@ -56,7 +61,7 @@ A model that cannot turn reasoning off receives its lowest level for a
 non-reasoning call, and reasons inside that call's cap. Such a call is a
 reasoning call: `OpenRouter._payload` gives it the model's own output cap, as
 for every other reasoning call, so a caller sizes a cap for its answer only
-and never for one model. On Large 4, Ergo and Kimi, this reasoning took
+and never for one model. On Large 4, Ergo and Kimi K3.1 Pro, this reasoning took
 35 to 3,243 tokens across the caps tested, and a cap of 1,024 cut
 half of the answers. `call_policy.wire_output_cap` computes the total including
 reasoning. `BudgetClient` reserves this total under the pool lock, limited by
@@ -123,8 +128,9 @@ per model and scenario.
 Set `provider_sampling=True` for endpoints that control their own sampling.
 Amazon Ergo's Bedrock endpoints reject sampling fields. Mistral 5 Flash sets
 `top_p` from its reasoning effort and rejects the client default of 0.95.
-Both receive `reasoning.effort` without client sampling fields, so a launch
-`--seed` has no effect on either model.
+Kimi K3.2 Flash also manages its own sampling. These models receive
+`reasoning.effort` without client sampling fields, so a launch `--seed`
+has no effect on them.
 
 ## Worker limits
 
@@ -292,7 +298,7 @@ propose a simpler version first.
 
 ### Release version
 
-The current release is 1.6.0. Before deploying a new application revision,
+The current release is 1.6.1. Before deploying a new application revision,
 compare it with the last version shipped. Give each new live release a
 distinct version. Increment the patch number for fixes alone (1.2.1 to
 1.2.2). For new features, increment the minor number and reset the patch
@@ -384,6 +390,9 @@ interface and verify the version in the wheel, CLI, status API and start page.
 - After any change in `frontend/`, run `npm ci`, `npm test` and `npm run build`
   (type-check, bundle and `THIRD-PARTY-NOTICES.txt`), and commit the rebuilt
   `mathagent/gui/static` with the source. CI fails if the two differ.
+- In the model menu, `useChoiceMenu` moves focus to the pressed item on
+  mouse down. WebKit can otherwise blur the current item with no focus
+  target and close the menu before the reasoning button receives its click.
 - No CDN and no external requests from the interface: fonts, KaTeX and pdf.js
   are bundled, and the Content-Security-Policy forbids anything else.
 - pdf.js (`pdfjs-dist`, pinned, Apache-2.0) draws every PDF the interface shows

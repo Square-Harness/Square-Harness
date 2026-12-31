@@ -46,23 +46,25 @@ export function ModelPicker({ choices, selected, profile }: { choices: ModelChoi
             }
           }} />}
         <div {...picker.menu} aria-label="Model for new work">
-          <p className="model-menu-label">{direct ? 'Served through Mistral AI'
-            : profile === 'compatible' ? selected.provider_label || 'OpenAI-compatible' : 'Model for new work'}</p>
-          {profile === 'compatible' && <p className="model-menu-privacy">Change model in desktop setup.
-            {selected.required_tool_choice === false && ' Required tool calls are unavailable.'}
-            {selected.named_tool_choice === false && ' Named tool calls are unavailable.'}</p>}
-          {profile === 'openrouter' && <p className="model-menu-privacy">Every model is served by providers with zero data retention.</p>}
-          {!matches.length && <p className="model-menu-label">No matching models</p>}
-          {matches.map(choice => <button key={choice.id} type="button" role="menuitemradio" aria-checked={choice.id === selected.id}
-            className="model-option" tabIndex={-1} onClick={() => { selectModel(choice.id); picker.close() }}>
-            <Mark model={choice} />
-            <span className="model-option-text">
-              <span className="model-name">{choice.name}</span>
-              {choice.origin && <span className="model-meta">{choice.origin}</span>}
-              {choice.note && <span className={'model-note' + (choice.caution ? ' model-note-caution' : '')}>{choice.note}</span>}
-            </span>
-            {choice.id === selected.id && <CheckIcon size={16} />}
-          </button>)}
+          <div className="model-list">
+            <p className="model-menu-label">{direct ? 'Served through Mistral AI'
+              : profile === 'compatible' ? selected.provider_label || 'OpenAI-compatible' : 'Model for new work'}</p>
+            {profile === 'compatible' && <p className="model-menu-privacy">Change model in desktop setup.
+              {selected.required_tool_choice === false && ' Required tool calls are unavailable.'}
+              {selected.named_tool_choice === false && ' Named tool calls are unavailable.'}</p>}
+            {profile === 'openrouter' && <p className="model-menu-privacy">Every model is served by providers with zero data retention.</p>}
+            {!matches.length && <p className="model-menu-label">No matching models</p>}
+            {matches.map(choice => <button key={choice.id} type="button" role="menuitemradio" aria-checked={choice.id === selected.id}
+              className="model-option" tabIndex={-1} onClick={() => { selectModel(choice.id); picker.close() }}>
+              <Mark model={choice} />
+              <span className="model-option-text">
+                <span className="model-name">{choice.name}</span>
+                {choice.origin && <span className="model-meta">{choice.origin}</span>}
+                {choice.note && <span className={'model-note' + (choice.caution ? ' model-note-caution' : '')}>{choice.note}</span>}
+              </span>
+              {choice.id === selected.id && <CheckIcon size={16} />}
+            </button>)}
+          </div>
           {thinking && <ReasoningLevels menu level={thinking} allowed={selected.reasoning_efforts} />}
         </div>
       </div>}
