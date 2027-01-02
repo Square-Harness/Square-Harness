@@ -11,7 +11,7 @@ import { CodeCard, presentation } from '../components/CodeEvents'
 import { CloseIcon, EnterIcon, FileIcon, MenuIcon, PauseIcon, PlayIcon, StopIcon } from '../components/Icons'
 import { EFFORTS, effortLimits, isLevel, type EffortKind } from '../effort'
 import { Glyph, type Cover } from '../components/Glyph'
-import { ModeMessage } from '../components/ModeMessage'
+import { MessageField, ModeMessage } from '../components/ModeMessage'
 import { BlockFileChat } from '../components/BlockFile'
 import { QUOTE_SEND, openFileQuote, QuoteChips, QuotedPassages, ReplySelection, type QuoteSend } from '../components/ReplyQuote'
 import { adoptNewQuotes, dropNewQuotes, useDraftQuotes } from '../quoteDrafts'
@@ -1024,8 +1024,7 @@ export function ChatView({ mode, id, actions, onMenu }: { mode: ChatMode; id: st
             placeholder={start ? startProject ? 'Start a conversation in this project. It reads the notes and files below.' : 'Describe what you want to do, or drag and drop files here.'
               : free && (conversation?.busy || conversation?.step?.live) ? 'You can still chat with Square Harness while a process is running.' : undefined}
             exclude={data?.notes ? NOTES_EXCLUDED : undefined}
-            onSend={() => { send() }} onKey={boxKeys} disabled={blocked || sending || resuming || projectSaving} /> : <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
-            rows={Math.min(8, Math.max(2, draft.split('\n').length))}
+            onSend={() => { send() }} onKey={boxKeys} disabled={blocked || sending || resuming || projectSaving} /> : <MessageField value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={keys}
             placeholder={mode === 'critic' ? 'Continue the conversation…' : 'Ask about an approach, a reformulation or a connection…'}
             aria-label="Message" />}
           {!start && keyed && <button type="submit" className={'composer-enter' + (ready ? ' composer-enter-ready' : '')} disabled={!ready}
@@ -1250,7 +1249,7 @@ function Transcript({ items, from = 0, fromStart, inside, mode, chatId, lanes, p
     }
   }
   const delivered = deliveredFiles(turns)
-  const behind = workersBehind(turns, plan ? [] : lanes)
+  const behind = workersBehind(turns, lanes, plan)
   // Which message a card or reply answers (7.6 of the stage-3 specification): its chain's user item.
   const users = new Map<string, TranscriptItem>()
   for (const item of items) if (item.role === 'user' && item.chain) users.set(item.chain, item)
@@ -1597,6 +1596,8 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
   for (let i = 0; i < steps.length; i++) {
     const { item, index } = steps[i]
     if (item.role !== 'assistant') closeRun()
+    // Returning to this turn's own message has no label to separate its commands from another reply's.
+    else if (group.length && steps[i - 1]?.item.chain !== item.chain) flush()
     // A card or reply of another message's chain, placed in this turn by the append-only transcript, says which
     // message it answers (7.6); none when the chains match or either is unknown (older conversations).
     const owner = item.chain
@@ -1631,7 +1632,7 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
       const offered = item.run && runStates?.[item.run]?.offer
       if (!item.thinking && !item.content && !item.questions && calls.length && calls.every(hidden) && !unused.size && !offered) continue
       const final = isReply(item) && !live
-      const said = item.content && (() => {
+      const said = item.content && (!lines || !calls.length || item.content.trim()) && (() => {
         const kind = final || item === current ? 'answer' : 'interim'
         // The same elements from its first word until the reply is saved: what the reader opened or selected in it stays.
         if (live?.writing) return <StreamingMarkdown text={item.content} className={kind} />
@@ -1784,12 +1785,13 @@ function ModelSteps({ steps, mode, chatId, groups, runStates, hiddenPause, runni
 
 /** The workers whose results a reply gives, by the transcript index of that reply: the message that shows one's result
  * as written, else the first reply to the same message once the result was there (its card can be far above). */
-function workersBehind(turns: Turn[], lanes: AgentLane[]) {
+function workersBehind(turns: Turn[], lanes: AgentLane[], plan?: Chat['investigation']) {
   const behind = new Map<number, { lane: AgentLane; name: string }[]>()
   const steps = turns.flatMap((turn) => turn.steps.map((step) => ({ ...step, turn })))
-  const replies = steps.filter(({ item }) => isReply(item) && item.content && !item.discarded)
+  const replies = steps.filter(({ item }) => isReply(item) && item.content && !item.discarded && (!plan || !item.investigation_id))
   for (const lane of lanes) {
     if (lane.status !== 'finished' && lane.status !== 'failed') continue
+    if (plan?.tasks.some(task => task.child_id === lane.id)) continue
     const card = steps.find(({ item, index }) => lane.card_index == null ? item.role === 'route' && item.child_id === lane.id : index === lane.card_index)
     if (!card) continue
     const back = steps.filter(({ item }) => !!lane.run && item.work_update === lane.run.id).at(-1) || card

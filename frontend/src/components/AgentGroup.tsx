@@ -636,8 +636,12 @@ function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: 
   const start = stamp(lane.started_at), end = stamp(lane.ended_at)
   // Paused on the way, what happened is dated: a time since the start would count the pause as work.
   const paused = Number.isFinite(seconds) && Number.isFinite(end) && (end - start) / 1000 - seconds >= 60
-  const since = (time: number) => paused ? new Date(time).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-    : Number.isFinite(start) ? span(Math.max(0, time - start) / 1000) : new Date(time).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const dated = paused || !Number.isFinite(start) || neverBegan(lane)
+  const eventTime = (time: number) => {
+    if (dated) return new Date(time).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    const s = Math.max(0, Math.floor((time - start) / 1000))
+    return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, '0')).join(':')
+  }
   const views: SkillViews = {
     result: { content: <WorkerResult state={state} waiting={state === 'working' && lane.status !== 'running'} steps={lane.steps.steps} quiet={QUIET[lane.mode] || 'The answer appears here when it is finished.'}
       left={unstarted && lane.error?.message ? [<Reported text={lane.error.message} command={lane.error.command} />] : undefined}>
@@ -652,10 +656,10 @@ function LaneTab({ lane, chat: conversation, events }: { lane: AgentLane; chat: 
       <div className="sk-figures"><SkillStats lane={lane} bare /></div>
       {documents && <div className="sk-group"><p className="sk-label"><span>Its files</span></p><LaneDocuments lane={lane} /></div>}
       <div className="sk-group"><p className="sk-label"><span>What was asked</span></p><Markdown mathProse>{lane.objective}</Markdown></div>
-      {(events.length > 0 || Number.isFinite(end)) && <div className="sk-group"><p className="sk-label"><span>What happened, and when</span></p>
+      {(events.length > 0 || Number.isFinite(end)) && <div className="sk-group"><p className="sk-label"><span>Recent activity</span><span>{dated ? 'Local time' : 'Time since start (h:mm:ss)'}</span></p>
         <ol className="sk-log">
-          {events.map((event) => <li key={event.time + event.text}><time dateTime={new Date(event.time * 1000).toISOString()}>{since(event.time * 1000)}</time><span>{event.text}</span></li>)}
-          {Number.isFinite(end) && <li><time dateTime={new Date(end).toISOString()}>{since(end)}</time><span>{outcome || lane.result.label}</span></li>}
+          {events.map((event) => <li key={event.time + event.text}><time dateTime={new Date(event.time * 1000).toISOString()}>{eventTime(event.time * 1000)}</time><span>{event.text}</span></li>)}
+          {Number.isFinite(end) && <li><time dateTime={new Date(end).toISOString()}>{eventTime(end)}</time><span>{outcome || lane.result.label}</span></li>}
         </ol></div>}
       <HowItWorks mode={lane.mode} />
     </> },

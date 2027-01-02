@@ -275,7 +275,7 @@
   .composer-top .workspace-open, .composer-top .composer-chip, .composer-top .attach-menu > .btn { height: 44px; min-height: 44px; }
   .composer-top .attach-menu > .btn { width: 44px; padding: 0; justify-content: center; }
   .composer-top .attach-menu > .btn .attach-chevron { display: none; }
-  .composer textarea { min-height: 92px; padding: 10px 14px; }
+  .composer textarea { --message-padding: 10px; min-height: 92px; padding-inline: 14px; }
   .composer-send { height: 44px; min-height: 44px; }
   .composer-send-tall { min-height: 92px; }
   .work-panel-head .icon-btn, .work-tab-fixed, .work-page-tab, .work-page-close { min-height: 44px; }

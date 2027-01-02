@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Vincent Boulard, Louis Carillo, and contributors
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef, type KeyboardEvent, type RefObject } from 'react'
 import { MODE_CALLS, callName, coverOf, modeOptions, modeQuery, typedCall, updateCall, validCall, type ModeCall, type ModeQuery } from '../modeCalls'
 import type { RouteMode } from '../api'
 import { CloseIcon } from './Icons'
@@ -17,6 +17,41 @@ function usePhone() {
     query?.addEventListener('change', change)
     return () => query?.removeEventListener('change', change)
   }, onPhone)
+}
+
+/** Both message boxes grow with wrapped lines. Older desktop WebKit needs to measure the text itself. */
+export function MessageField({ input, ...props }: ComponentPropsWithoutRef<'textarea'> & { input?: RefObject<HTMLTextAreaElement | null> }) {
+  const local = useRef<HTMLTextAreaElement>(null)
+  const ref = input || local
+  useLayoutEffect(() => {
+    const field = ref.current
+    if (!field || CSS.supports('field-sizing: content')) return
+    const fit = () => {
+      field.style.height = ''
+      if (!field.value) return
+      // Measure with the full width, without the scrollbar a shorter field may need.
+      field.style.overflowY = 'hidden'
+      field.style.height = field.scrollHeight + field.offsetHeight - field.clientHeight + 'px'
+      field.style.overflowY = ''
+    }
+    fit()
+    if (!field.value) return
+    let width = field.clientWidth, frame = 0
+    const watch = new ResizeObserver(() => {
+      if (field.clientWidth === width) return
+      width = field.clientWidth
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(fit)
+    })
+    watch.observe(field)
+    document.fonts.addEventListener('loadingdone', fit)
+    return () => {
+      watch.disconnect()
+      cancelAnimationFrame(frame)
+      document.fonts.removeEventListener('loadingdone', fit)
+    }
+  }, [ref, props.value])
+  return <textarea {...props} ref={ref} rows={2} />
 }
 
 export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disabled, placeholder, exclude }: {
@@ -152,7 +187,7 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
           </div>)}
         </div>
       </div>}
-      <textarea ref={input} value={value} onChange={(event) => {
+      <MessageField input={input} value={value} onChange={(event) => {
         const next = event.target.value
         // A mode typed out in full counts as picked, unless the user cleared that very call.
         const typed = typedCall(next)
@@ -162,7 +197,6 @@ export function ModeMessage({ value, onChange, call, onCall, onSend, onKey, disa
         refresh(next, event.target.selectionStart, event.target.selectionEnd)
       }} onSelect={(event) => refresh(value, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)}
         onBlur={() => { queryRef.current = null; setQuery(null) }} onKeyDown={keys}
-        rows={Math.min(8, Math.max(2, value.split('\n').length))}
         placeholder={phone ? 'Message, or @ for a skill' : placeholder || 'Describe what you want to do. Type @ for a skill, or drag and drop files here.'} aria-label="Message"
         role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={open ? listId : undefined}
         aria-activedescendant={open ? `${listId}-${active}` : undefined} />
