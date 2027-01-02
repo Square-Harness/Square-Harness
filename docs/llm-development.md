@@ -436,7 +436,9 @@ interface and verify the version in the wheel, CLI, status API and start page.
   - each skill keeps its coloured icon (`Glyph`, `.mode-*`); the assistant's
     own mark is the logo's small square;
   - the conversation is a title bar, a centred column (`--measure`, 760px) and
-    the message box; the notebook beside it has the fixed tabs Contents and
+    the message box. Both composers use `MessageField` in `ModeMessage.tsx` to fit
+    wrapped lines. CSS caps the height even when an older web view measures the
+    text with `scrollHeight`. The notebook beside it has the fixed tabs Contents and
     Findings, then closable tabs for skill pages (`views/*View.tsx` with
     `embedded`) and files (the viewer, mounted unchanged). Every tab stays
     mounted once shown and is only made invisible behind the one in front
@@ -467,7 +469,9 @@ interface and verify the version in the wheel, CLI, status API and start page.
     the sections of its earlier versions (`LEGACY`) so that old `tab=` links
     keep working. A reply that carries a worker's result links to its page: `_show_reviews`
     puts the worker's id on the message it adds (`worker`, a `LOOP_KEYS` key), and
-    `workersBehind` in `ChatView.tsx` finds the others by the calls before the reply. Models, tokens, prompts, records and text still being written
+    `workersBehind` in `ChatView.tsx` finds the others by the calls before the reply.
+    Skip the investigation's own tasks and replies, keeping the links of other turns.
+    Models, tokens, prompts, records and text still being written
     go in Details only. Result is `WorkerResult`: the steps in three lists and
     what is saved so far, or, once ended, what is left for the reader, the
     result, and the steps folded. The steps come from one place for the page and
@@ -483,6 +487,10 @@ interface and verify the version in the wheel, CLI, status API and start page.
     `steps/lane.ts` and its caption in `workNotice.ts`. For live and saved activity,
     use the `tool` name and `document_step` (write, compile or repair) that
     `workers.py` records. Only older tool records need the display label.
+    The saved timeline keeps the last 40 events, including tool receipts.
+    `LaneTab` shows recent activity and dates each event to the second. The
+    records do not establish how long each tool took or pair each receipt
+    with a call. Use `tool_counts` for totals when available.
     A partial Python Lab card carries `interpreted` so that saved measurements
     alone never imply an explanation was finished. A worker with a job opens its job's page
     (`PAGE_MODES`); any other opens `WorkerPage` (tab key `worker:<worker id>`),
@@ -6317,7 +6325,8 @@ Without `turn` it takes what waits or runs and has no other place.
 there are three (`foldRuns`). Its children with an `outcome` attribute (`read`,
 `unread`, `refused`, `not_run` or a job's status) are what it counts. A check,
 an edit and a command that changed files keep their own line. Never fold
-what runs or waits.
+what runs or waits. Blank text attached to a tool call is not a paragraph.
+Keep commands for different requests in separate groups.
 
 What the user opens or closes stays where they clicked it, or rises as far as
 the middle of the view to show what came (`readingPlace.ts`). The page cannot

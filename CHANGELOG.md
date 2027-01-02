@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The message box grows as text wraps, including when you paste a long paragraph
+  or narrow the conversation.
+- The notebook labels recent worker activity and shows event times to the second,
+  with a heading for time since the start or local time.
+- Replies keep their worker links when the same conversation also has an investigation.
+- Blank text between completed desktop commands no longer splits a group.
+
 ## 1.6.1 — 2026-12-30
 
 - The OpenRouter model menu now offers Kimi K3.2 Flash alongside Kimi K3.1 Pro.

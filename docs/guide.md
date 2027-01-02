@@ -1422,7 +1422,9 @@ refused with a short message and the buttons redraw to the current state.
 
 - **Conversations** are the entry point (the sidebar title is "Square Harness").
   A new conversation opens on the start page: "What are you working on?", the
-  message box, then examples of what to ask for. When the first message is sent the box glides
+  message box, then examples of what to ask for. As you type or paste, the box grows
+  with the lines on screen, then scrolls after eight lines or sooner in a short
+  window. When the first message is sent the box glides
   to the bottom and the page becomes the conversation; **New conversation**
   plays it backwards (without movement when the system asks for reduced
   motion). Ask in plain words. The Assistant answers directly, or starts
@@ -1431,8 +1433,8 @@ refused with a short message and the buttons redraw to the current state.
   before its answer and between its steps, the logo's small square walks round
   its corners beside the time since the turn began, also while its jobs work.
   When its thoughts stream, that time stands beside them.
-  Each job has a card in the
-  conversation and a page of its own showing everything it did.
+  Each job has a card in the conversation and a page of its own showing its
+  progress and results.
 - **Search** sits above the conversation list (Ctrl+K, or ⌘K on a Mac). It
   finds conversations whose title or messages contain your words, ignoring case
   and accents, shows the matching passage, and stays within the open project.
@@ -1457,6 +1459,8 @@ refused with a short message and the buttons redraw to the current state.
   gives its LaTeX between `$` signs.
 - **From an answer to its worker.** When a reply gives the result of a worker, a
   link beside **Copy** names it (**Proof**, **Review 2**) and opens its page.
+  Look for links on earlier replies too. A result already shown there need
+  not appear again below the last reply.
 - **Code blocks are coloured** as in the file viewer when the block names its
   language (```` ```julia ````, ```` ```cpp ````, ```` ```freefem ````, ```` ```rust ````, ```` ```python ````, or a file
   extension such as ```` ```jl ````). A block with no language, or one the viewer does
@@ -1915,7 +1919,11 @@ something, with its count beside its name:
   once a count exists), the model, its Reasoning level, the whole request, the records of
   the run (its calls, the outline and the compile log of a write-up, what it is
   writing at the moment and for how long that model call has run), what the worker gives and how it works, and all the
-  files of the run.
+  files of the run. For workers such as Web Search, **Recent activity** shows
+  the latest events the notebook kept. Each timestamp tells you when the event
+  happened. For instance, **00:06:05** under **Time since start** means six
+  minutes and five seconds after the worker began. When the heading says
+  **Local time**, the dates and times use your device’s clock.
 
 A job resumed from its own page is controlled from the head of that page, and by
 **Pause** and **Stop** beside the message box like the rest of the conversation's

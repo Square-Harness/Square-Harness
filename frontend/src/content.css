@@ -706,14 +706,19 @@ div.queued-note > span > span { margin-left: 0.3em; }
 .composer-attached { display: flex; flex-wrap: wrap; gap: 6px; }
 .composer-field { display: flex; align-items: stretch; gap: 8px; }
 .composer textarea {
-  display: block; flex: 1; min-width: 0; min-height: 72px; max-height: 40vh; padding: 7px 16px; resize: none;
+  --message-padding: 7px;
+  display: block; flex: 1; min-width: 0; min-height: 72px; max-height: 40vh;
+  max-height: min(40vh, 8lh + 2 * var(--message-padding) + 2px);
+  padding: var(--message-padding) 16px; resize: none;
   font: var(--writing); background: var(--field); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-card);
 }
+.composer textarea:not(:placeholder-shown) { field-sizing: content; }
 .composer textarea::placeholder { color: var(--text-3); opacity: 1; }
 /* An empty field never scrolls: a placeholder longer than the field would otherwise bring up a scrollbar. */
 .composer textarea:placeholder-shown { overflow: hidden; }
 .composer textarea:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
 .composer-field > .mode-message { display: flex; flex-direction: column; justify-content: flex-end; }
+.composer-field > .mode-message textarea { flex-basis: auto; }
 /* In a conversation the Enter key sits at the end of the field, bare (no box, no border), in the ink when there is
    something to send. */
 .composer-field-keyed { position: relative; }
